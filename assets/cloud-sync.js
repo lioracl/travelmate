@@ -27,6 +27,12 @@
   }
 
   function decodeFinancialRow(row, personal) {
+    // A legacy owner document is business data, not a local write or deletion ticket.
+    // Preserve key order on a no-op refresh and never mutate the response.
+    if (personal) {
+      personal = stripTransientSyncState({...personal}, true);
+      delete personal.deleted_at;
+    }
     // The general transport never supplies money, even when an older row has a numeric default.
     var trip = { ...projectSharedItinerary(row.payload || {}), ...(personal || {}),
       id:String(row.id), ownerId:String(row.user_id), country:row.country, city:row.city,
@@ -1518,8 +1524,9 @@
     return JSON.parse(JSON.stringify(trip));
   }
 
-  function stripTransientSyncState(payload) {
+  function stripTransientSyncState(payload, preserveSynced) {
     ['syncStatus', 'syncMutationId', 'syncConflict', 'syncSaveAck', 'syncSmartUndo', 'syncExpenseRecovery', 'deletePending', 'deleteMutationId'].forEach(function (key) {
+      if (key === 'syncStatus' && preserveSynced === true && payload.syncStatus === 'synced') return;
       delete payload[key];
     });
     return payload;
