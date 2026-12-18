@@ -157,3 +157,86 @@ test('native label default activation is blocked for signed-out state and allowe
     assert.equal(f.calls.picks,0);
   }
 });
+
+// PR 187 cross-feature coverage, complementary to its retained browser suite.
+// Real vault, crypto and expense controllers in one realm. The session and
+// storage responses are local doubles. This does not test IndexedDB or a server.
+async function overlappingStorage() {
+  const f=await fixture(), {ctx,q}=f, cloud=ctx.TravelMateCloud;
+  const client=await cloud.getClient(), payload=new Blob(['synthetic receipt']);
+  ctx.crypto.subtle.digest=(...args)=>crypto.webcrypto.subtle.digest(...args);
+  const receipt={id:'e',receiptPath:'A/receipts/synthetic/e-e.pdf'};
+  const trip={id:'synthetic',ownerId:'A',expenses:[{...receipt}]};
+  const foreign={...trip,ownerId:'B',expenses:[]};
+  const pending=deferred(), requests=[];
+  const from=client.storage.from;
+  client.storage.from=bucket=>({...from(bucket),download:async path=>{
+    requests.push({bucket,path});await pending.promise;return {data:payload};
+  }});
+  cloud.getLocalTripsStrict=()=>[foreign,trip];
+  const session=q.user, scope={userId:'A',trip};
+  vm.runInContext(fs.readFileSync(path.join(sourceRoot,'assets/budget-expense-service.js'),'utf8'),ctx);
+  const service=ctx.TravelMateExpenseService.create({cloud,owned:true,tripId:()=>trip.id,
+    experienceContext:()=>scope,experienceIsCurrent:x=>x===scope&&session===q.user,
+    activeOwnerId:()=>trip.ownerId});
+  const doc=f.hold('read');
+  await f.select();
+  assert.equal(doc.entered,true);
+  const reading=service.receiptBlob(receipt).then(data=>({data}),error=>({error}));
+  await until(()=>requests.length===1);
+  assert.equal(requests[0].path,receipt.receiptPath);
+  return {f,trip,foreign,reading,requests,readReceipt:()=>{pending.resolve();return reading;},release:async()=>{
+    pending.resolve();doc.resolve();await f.done();return reading;
+  }};
+}
+for(const mode of ['logout','switch','ABA']) {
+  test('PR187 | '+mode+' retires the receipt reply and pending vault selection',async()=>{
+    const x=await overlappingStorage();
+    x.f.q.switch(mode==='logout'?null:'B');
+    if (mode==='ABA') x.f.q.switch('A');
+    const result=await x.release();
+    assert.match(result.error.message,/AUTH_CONTEXT_CHANGED/);
+    assert.equal(x.f.calls.uploads.length,0);assert.equal(x.f.calls.inserts.length,0);
+    assert.equal(x.foreign.expenses.length,0);assert.equal(x.requests.length,1);
+  });
+}
+for(const key of ['','synthetic second key']) {
+  test('PR187 | '+(key?'replacing the key':'locking')+' survives a concurrent receipt and completed upload',async()=>{
+    const x=await overlappingStorage();
+    x.f.pass.value=key;
+    const result=await x.release();
+    assert.equal(await result.data.text(),'synthetic receipt');
+    assert.equal(x.f.calls.uploads.length,1,JSON.stringify(x.f.calls.errors));
+    assert.equal(x.f.calls.inserts.length,1);assert.equal(x.f.calls.inserts[0].user_id,'A');
+    assert.match(x.f.calls.inserts[0].storage_path,/^A\/synthetic\//);
+    assert.equal(x.f.pass.value,key);assert.equal(x.requests.length,1);
+    assert.equal(x.trip.expenses[0].receiptPath,x.requests[0].path);
+  });
+}
+for(const marker of ['deletedAt','deleted_at','deletePending']) {
+  test('PR187 | retired expense projection cannot return pending bytes while vault is locked: '+marker,async()=>{
+    const x=await overlappingStorage();
+    x.trip[marker]=true;
+    x.f.pass.value='';x.f.q.accessDenied=true;
+    const result=await x.release();
+    assert.equal(result.data,undefined);
+    assert.match(result.error.message,/EXPENSE_TRIP_UNAVAILABLE/);
+    assert.equal(x.f.pass.value,'');assert.equal(x.f.calls.inserts.length,0);
+  });
+}
+for(const marker of ['deletedAt','deleted_at','deletePending']) {
+  test('PR187 | with storage still authorized a retired receipt is refused before vault read resumes: '+marker,async()=>{
+    const x=await overlappingStorage();
+    x.trip[marker]=true;
+    try {
+      const result=await x.readReceipt();
+      assert.equal(result.data,undefined);
+      assert.match(result.error.message,/EXPENSE_TRIP_UNAVAILABLE/);
+      assert.equal(x.f.calls.uploads.length,0);
+    } finally {
+      x.f.q.accessDenied=true;
+      await x.release();
+    }
+    assert.equal(x.f.calls.inserts.length,0);
+  });
+}
