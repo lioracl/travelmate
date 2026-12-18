@@ -108,10 +108,14 @@
     } catch (error) { return null; }
   }
   function same(a,b) { return !!a && !!b && a.tripId === b.tripId && a.userId === b.userId && a.ownerId === b.ownerId && a.epoch === b.epoch && a.generation===b.generation; }
-  function places(c) { return c && Array.isArray(c.trip.savedPlaces) ? c.trip.savedPlaces.filter(function(p){return p && p.id != null && typeof p.name === 'string' && p.name.trim();}) : []; }
+  function savedRows(c) { return c && Array.isArray(c.trip.savedPlaces) ? c.trip.savedPlaces : []; }
+  function displayable(p) { return p && p.id != null && typeof p.name === 'string' && p.name.trim(); }
+  function places(c) { return savedRows(c).filter(displayable); }
   function uniquePlace(c,id) {
-    var rows=places(c).filter(item=>String(item.id)===String(id));
-    return rows.length===1?rows[0]:null;
+    if (id == null) return null;
+    // A second row with an invalid display name still makes the stored ID ambiguous.
+    var rows=savedRows(c).filter(item=>item && item.id != null && String(item.id)===String(id));
+    return rows.length===1 && displayable(rows[0]) ? rows[0] : null;
   }
   function label(p) { return window.TravelMatePlaceLabels ? window.TravelMatePlaceLabels.category(p.category,'מקום') : String(p.category || 'מקום'); }
   function localPhoto(value) {

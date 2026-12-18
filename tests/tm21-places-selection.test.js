@@ -49,3 +49,17 @@ test('A-B-A and epoch changes invalidate controls even for an identical saved-pl
   f.admitted.userId='A';f.rotate();assert.equal(f.ctx.same(a,f.ctx.context()),false);
   const b=f.ctx.context();f.admitted.epoch++;assert.equal(f.ctx.same(b,f.ctx.context()),false);
 });
+for(const [label,name] of [['blank','  '],['absent',undefined],['invalid',42]]) {
+  test('directions and placement count raw duplicate ids with '+label+' names before display filtering',()=>{
+    const f=fixture();f.trip.savedPlaces.push({id:7,name});
+    const scope=f.ctx.context();
+    assert.equal(f.ctx.uniquePlace(scope,'7'),null);
+    assert(!f.render().includes('A only'));
+  });
+}
+test('a different invalid row does not mask a valid selection or become selectable',()=>{
+  const f=fixture();f.trip.savedPlaces.push({id:8,name:' '},null,{name:'Orphan'});
+  assert.equal(f.ctx.uniquePlace(f.ctx.context(),7).name,'Park');
+  assert.equal(f.ctx.uniquePlace(f.ctx.context(),8),null);
+  assert.equal(f.ctx.uniquePlace(f.ctx.context(),undefined),null);
+});
