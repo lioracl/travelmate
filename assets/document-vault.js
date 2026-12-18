@@ -261,6 +261,8 @@
     }
 
     var pendingUploadAttempts = new Map();
+    var documentDeletes = new Map();
+    var activeCleanup = new Set();
     var rememberedUploadPaths = new Set();
     var uploadIntentPrefix = 'travelmate-document-upload:v1:';
 
@@ -486,13 +488,17 @@
       return access;
     }
 
-    function readPendingCleanup(userId) {
+    function readPendingCleanup(userId, strict) {
       try {
         var parsed = JSON.parse(localStorage.getItem(pendingCleanupKey(userId)) || '[]');
-        var legacy = Array.isArray(parsed) ? parsed.filter(function (path) { return ownsStoragePath(userId, path); }) : [];
+        if (!Array.isArray(parsed) || parsed.some(function (path) { return !ownsStoragePath(userId, path); })) {
+          throw new Error('DOCUMENT_CLEANUP_UNCONFIRMED');
+        }
+        var legacy = parsed;
         var pending = uploadIntents(userId).filter(function (intent) { return intent.state === 'pending'; });
         return Array.from(new Set(legacy.concat(pending.map(function (intent) { return intent.path; }))));
       } catch (error) {
+        if (strict) throw error;
         return [];
       }
     }
@@ -503,46 +509,87 @@
         var intent = uploadIntent(userId, path);
         return !intent || intent.state !== 'pending';
       })));
-      if (unique.length) localStorage.setItem(pendingCleanupKey(userId), JSON.stringify(unique));
-      else localStorage.removeItem(pendingCleanupKey(userId));
+      var key = pendingCleanupKey(userId);
+      var raw = unique.length ? JSON.stringify(unique) : null;
+      if (raw !== null) localStorage.setItem(key, raw);
+      else localStorage.removeItem(key);
+      if (localStorage.getItem(key) !== raw) throw new Error('DOCUMENT_CLEANUP_UNCONFIRMED');
     }
 
     function queuePendingCleanup(userId, storagePath) {
       if (!ownsStoragePath(userId, storagePath)) return;
-      var pending = readPendingCleanup(userId);
+      var pending = readPendingCleanup(userId, true);
       if (pending.indexOf(storagePath) < 0) pending.push(storagePath);
       writePendingCleanup(userId, pending);
+    }
+
+    function documentAuthority(userId, epoch) {
+      var event, generation;
+      try {
+        event = authEventVersion;
+        generation = cloud?.currentIdentityGeneration?.();
+      } catch (error) { return function () { return false; }; }
+      return function () {
+        try {
+          return isDocumentSession(userId, epoch) && event === authEventVersion &&
+            generation === cloud?.currentIdentityGeneration?.();
+        } catch (error) { return false; }
+      };
     }
 
     async function flushPendingCleanup() {
       if (!currentUser) return;
       var cleanupUserId = String(currentUser.id);
       var cleanupEpoch = documentSessionEpoch;
+      var current = documentAuthority(cleanupUserId, cleanupEpoch);
       var pending = readPendingCleanup(cleanupUserId);
-      if (!pending.length) return;
-      var operationClient = client;
-      try { var cleanupAccess = await requireDocumentAccess(cleanupUserId, cleanupEpoch); if (authV2) operationClient = cleanupAccess.client; } catch (error) { return; }
+      if (!pending.length || !current()) return;
+      var client;
+      var removed = new Set();
+      try { client = (await requireDocumentAccess(cleanupUserId, cleanupEpoch)).client; } catch (error) { return; }
+      if (!client) return;
       for (var index = 0; index < pending.length; index += 1) {
         var path = pending[index];
-        if (!isDocumentSession(cleanupUserId, cleanupEpoch)) return;
+        if (!current()) return;
         if (Array.from(pendingUploadAttempts.values()).some(function (attempt) { return attempt.record.storage_path === path; })) continue;
+        if (activeCleanup.has(path) || documentDeletes.get(path)?.verifying) continue;
+        activeCleanup.add(path);
         try {
-          if (uploadIntent(cleanupUserId, path)?.state === 'pending') continue;
+          if (uploadIntent(cleanupUserId, path)?.state === 'pending' || !readPendingCleanup(cleanupUserId, true).includes(path)) continue;
           // A lost metadata response may still have committed. Never remove a
           // blob that has a surviving metadata reference.
-          var references = await operationClient.from('travel_documents').select('id').eq('user_id', cleanupUserId).eq('storage_path', path).limit(1);
-          if (!isDocumentSession(cleanupUserId, cleanupEpoch)) return;
+          // A previous DELETE may have committed even when its response was lost.
+          // An absent or inaccessible object is never a positive removal receipt.
+          if (!documentDeletes.has(path)) {
+            var store = client.storage.from(bucket);
+            var canCheck = typeof store.exists === 'function';
+            var visible = canCheck ? await store.exists(path) : await store.download(path);
+            if (!current()) return;
+            if (visible?.error || !(canCheck ? visible?.data === true : visible?.data instanceof Blob)) {
+              setStatus('ניקוי מסמך ממתין לבירור. לא ניתן לאמת את מצב הקובץ באחסון.', true);
+              continue;
+            }
+          }
+          var references = await client.from('travel_documents').select('id').eq('user_id', cleanupUserId).eq('storage_path', path).limit(1);
+          if (!current()) return;
           if (references.error || !Array.isArray(references.data)) continue;
           if (!references.data.length) {
-            var result = await operationClient.storage.from(bucket).remove([path]);
-            if (result.error) continue;
-            if (!isDocumentSession(cleanupUserId, cleanupEpoch)) return;
+            client = (await requireDocumentAccess(cleanupUserId, cleanupEpoch)).client;
+            if (!client || !current()) return;
+            if (!readPendingCleanup(cleanupUserId, true).includes(path) || uploadIntent(cleanupUserId, path)?.state === 'pending') continue;
+            var result = await client.storage.from(bucket).remove([path]);
+            if (!current()) return;
+            var ack = Array.isArray(result?.data) && result.data.length === 1 && result.data[0];
+            if (result?.error || !ack || ack.name !== path || ('bucket_id' in ack && ack.bucket_id !== bucket)) continue;
+            removed.add(path);
           }
           // Merge against the latest queue, preserving new failures queued while
           // the network request was in flight.
-          writePendingCleanup(cleanupUserId, readPendingCleanup(cleanupUserId).filter(function (item) { return item !== path; }));
+          writePendingCleanup(cleanupUserId, readPendingCleanup(cleanupUserId, true).filter(function (item) { return item !== path; }));
         } catch (error) { /* Retain the owner-scoped retry after transport failure. */ }
+        finally { activeCleanup.delete(path); }
       }
+      return removed;
     }
 
     function clearRemoteDocumentMetadata() {
@@ -1080,43 +1127,53 @@
     }
 
     async function deleteDocument(record) {
-      if (!currentUser || String(record.user_id) !== String(currentUser.id) || !ownsStoragePath(currentUser.id, record.storage_path) ||
+      record = Object.assign({}, record);
+      if (!currentUser || !record.id || documentDeletes.has(record.storage_path) || activeCleanup.has(record.storage_path) ||
+          String(record.user_id) !== String(currentUser.id) || !ownsStoragePath(currentUser.id, record.storage_path) ||
           String(record.trip_id ?? tripId) !== String(tripId) ||
           record.storage_path.split('/')[1] !== encodeURIComponent(String(tripId))) return;
       var deleteUserId = String(currentUser.id);
       var deleteEpoch = documentSessionEpoch;
-      if (!confirm('למחוק לצמיתות את המסמך מהענן? לא ניתן לבטל פעולה זו.')) return;
-      setStatus('מוחק/ת את המסמך…');
+      var current = documentAuthority(deleteUserId, deleteEpoch);
+      if (!current() || !confirm('למחוק לצמיתות את המסמך מהענן? לא ניתן לבטל פעולה זו.')) return;
+      documentDeletes.set(record.storage_path, { verifying: true });
       try {
-        var deleteAccess = await requireDocumentAccess(deleteUserId, deleteEpoch);
+        setStatus('מוחק/ת את המסמך…');
+        var client = (await requireDocumentAccess(deleteUserId, deleteEpoch)).client;
+        if (!client || !current() || uploadIntent(deleteUserId, record.storage_path)?.state === 'pending') {
+          throw new Error('DOCUMENT_CLEANUP_UNCONFIRMED');
+        }
         // Record intent before metadata removal so a lost response remains retryable.
         queuePendingCleanup(currentUser.id, record.storage_path);
-        var metadataResult = await (authV2 ? deleteAccess.client : client).from('travel_documents').delete().eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path).eq('trip_id', tripId);
-        if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
+        var metadataResult = await client.from('travel_documents').delete().eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path).eq('trip_id', tripId);
+        if (!current()) return;
         if (metadataResult.error) return setStatus(databaseErrorMessage(metadataResult.error), true);
 
         // A successful DELETE can affect zero rows. Confirm this exact record is absent.
         var readback;
         try {
-          readback = await (authV2 ? deleteAccess.client : client).from('travel_documents').select('id').eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path).eq('trip_id', tripId).limit(1);
+          readback = await client.from('travel_documents').select('id').eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path).eq('trip_id', tripId).limit(1);
         } catch (error) { /* Treat a failed read as unconfirmed and retain pending cleanup. */ }
-        if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
+        if (!current()) return;
         if (!readback || readback.error || !Array.isArray(readback.data) || readback.data.length) {
           setStatus('לא ניתן לאמת את מחיקת המסמך. בדוק את החיבור ונסה שוב.', true);
           return;
         }
 
-        await flushPendingCleanup();
-        if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
-        if (readPendingCleanup(deleteUserId).indexOf(record.storage_path) >= 0) {
-          setStatus('המסמך הוסר מהרשימה. ניקוי הקובץ המוצפן יושלם אוטומטית כשהחיבור יאפשר זאת.');
+        documentDeletes.get(record.storage_path).verifying = false;
+        var removed = await flushPendingCleanup();
+        if (!current()) return;
+        if (readPendingCleanup(deleteUserId, true).indexOf(record.storage_path) >= 0) {
+          setStatus('המסמך הוסר מהרשימה. ניקוי הקובץ המוצפן עדיין לא אומת.');
           await renderDocuments();
           return;
         }
-        setStatus('המסמך נמחק לצמיתות.');
+        setStatus(removed?.has(record.storage_path) ? 'המסמך נמחק לצמיתות.' : 'המסמך הוסר מהרשימה.');
         await renderDocuments();
       } catch (error) {
-        if (isDocumentSession(deleteUserId, deleteEpoch)) setStatus(storageErrorMessage(error), true);
+        if (current()) setStatus(storageErrorMessage(error), true);
+      } finally {
+        documentDeletes.delete(record.storage_path);
       }
     }
 
