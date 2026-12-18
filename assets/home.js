@@ -1011,7 +1011,7 @@
     legacyDateEditStatus.textContent = '';
     var actor = cloud.currentUserId();
     var generation = cloud.currentIdentityGeneration();
-    var openingUrl=location.href;
+    var openingUrl=location.href, openingRouteVersion=homeEditRouteVersion;
     var routeCurrent;
     try { if (cloud.homeAdmission) routeCurrent = homeRouteGuard(); }
     catch (error) { return; }
@@ -1024,7 +1024,8 @@
     var editor = backdrop.querySelector('.trip-date-editor');
     var save = editor.querySelector('.trip-date-editor-save');
     function current() {
-      return editor.isConnected && cloud.currentUserId() === actor &&
+      return editor.isConnected && openingUrl === location.href && openingRouteVersion === homeEditRouteVersion &&
+        cloud.currentUserId() === actor &&
         cloud.currentIdentityGeneration() === generation && (!routeCurrent || routeCurrent());
     }
     function retire() {
