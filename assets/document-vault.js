@@ -309,9 +309,23 @@
       return true;
     }
 
-    async function saveWithUploadIntent(uploadClient, uploadUserId, uploadSessionEpoch, file, bytes, passphrase, category, note) {
+    async function saveWithUploadIntent(uploadClient, uploadUserId, uploadSessionEpoch, file, bytes, passphrase, category, note, current) {
       function assertSession() {
-        if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
+        if (!current()) throw new Error('DOCUMENT_SESSION_CHANGED');
+      }
+      async function authorizedClient() {
+        assertSession();
+        var access = await requireDocumentAccess(uploadUserId, uploadSessionEpoch);
+        assertSession();
+        if (!access.client) throw new Error('DOCUMENT_SESSION_CHANGED');
+        return access.client;
+      }
+      function metadataFor(intent) {
+        return {
+          user_id: uploadUserId, trip_id: tripId, file_name: file.name, storage_path: intent.path,
+          mime_type: file.type || 'application/octet-stream', file_size: file.size, category: category,
+          note: note, encrypted: true, encryption_salt: intent.salt, encryption_iv: intent.iv
+        };
       }
       var key = await uploadAttemptKey(uploadUserId, file, bytes);
       if (typeof key !== 'string') throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
@@ -342,33 +356,36 @@
         }
         if (matches.length > 1) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
         var intent = matches[0], encrypted;
-        var storage = uploadClient.storage.from(bucket);
+        var storage;
         var recovered = Boolean(intent);
         if (intent) {
-          var existing = await confirmUploadMetadata(uploadClient, {
-            user_id: uploadUserId, trip_id: tripId, storage_path: intent.path
-          }, uploadSessionEpoch);
+          uploadClient = await authorizedClient();
           assertSession();
-          if (existing === true) {
-            writeUploadIntent(intent, 'committed');
-            finishUploadAttempt(key, { user_id: uploadUserId, storage_path: intent.path });
-            return;
-          }
-          if (existing !== false) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
-          if (intent.state === 'committed') {
-            // A later explicit file selection may start again after the old document was deleted.
+          var existing = await confirmUploadMetadata(uploadClient, metadataFor(intent), uploadSessionEpoch);
+          assertSession();
+          if (existing === false && intent.state === 'committed') {
+            // Explicit reselection after removal starts a new upload, possibly with a new key.
             writeUploadIntent(intent, 'aborted');
             intent = null;
             recovered = false;
+          } else {
+            if (existing !== true && existing !== false) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+            encrypted = await encryptBytes(bytes, passphrase, base64ToBytes(intent.salt), base64ToBytes(intent.iv));
+            if (!intent.cipherDigest || await encryptedUploadDigest(encrypted.blob) !== intent.cipherDigest)
+              throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+            assertSession();
+            if (existing === true) {
+              if (!await inspectUploadObject(uploadClient.storage.from(bucket), intent)) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+              assertSession();
+              writeUploadIntent(intent, 'committed');
+              finishUploadAttempt(key, { user_id: uploadUserId, storage_path: intent.path });
+              return;
+            }
           }
         }
         var objectName;
         if (intent) {
           objectName = intent.path;
-          encrypted = await encryptBytes(bytes, passphrase, base64ToBytes(intent.salt), base64ToBytes(intent.iv));
-          if (!intent.cipherDigest || await encryptedUploadDigest(encrypted.blob) !== intent.cipherDigest)
-            throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
-          assertSession();
         } else {
           encrypted = await encryptBytes(bytes, passphrase);
           assertSession();
@@ -382,23 +399,32 @@
             iv: bytesToBase64(encrypted.iv)
           }, 'pending');
         }
-        var record = {
-          user_id: uploadUserId, trip_id: tripId, file_name: file.name, storage_path: objectName,
-          mime_type: file.type || 'application/octet-stream', file_size: file.size, category: category,
-          note: note, encrypted: true, encryption_salt: intent.salt, encryption_iv: intent.iv
-        };
+        var record = metadataFor(intent);
         pendingUploadAttempts.set(key, { record: record });
         try {
+          uploadClient = await authorizedClient();
+          assertSession();
+          storage = uploadClient.storage.from(bucket);
           var stored = recovered && await inspectUploadObject(storage, intent);
           assertSession();
           if (!stored) {
+            if (recovered) {
+              uploadClient = await authorizedClient();
+              assertSession();
+              storage = uploadClient.storage.from(bucket);
+            }
             var uploadResult = await storage.upload(objectName, encrypted.blob, {
               contentType: 'application/octet-stream', cacheControl: '0', upsert: false
             });
             assertSession();
-            if (uploadResult.error && (!recovered || !await inspectUploadObject(storage, intent))) throw uploadResult.error;
+            if (uploadResult?.data && uploadResult.data.path !== objectName) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+            if (uploadResult?.error && !recovered) throw uploadResult.error;
+            if ((uploadResult?.error || !uploadResult?.data) && !await inspectUploadObject(storage, intent))
+              throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
             assertSession();
           }
+          uploadClient = await authorizedClient();
+          assertSession();
           var metadataResult;
           try {
             metadataResult = await uploadClient.from('travel_documents').insert(record);
@@ -406,9 +432,11 @@
             metadataResult = { error: error, status: 0 };
           }
           assertSession();
+          // A successful transport does not prove a matching row was persisted.
+          var confirmed = await confirmUploadMetadata(uploadClient, record, uploadSessionEpoch);
+          assertSession();
+          if (!metadataResult || (!metadataResult.error && confirmed !== true)) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
           if (metadataResult.error) {
-            var confirmed = await confirmUploadMetadata(uploadClient, record, uploadSessionEpoch);
-            assertSession();
             if (confirmed !== true) {
               if (confirmed !== false || recovered || uploadReplyUncertain(metadataResult))
                 throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
@@ -438,18 +466,21 @@
 
     async function confirmUploadMetadata(uploadClient, record, epoch) {
       var row = await readUploadMetadata(uploadClient, record, epoch);
-      return row && true;
+      if (!row) return row;
+      var fields = ['file_name', 'file_size', 'mime_type', 'category', 'note', 'encrypted', 'encryption_salt', 'encryption_iv'];
+      return fields.every(function (field) { return row[field] === record[field]; }) ? true : null;
     }
 
     async function readUploadMetadata(uploadClient, record, epoch) {
       var response;
       try {
-        response = await uploadClient.from('travel_documents').select('id,user_id,trip_id,storage_path,file_name')
-          .eq('user_id', record.user_id).eq('trip_id', record.trip_id).eq('storage_path', record.storage_path).limit(1);
+        response = await uploadClient.from('travel_documents').select('id,user_id,trip_id,storage_path,file_name,file_size,mime_type,category,note,encrypted,encryption_salt,encryption_iv')
+          .eq('user_id', record.user_id).eq('trip_id', record.trip_id).eq('storage_path', record.storage_path).limit(2);
       } catch (error) { /* A transport rejection leaves the outcome unknown. */ }
       if (!isDocumentSession(record.user_id, epoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
       if (!response || response.error || !Array.isArray(response.data)) return null;
       if (!response.data.length) return false;
+      if (response.data.length !== 1) return null;
       var row = response.data[0];
       return row && row.id && row.user_id === record.user_id && row.trip_id === record.trip_id &&
         row.storage_path === record.storage_path ? row : null;
@@ -804,6 +835,7 @@
       if (!currentUser) return setStatus('יש להתחבר לפני העלאת מסמך.', true);
       var uploadUserId = String(currentUser.id);
       var uploadSessionEpoch = documentSessionEpoch;
+      var current = documentAuthority(uploadUserId, uploadSessionEpoch);
       var selectedCategory = form.elements.category.value;
       var selectedNote = form.elements.note.value.trim();
       if (!files.length) return setStatus('בחר לפחות קובץ אחד.', true);
@@ -826,7 +858,9 @@
           preparedFiles.push({ file: files[prepareIndex], bytes: await readSelectedFile(files[prepareIndex]) });
           if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
         }
-        var uploadAccess = await requireDocumentAccess(uploadUserId, uploadSessionEpoch), uploadClient = authV2 ? uploadAccess.client : client;
+        if (!current()) throw new Error('DOCUMENT_SESSION_CHANGED');
+        var uploadAccess = await requireDocumentAccess(uploadUserId, uploadSessionEpoch), uploadClient = uploadAccess.client;
+        if (!uploadClient || !current()) throw new Error('DOCUMENT_SESSION_CHANGED');
         for (var index = 0; index < preparedFiles.length; index += 1) {
           if (documentSessionEpoch !== uploadSessionEpoch || !currentUser || String(currentUser.id) !== uploadUserId) {
             throw new Error('DOCUMENT_SESSION_CHANGED');
@@ -834,8 +868,8 @@
           var file = preparedFiles[index].file;
           setStatus('מצפין/ה ומעלה ' + (index + 1) + ' מתוך ' + preparedFiles.length + '…');
           await saveWithUploadIntent(uploadClient, uploadUserId, uploadSessionEpoch, file, preparedFiles[index].bytes,
-            passphrase, selectedCategory, selectedNote);
-          if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) return;
+            passphrase, selectedCategory, selectedNote, current);
+          if (!current()) return;
           uploadedCount += 1;
         }
         form.reset();
@@ -843,7 +877,7 @@
         setStatus(uploadedCount + ' קבצים הוצפנו ונשמרו בהצלחה בענן הפרטי.');
         await renderDocuments();
       } catch (error) {
-        if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) return;
+        if (!current()) return;
         if (error && error.message === 'DOCUMENT_UPLOAD_UNCONFIRMED') {
           if (uploadedCount > 0) {
             input.value = '';
