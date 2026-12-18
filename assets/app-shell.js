@@ -389,7 +389,8 @@
 /* V12.1 opt-in presentation pilot. Existing controllers retain all data/actions. */
 (function installProfileSettingsPilot() {
   'use strict';
-  var requested = new URLSearchParams(location.search).get('v12pilot');
+  var choices = new URLSearchParams(location.search).getAll('v12pilot');
+  var requested = choices.length === 1 ? choices[0] : null;
   var accountPilot = /^(profile|settings)$/.test(requested || '');
   var destinationRoot = document.getElementById('modal-destination');
   if ((!accountPilot && !destinationRoot) ||
