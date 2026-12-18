@@ -38,7 +38,7 @@
     return matches.length === 1 ? matches[0] : null;
   }
   function matchesReceiptAck(trip, item, ack) {
-    return trip && ack && trip.syncStatus === 'synced' && !trip.syncMutationId && !trip.syncConflict && !trip.deletePending && !trip.deletedAt &&
+    return trip && ack && trip.syncStatus === 'synced' && !trip.syncMutationId && !trip.syncConflict && !trip.deletePending && !trip.deletedAt && !trip.deleted_at &&
       Number.isSafeInteger(item.retireAfterRevision) && item.retireAfterRevision >= 0 &&
       Number.isSafeInteger(ack.revision) && ack.revision > item.retireAfterRevision && trip.cloudRevision === ack.revision &&
       Number.isFinite(Date.parse(ack.timestamp)) && Date.parse(trip.cloudUpdatedAt) === Date.parse(ack.timestamp);
@@ -228,8 +228,9 @@
       }
       // A queued metadata edit can still be rejected. Keep its local receipt
       // bytes available until the canonical trip has an acknowledged successor.
+      if (current && (current.deletePending || current.deletedAt || current.deleted_at)) return false;
       if (item.localKey && current && (current.syncMutationId || current.syncConflict ||
-          current.deletePending || ['pending', 'failed', 'unknown', 'conflict'].includes(current.syncStatus))) return false;
+          ['pending', 'failed', 'unknown', 'conflict'].includes(current.syncStatus))) return false;
       // Absence may mean deletion or lost access. Keep intent rather than guess.
       if (!receiptReferencesKnown(current) || String(current.ownerId || '') !== item.ownerId || receiptReferences(current, item)) return false;
       var trips = owned ? cloud.getLocalTripsStrict() : cloud && cloud.getLocalTrips ? cloud.getLocalTrips() : [current];
@@ -1260,7 +1261,8 @@
       var rows = cloud.getLocalTripsStrict().filter(function (trip) {
         return String(trip.id) === String(context.trip.id) && String(trip.ownerId || '') === owner;
       });
-      if (rows.length !== 1 || String(rows[0].ownerId || '') !== owner || rows[0].deletePending || rows[0].syncConflict ||
+      if (rows.length !== 1 || String(rows[0].ownerId || '') !== owner || rows[0].deletePending ||
+          rows[0].deletedAt || rows[0].deleted_at || rows[0].syncConflict ||
           rows[0].expenses !== undefined && !Array.isArray(rows[0].expenses)) throw new Error('EXPENSE_TRIP_UNAVAILABLE');
       return rows[0];
     }
