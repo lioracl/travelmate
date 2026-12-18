@@ -101,7 +101,10 @@ async function runtime(t,server=ledger(),options={}) {
   const clear=id=>{clearTimeout(id);timeouts.delete(id);};
   const dispose=()=>{for(const id of timeouts) clear(id);};
   t.after(dispose);
-  const nav={onLine:options.online!==false,locks:options.noLocks?undefined:locks};
+  const nav={onLine:options.online!==false,locks:options.noLocks?undefined:{
+    // Node 24.19 retains a lock on synchronous throw. Preserve native admission and propagate the rejection.
+    request:(name,settings,work)=>locks.request(name,settings,async lock=>work(lock))
+  }};
   const state={session:fakeSession(options.actor||'A','first'),mfa:false,intercept:null};
   let ticket=0, observe, delivered;
   const sdk={

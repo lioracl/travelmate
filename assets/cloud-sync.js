@@ -1536,6 +1536,19 @@
     });
   }
 
+  function validDeletion(revision, deletedAt, base) {
+    return Number.isSafeInteger(base) && base >= 0 && Number.isSafeInteger(revision) && revision > base &&
+      typeof deletedAt === 'string' && Number.isFinite(Date.parse(deletedAt));
+  }
+
+  function assertDeletionAck(response, base) {
+    // A status alone is insufficient, including on a last-mutation collision.
+    if (response.result_status !== 'deleted' ||
+        !validDeletion(response.result_revision, response.result_deleted_at, base) ||
+        typeof response.result_updated_at !== 'string' || !Number.isFinite(Date.parse(response.result_updated_at)))
+      throw cloudError('TRIP_WRITE_UNCONFIRMED');
+  }
+
   async function listCloudTripTombstones() {
     var client = await getClient();
     if (typeof client.rpc !== 'function') return [];
@@ -1544,13 +1557,13 @@
       if (isMissingRpc(result.error, 'list_travel_trip_tombstones')) return [];
       throw result.error;
     }
-    return (result.data || []).map(function (row) {
-      return {
-        ownerId: String(row.owner_id),
-        id: String(row.trip_id),
-        cloudRevision: Number(row.revision || 0),
-        deletedAt: row.deleted_at || null
-      };
+    if (!Array.isArray(result.data)) throw cloudError('TRIP_PROJECTION_INVALID');
+    return result.data.map(function (row) {
+      if (typeof row?.owner_id !== 'string' || !row.owner_id.trim() ||
+          typeof row.trip_id !== 'string' || !row.trip_id.trim() ||
+          !validDeletion(row.revision, row.deleted_at, 0))
+        throw cloudError('TRIP_PROJECTION_INVALID');
+      return {ownerId: row.owner_id, id: row.trip_id, cloudRevision: row.revision, deletedAt: row.deleted_at};
     });
   }
 
@@ -2253,7 +2266,10 @@
       if (!response || Array.isArray(result.data) && result.data.length !== 1) throw cloudError('TRIP_WRITE_UNCONFIRMED');
       if (String(response.result_status).toUpperCase() === 'REBASE_REQUIRED') throw cloudError('REBASE_REQUIRED', response);
       if (response.result_status === 'conflict') throw cloudError('TRIP_CONFLICT', response);
-      if (response.result_status === 'deleted') throw cloudError('TRIP_DELETED', response);
+      if (response.result_status === 'deleted') {
+        assertDeletionAck(response, baseRevision);
+        throw cloudError('TRIP_DELETED', response);
+      }
     }
     if (!response) throw cloudError('TRIP_SYNC_RPC_UNAVAILABLE');
     if (response.result_status !== 'saved' || !Number.isSafeInteger(response.result_revision) || response.result_revision < 1)
@@ -2386,35 +2402,66 @@
     return enqueueTripSave(snapshot, actor, retry);
   }
 
-  function deleteTrip(trip, expectedUserId) {
+  function deleteHead(actor, id, requireBackup) {
+    var local = storedTrip(id, actor);
+    var backup = readTripListStrict(USER_STORAGE_PREFIX + actor).filter(row =>
+      row.ownerId === actor && String(row.id) === String(id));
+    if (!local || backup.length > 1 || (requireBackup && !backup.length) ||
+        (backup.length && canonicalSavePayload(backup[0]) !== canonicalSavePayload(local)))
+      throw cloudError('REBASE_REQUIRED');
+    return local;
+  }
+
+  async function deleteTrip(trip, expectedUserId) {
     var generation = authGeneration;
     expectedUserId = expectedUserId || activeUserId();
-    if (trip.ownerId && String(trip.ownerId) !== String(expectedUserId || ''))
-      return Promise.reject(cloudError('TRIP_DELETE_FORBIDDEN'));
-    var id = tripIdentity(trip, expectedUserId);
-    if (expectedUserId) assertActiveUser(expectedUserId);
-    var deletionKey = deletionIdentity(trip, expectedUserId);
-    var timerKey = tripIdentity(trip, expectedUserId);
-    trip.deletePending = true;
-    trip.deleteMutationId = trip.deleteMutationId || mutationId();
-    trip.syncStatus = 'pending';
-    upsertLocalTrip(cloneTrip(trip));
-    deletedTripIds.add(deletionKey);
-    clearTimeout(saveTimers.get(timerKey));
-    saveTimers.delete(timerKey);
+    if (!expectedUserId || !trip?.id || trip.ownerId !== expectedUserId) throw cloudError('TRIP_DELETE_FORBIDDEN');
+    var id = tripIdentity(trip, expectedUserId), deletionKey = deletionIdentity(trip, expectedUserId);
+    var lease = currentSessionLease(), competing;
+    trip = cloneTrip(trip);
+    function checkAuthority() {
+      assertWriteActor(expectedUserId, generation);
+      if (!lease || currentSessionLease()?.lineage !== lease.lineage) throw authContextError();
+    }
+    function checkDeleteIntent() {
+      checkAuthority();
+      if (canonicalSavePayload(deleteHead(expectedUserId, trip.id, true)) !== canonicalSavePayload(trip))
+        throw cloudError('REBASE_REQUIRED');
+    }
+    // A different tab may be preparing a write. Never hold this lock over an RPC.
+    await requestProjectionLock(function () {
+      checkAuthority();
+      if (deletedTripIds.has(deletionKey)) throw cloudError('TRIP_DELETE_PENDING');
+      var local = deleteHead(expectedUserId, trip.id, false);
+      if (tripRevision(local) !== tripRevision(trip) || local.cloudUpdatedAt !== trip.cloudUpdatedAt ||
+          local.syncMutationId !== trip.syncMutationId || local.deleteMutationId !== trip.deleteMutationId)
+        throw cloudError('REBASE_REQUIRED');
+      competing = local.syncMutationId || local.syncConflict || local.syncExpenseRecovery ||
+        (!local.deletePending && hasUnsyncedChanges(local));
+      if (competing && (window.navigator?.onLine !== false || canonicalSavePayload(local) !== canonicalSavePayload(trip)))
+        throw cloudError('UPGRADE_REQUIRED_PENDING_EDIT_RETAINED');
+      // The card can be a reduced projection or be reused while waiting for the ACK.
+      // Freeze the canonical copy, never replace it with the visible card.
+      trip = cloneTrip(local);
+      trip.deletePending = true;
+      trip.deleteMutationId = trip.deleteMutationId || mutationId();
+      trip.syncStatus = 'pending';
+      upsertLocalTrip(cloneTrip(trip), expectedUserId);
+      deletedTripIds.add(deletionKey);
+      clearTimeout(saveTimers.get(id));
+      saveTimers.delete(id);
+    });
     var previous = saveChains.get(id) || Promise.resolve();
     var current = previous.catch(function () {}).then(async function () {
-      if (generation !== authGeneration) throw authContextError();
+      checkAuthority();
       var client = await getClient();
       var session = await getSession();
-      if (expectedUserId) assertActiveUser(expectedUserId, generation);
-      if (expectedUserId && (!session || !session.user || String(session.user.id) !== String(expectedUserId))) throw authContextError();
-      if (!session || !session.user) {
-        deletedTripIds.delete(deletionKey);
-        return { deleted: false, reason: 'SIGNED_OUT' };
-      }
-      var ownerId = String(trip && trip.ownerId || session.user.id);
-      if (ownerId !== String(session.user.id)) throw new Error('TRIP_DELETE_FORBIDDEN');
+      var ownerId = trip.ownerId;
+      if (session?.user?.id !== ownerId || !(Number(session.expires_at) * 1000 > Date.now()))
+        throw authContextError();
+      checkDeleteIntent();
+      if (window.navigator?.onLine === false) throw cloudError('OFFLINE');
+      if (competing) throw cloudError('UPGRADE_REQUIRED_PENDING_EDIT_RETAINED');
       var result;
       var response;
       if (typeof client.rpc === 'function') {
@@ -2434,22 +2481,29 @@
         if (response && response.result_status === 'conflict') throw cloudError('TRIP_CONFLICT', response);
       }
       if (!response) throw cloudError('TRIP_SYNC_RPC_UNAVAILABLE');
-      if (response.result_status !== 'deleted' || !Number.isSafeInteger(response.result_revision) || response.result_revision < 1)
-        throw cloudError('TRIP_WRITE_UNCONFIRMED');
-      if (expectedUserId) assertActiveUser(expectedUserId, generation);
-      removeLocalTrip(trip.id, ownerId);
-      window.dispatchEvent(new CustomEvent('travelmate:trip-deleted', { detail: { id: trip.id, ownerId: ownerId } }));
-      return { deleted: true };
+      assertDeletionAck(response, Number(trip.cloudRevision || 0));
+      return requestProjectionLock(function () {
+        checkDeleteIntent();
+        removeLocalTrip(trip.id, ownerId);
+        window.dispatchEvent(new CustomEvent('travelmate:trip-deleted', { detail: { id: trip.id, ownerId: ownerId } }));
+        return { deleted: true };
+      });
     });
     saveChains.set(id, current);
-    current.then(function () { if (saveChains.get(id) === current) saveChains.delete(id); }, function (error) {
-      if (generation !== authGeneration) return;
+    try { return await current; }
+    catch (error) {
       deletedTripIds.delete(deletionKey);
-      updateLocalSyncState(trip, error && error.code === 'TRIP_CONFLICT' ? 'conflict'
-        : error && (error.code === 'TRIP_WRITE_TIMEOUT' || error.code === 'TRIP_WRITE_UNCONFIRMED') ? 'unknown' : 'failed', error && error.cloud && error.cloud.result_updated_at, expectedUserId, error && error.cloud && error.cloud.result_revision);
+      if (generation !== authGeneration) throw authContextError();
+      await requestProjectionLock(function () {
+        try { checkDeleteIntent(); } catch (_) { return; }
+        var status = error?.code === 'TRIP_CONFLICT' ? 'conflict' :
+          error?.code === 'TRIP_WRITE_TIMEOUT' || error?.code === 'TRIP_WRITE_UNCONFIRMED' ? 'unknown' : 'failed';
+        updateLocalSyncState(trip, status, error?.cloud?.result_updated_at, expectedUserId, error?.cloud?.result_revision);
+      });
+      throw error;
+    } finally {
       if (saveChains.get(id) === current) saveChains.delete(id);
-    });
-    return current;
+    }
   }
 
   function commitOwnedExpenses(trip, baseline, binding) {
@@ -3777,19 +3831,38 @@
     await assertMfaReadyForPersonalData();
     assertActiveUser(syncUserId, generation);
     var localTrips = getLocalTripsStrict().filter(function (trip) { return !isTripDeleted(trip); });
+    var readLease = currentSessionLease();
     var cloudState = await Promise.all([listCloudTrips(), listCloudTripTombstones()]);
     var cloudTrips = cloudState[0];
     var tombstones = cloudState[1];
     assertActiveUser(syncUserId, generation);
+    if ((tombstones.length || readLease) &&
+        (!readLease || readLease.lineage !== currentSessionLease()?.lineage)) throw authContextError();
     var tombstoneIds = new Set(tombstones.map(function (trip) { return tripIdentity(trip, syncUserId); }));
     // Validate every tombstone before changing any local copy.
-    tombstones.forEach(function (trip) {
-      var local = localTrips.find(row => tripIdentity(row,syncUserId) === tripIdentity(trip,syncUserId));
-      retainPendingCopies(syncUserId,local || trip);
-    });
-    tombstones.forEach(function (trip) {
-      deletedTripIds.add(deletionIdentity(trip, syncUserId));
-      removeLocalTrip(trip.id, trip.ownerId);
+    if (tombstones.length) await withProjectionLock(syncUserId, generation, function () {
+      if (!readLease || currentSessionLease()?.lineage !== readLease.lineage) throw authContextError();
+      // Validate the whole batch against both current copies before removing a single row.
+      tombstones.forEach(function (trip) {
+        var local = storedTrip(trip.id, trip.ownerId);
+        var backups = readTripListStrict(USER_STORAGE_PREFIX + syncUserId).filter(row =>
+          row.ownerId === trip.ownerId && String(row.id) === trip.id);
+        if (backups.length > 1 || [local, backups[0]].some(row => row &&
+            !validDeletion(trip.cloudRevision, trip.deletedAt, Number(row.cloudRevision || 0))))
+          throw cloudError('TRIP_PROJECTION_INVALID');
+        // After a lost delete ACK, a newer tombstone settles an identical delete-only intent.
+        // A pending edit, conflict or divergent backup still requires reconciliation.
+        if (trip.ownerId === syncUserId && local?.deletePending === true &&
+            typeof local.deleteMutationId === 'string' && local.deleteMutationId &&
+            !local.syncMutationId && !local.syncConflict && !local.syncExpenseRecovery &&
+            ['pending','failed','unknown'].includes(local.syncStatus) &&
+            JSON.stringify(local) === JSON.stringify(backups[0])) return;
+        retainPendingCopies(syncUserId,local || trip);
+      });
+      tombstones.forEach(function (trip) {
+        deletedTripIds.add(deletionIdentity(trip, syncUserId));
+        removeLocalTrip(trip.id, trip.ownerId);
+      });
     });
     localTrips = localTrips.filter(function (trip) { return !tombstoneIds.has(tripIdentity(trip, syncUserId)); });
     cloudTrips = cloudTrips.filter(function (trip) { return !isTripDeleted(trip); });
