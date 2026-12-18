@@ -1338,7 +1338,8 @@
       },
       member(actor,trip,generation,now) {
         var entry = entries.get(key(actor,trip.ownerId,trip.id));
-        return Boolean(entry && entry.state === 'member' && entry.generation === generation && entry.expiresAt > now);
+        return Boolean(entry && entry.state === 'member' && entry.generation === generation &&
+          entry.expiresAt > now && (!entry.ownsLease || entry.ownsLease()));
       },
       reset() { entries.clear(); requests.clear(); all.clear(); }
     };
@@ -1375,7 +1376,7 @@
   async function readBoundFinancialRows(client,actor,current,owner,id,expected,onProof) {
     var generation = authGeneration;
     if (!actor || !current()) throw authContextError();
-    var expiresAt = 0;
+    var expiresAt = 0, openingLease = currentSessionLease();
     var observe = ownerProjectionGuard.begin(actor,id,generation,() => expiresAt,owner || actor);
     var session;
     if (authV2Enabled) session = await (await getBroker()).getSession();
@@ -1384,12 +1385,15 @@
       if (result.error) throw result.error;
       session = result.data?.session;
     }
-    var claims = expected ? readLeaseClaims(session) : null;
-    expiresAt = expected ? Math.min(claims?.until, currentSessionLease()?.expiresAt) :
-      Number(session?.expires_at) * 1000;
+    // A refresh can shorten (or retire) a grant without changing the account generation.
+    var bound = Boolean(expected || openingLease || session?.access_token);
+    var claims = bound ? readLeaseClaims(session) : null;
+    if (bound && (!openingLease || !claims)) throw authContextError();
+    expiresAt = bound ? Math.min(claims.until, openingLease.expiresAt) : Number(session?.expires_at) * 1000;
     function authorized() {
       return current() && authGeneration === generation && session?.user?.id === actor && Date.now() < expiresAt &&
-        (!expected || claims?.id === observedLease?.id && currentSessionLease()?.lineage === expected.lineage);
+        (!bound || claims?.id === observedLease?.id && currentSessionLease()?.lineage === openingLease.lineage &&
+          (!expected || expected.lineage === openingLease.lineage));
     }
     if (!authorized()) throw authContextError();
     return readFinancialTripRows(client,actor,authorized,owner,id,function (row,state,personal) {
@@ -1398,12 +1402,18 @@
         throw cloudError('REBASE_REQUIRED');
       if (state === 'available' && expected?.matchesOwnerDocument && !expected.matchesOwnerDocument(personal))
         throw cloudError('REBASE_REQUIRED');
-      observe(row,state,expected?.ownsLease);
+      observe(row,state,projectionLeaseCheck(openingLease?.lineage, expected?.ownsLease));
       onProof?.(row,state);
     });
   }
 
   // Read the canonical account snapshot without activating another account or Auth.
+  // Keep only the public lineage token in the cache, never the session or the document.
+  function projectionLeaseCheck(lineage, extra) {
+    if (!lineage) return extra;
+    return () => currentSessionLease()?.lineage === lineage && (!extra || extra());
+  }
+
   function getCachedTrips() {
     if (localStorageStatus().state !== 'READY') return [];
     var owner = activeUserId();
@@ -2678,6 +2688,11 @@
     var generation = authGeneration;
     if (!session?.user?.id) return expectedOwnerId ? null : findLocalTrip(id, '');
     var requestUserId = String(session.user.id);
+    var requestLease = currentSessionLease();
+    function assertReadbackContext() {
+      assertActiveUser(requestUserId, generation);
+      if (requestLease && currentSessionLease()?.lineage !== requestLease.lineage) throw authContextError();
+    }
     var ownerId = expectedOwnerId == null ? requestUserId : String(expectedOwnerId);
     if (!ownerId || isTripDeleted(id, ownerId)) return null;
     await assertMfaReadyForPersonalData();
@@ -2762,10 +2777,13 @@
       var ack;
       try { ack = await saveTrip(local, requestUserId, true); }
       catch (error) {
+        assertReadbackContext();
         if (acceptRemoteDeletion(local, error, requestUserId)) return null;
         if (error && error.code === 'TRIP_CONFLICT') return localTripFor(local) || local;
         throw error;
       }
+      // A late write ACK may settle its own mutation but cannot borrow a newer session's grant.
+      assertReadbackContext();
       if (isTripDeleted(id, ownerId)) return null;
       var saved = localTripFor(local);
       if (ownerId === requestUserId && local.syncMutationId && ack?.saved && saved &&
@@ -2774,11 +2792,13 @@
         // The owner read that preceded this durable retry proves the older revision.
         try {
           await refreshOwnedItineraryProjection(saved,
-            () => requestUserId === activeUserId() && generation === authGeneration, true);
+            () => requestUserId === activeUserId() && generation === authGeneration &&
+              (!requestLease || currentSessionLease()?.lineage === requestLease.lineage), true);
         } catch (_) {
-          assertActiveUser(requestUserId, generation);
+          assertReadbackContext();
         }
       }
+      assertReadbackContext();
       return localTripFor(local) || local;
     }
     return ownerId === requestUserId ? local : sharedCacheView(local,requestUserId);
