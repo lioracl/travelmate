@@ -326,7 +326,15 @@
             retrievedAt:model.currency==='EUR'||entered===0?null:quote.savedAt,stale:false};
         }
         var saved=await store.saveOwnedBudgetSettings(baseline,draft,binding.options,function(){
-          return active===session && !signal.aborted && current()?.currency===model.currency;
+          if (active!==session || signal.aborted) return false;
+          var confirmed=current();
+          if (!confirmed || confirmed.currency!==model.currency) return false;
+          if (!specified || entered===0 || model.currency==='EUR') return true;
+          // The owner lock can outlive the quote that produced the submitted EUR amount.
+          var live=confirmed.quote, used=draft.budgetFx;
+          return !!live && live.savedAt===used.retrievedAt && live.date===used.rateDate &&
+            live.source===used.source && (live.sourceUrl || null)===used.sourceUrl &&
+            live.rates[model.currency]===used.eurToEnteredCurrencyRate;
         });
         if(active!==session || signal.aborted || !current())return;
         if(!binding.admitted(saved))throw new Error('BUDGET_SAVE_UNCONFIRMED');
