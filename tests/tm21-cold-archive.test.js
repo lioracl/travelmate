@@ -225,3 +225,35 @@ test('a delayed readiness token triggers lookup of only the current canonical no
   assert.doesNotMatch(h.archive().innerHTML, /A-note/);
   assert.deepEqual(h.writes, []);
 });
+// The Home trip editor uses "trip"; a generic id must not let MATE choose a different trip.
+function homeNotesScope(search,home=true) {
+  const service={currentIdentityGeneration:()=>6}, data=row('A');
+  const ctx=vm.createContext({URLSearchParams,location:{search},document:{body:{classList:{contains:v=>home&&v==='home-page'}}},
+    window:{TravelMateTripStore:{getRouteTrip:(id,owner)=>id===data.id&&(!owner||owner==='A')?data:null}},
+    notesPageHidden:false,notesRouteEpoch:1,activeCloud:()=>service,currentAuthUserId:()=>'A',
+    tripContext:null,state:{lifecycleGeneration:1}});
+  const src=read('ai-assistant.js');
+  function part(from,to) {
+    const i=src.indexOf('  function '+from+'('),j=src.indexOf('  function '+to+'(',i);
+    assert(i>0&&j>i);return src.slice(i,j);
+  }
+  vm.runInContext(part('selectedTripId','conversationStorageKey')+part('currentTripId','archiveTripReady'),ctx);
+  return {scope:ctx.captureAiNoteScope('travel'),ctx};
+}
+for(const suffix of ['trip=travel&trip=other','trip=travel&trip=travel','id=travel&trip=other',
+  'trip=travel&screen=21','id=travel&trip=','id=&trip=travel']) {
+  test('Home 22 cannot bind MATE notes to ambiguous '+suffix,()=>{
+    assert.equal(homeNotesScope('?screen=22&'+suffix).scope,null);
+  });
+}
+for(const suffix of ['trip=travel','id=travel','id=travel&trip=travel']) {
+  test('Home 22 admits the same canonical trip and retires it on route change: '+suffix,()=>{
+    const {scope,ctx}=homeNotesScope('?screen=22&'+suffix);
+    assert.equal(scope.current().ownerId,'A');
+    ctx.location.search='?screen=22&trip=other';
+    assert.equal(scope.current(),null);
+  });
+}
+test('the Home trip alias has no authority on a custom trip route',()=>{
+  assert.equal(homeNotesScope('?id=travel&trip=other',false).scope.current().ownerId,'A');
+});

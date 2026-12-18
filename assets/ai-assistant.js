@@ -365,6 +365,12 @@
     var owner = params.has('owner') ? params.get('owner') : actor ? undefined : '';
     if (notesPageHidden || params.has('invite') || params.getAll('id').length > 1 ||
         params.getAll('owner').length > 1 || params.has('owner') && (!actor || !owner)) return null;
+    if (params.getAll('screen').includes('22') && document.body.classList.contains('home-page')) {
+      // The Home editor uses the trip alias. Every supplied key must identify this same trip.
+      if (params.getAll('screen').length !== 1 || params.getAll('trip').length > 1 ||
+          (params.has('trip') && params.get('trip') !== String(id)) ||
+          (params.has('id') && params.get('id') !== String(id))) return null;
+    }
     var store = window.TravelMateTripStore;
     function lookup() {
       var row = store?.getRouteTrip?.(id, owner);
