@@ -1120,7 +1120,8 @@
       }
     }
 
-    function requestDocumentUpload(categoryName) {
+    function requestDocumentUpload(categoryName, keepSelection) {
+      if (uploadInProgress) return;
       if (!currentUser) {
         setStatus('יש להתחבר לפני העלאת מסמך.');
         authPanel.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1130,7 +1131,7 @@
       }
       var categories = [].slice.call(form.elements.category.options).map(function (option) { return option.value; });
       if (categoryName && categories.includes(categoryName)) form.elements.category.value = categoryName;
-      input.value = '';
+      if (!keepSelection) input.value = '';
       input.click();
     }
 
@@ -1152,10 +1153,14 @@
     ['dragleave', 'drop'].forEach(function (name) {
       drop.addEventListener(name, function (event) { event.preventDefault(); drop.classList.remove('dragging'); });
     });
+    // A label activates its file input natively. Never open a second chooser here.
+    drop.addEventListener('click', function (event) {
+      if (!currentUser || uploadInProgress) event.preventDefault();
+    });
     drop.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      input.click();
+      if (!event.repeat) requestDocumentUpload('', true);
     });
     drop.addEventListener('drop', function (event) { saveFiles([].slice.call(event.dataTransfer.files || [])); });
     section.addEventListener('click', function (event) {
