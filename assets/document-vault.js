@@ -1120,7 +1120,7 @@
       }
     }
 
-    function requestDocumentUpload(categoryName, keepSelection) {
+    function requestDocumentUpload(categoryName) {
       if (uploadInProgress) return;
       if (!currentUser) {
         setStatus('יש להתחבר לפני העלאת מסמך.');
@@ -1131,7 +1131,8 @@
       }
       var categories = [].slice.call(form.elements.category.options).map(function (option) { return option.value; });
       if (categoryName && categories.includes(categoryName)) form.elements.category.value = categoryName;
-      if (!keepSelection) input.value = '';
+      // null is native label activation. A cancelled keyboard chooser retains the file.
+      if (categoryName !== null) input.value = '';
       input.click();
     }
 
@@ -1160,7 +1161,7 @@
     drop.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      if (!event.repeat) requestDocumentUpload('', true);
+      if (!event.repeat) requestDocumentUpload(null);
     });
     drop.addEventListener('drop', function (event) { saveFiles([].slice.call(event.dataTransfer.files || [])); });
     section.addEventListener('click', function (event) {
