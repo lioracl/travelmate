@@ -363,11 +363,12 @@
     var service = activeCloud(), authGeneration = service?.currentIdentityGeneration?.();
     var routeEpoch = notesRouteEpoch;
     var owner = params.has('owner') ? params.get('owner') : actor ? undefined : '';
-    if (notesPageHidden || params.has('invite') || params.has('owner') && (!actor || !owner)) return null;
+    if (notesPageHidden || params.has('invite') || params.getAll('id').length > 1 ||
+        params.getAll('owner').length > 1 || params.has('owner') && (!actor || !owner)) return null;
     var store = window.TravelMateTripStore;
     function lookup() {
       var row = store?.getRouteTrip?.(id, owner);
-      return row && !row.deletedAt && !row.deletePending ? row : null;
+      return row && !row.deletedAt && !row.deleted_at && !row.deletePending ? row : null;
     }
     var trip = lookup();
     if (!trip) return null;
