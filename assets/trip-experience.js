@@ -171,10 +171,11 @@
   function safeExpenses() { return state.expenses.map(function (expense) { var copy = Object.assign({}, expense); delete copy.receiptData; return copy; }); }
   // Inline bytes belong only to the existing owner-scoped local mirror.
   // Canonical metadata and every cloud save continue to use safeExpenses().
-  function saveTripData(admitCompletion, receiptOnly, albumUrl) {
+  function saveTripData(admitCompletion, receiptOnly, albumUrl, memoriesOnly) {
     if (!experienceAvailable || !state.trip || experienceAccountId !== String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '')) return;
     var context = experienceContext(), store = window.TravelMateTripStore;
     function editedTrip() {
+      if (memoriesOnly) return Object.assign({}, state.trip, { memories: state.memories.filter(row => !localTextRow(row)) });
       if (albumUrl !== undefined) return Object.assign({}, state.trip, { photoAlbumUrl: albumUrl });
       return Object.assign({}, state.trip, { expenses: safeExpenses(), budgetCategories: state.budgetCategories,
         memories: state.memories.filter(row => !localTextRow(row)), photoAlbumUrl: state.albumUrl, currencyFee: state.fee,
@@ -201,6 +202,7 @@
       }
       state.trip = JSON.parse(JSON.stringify(saved));
       experienceBaseline = JSON.parse(JSON.stringify(saved));
+      if (memoriesOnly) { state.memories = saved.memories || []; return state.trip; }
       if (albumUrl !== undefined) { state.albumUrl = saved.photoAlbumUrl || ''; return state.trip; }
       state.expenses = state.expenses.some(function (expense) { return expense.receiptData; }) ? localReceiptExpenses(saved.expenses || [], state.expenses) : saved.expenses || [];
       state.budgetCategories = saved.budgetCategories || state.budgetCategories;
@@ -218,7 +220,7 @@
         : store.saveTripFields(draft, baselineAtSubmit, ['expenses'], binding.options);
       return committed && typeof committed.then === 'function' ? committed.then(adopt) : adopt(committed);
     }
-    var fields = albumUrl !== undefined ? ['photoAlbumUrl'] : ['expenses', 'budgetCategories', 'memories', 'photoAlbumUrl', 'currencyFee', 'secondaryCurrency', 'budgetUnlimited', 'budgetSpecified', 'budget', 'budgetFx'];
+    var fields = memoriesOnly ? ['memories'] : albumUrl !== undefined ? ['photoAlbumUrl'] : ['expenses', 'budgetCategories', 'memories', 'photoAlbumUrl', 'currencyFee', 'secondaryCurrency', 'budgetUnlimited', 'budgetSpecified', 'budget', 'budgetFx'];
     var saved = store.saveTripFields(draft, experienceBaseline, fields, binding?.options || {userId:experienceAccountId});
     return saved && typeof saved.then === 'function' ? saved.then(adopt) : adopt(saved);
   }
@@ -1414,18 +1416,22 @@
   }
   async function removeMemory(memoryId) {
     var context = experienceContext(); if (!experienceIsCurrent(context)) return;
-    var memory = state.memories.find(function (item) { return String(item.id) === String(memoryId); }); if (!memory) return;
+    if (memoryId == null || !String(memoryId).trim()) return;
+    var matches = state.memories.filter(function (item) { return item?.id != null && String(item.id) === String(memoryId); });
+    if (matches.length !== 1) return;
+    var memory = matches[0];
     // Storage has no conditional retirement of a file's last durable reference.
     // Keep attached files and their metadata together until that can be verified.
     if (memory.attachments != null && (!Array.isArray(memory.attachments) || memory.attachments.length)) {
       toast('הרגע והקבצים נשמרו. מחיקת רגע עם קבצים מצורפים ממתינה לאימות בטוח של הסרת ההפניות.');
       return;
     }
+    if (localTextRow(memory)) return;
     var prior = state.memories;
-    var retained = prior.filter(function (item) { return String(item.id) !== String(memoryId); });
+    var retained = prior.filter(function (item) { return item !== memory; });
     state.memories = retained;
     try {
-      if (!await saveTripData()) throw new Error('MEMORY_SAVE_UNCONFIRMED');
+      if (!await saveTripData(null, false, undefined, true)) throw new Error('MEMORY_SAVE_UNCONFIRMED');
     } catch (error) {
       if (experienceIsCurrent(context) && state.memories === retained) {
         state.memories = prior;
