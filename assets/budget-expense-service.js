@@ -1339,7 +1339,9 @@
       var current = ownedTrip(context);
       var rows = current.expenses || [];
       if (rows.some(function (row) { return !row || row.id == null || row.receiptData; })) throw new Error('EXPENSE_MIGRATION_REQUIRED');
-      var found = rows.find(function (row) { return String(row.id) === String(expense.id); });
+      var matches = rows.filter(function (row) { return String(row.id) === String(expense.id); });
+      if (matches.length > 1) throw new Error('RECEIPT_EXPENSE_CHANGED');
+      var found = matches[0];
       var equal = function (left, right) { return JSON.stringify(left) === JSON.stringify(right); };
       if (!remove && equal(found, expense) || remove && !found) {
         return commitExpenseProjection(context, current, current);
@@ -1362,6 +1364,7 @@
       }
     }
     function validateOwnedExpense(input, file) {
+      if (typeof input.date !== 'string' || typeof input.currency !== 'string') throw new Error('INVALID_EXPENSE');
       var day = new Date(input.date + 'T00:00:00Z');
       if (!Number.isFinite(input.amount) || input.amount <= 0 || !/^[A-Z]{3}$/.test(input.currency) ||
           typeof input.category !== 'string' || !input.category.trim() || input.category.length > 500 ||
@@ -1412,6 +1415,15 @@
     }
     async function saveExpense(context, attempt, expenseInput, editing, file) {
       assertExperienceCurrent(context);
+      // Capture the submitted values before deferred journal and authorization work.
+      var expenseId = attempt.id;
+      expenseInput = { ...expenseInput };
+      if (editing) editing = { ...editing };
+      var retry = attempt.candidate && { ...attempt.candidate };
+      if (owned && (typeof expenseId !== 'string' && !Number.isSafeInteger(expenseId) || !/^[a-z0-9_-]{1,128}$/i.test(String(expenseId))))
+        throw new Error('INVALID_EXPENSE_ID');
+      if (owned && (retry && retry.id !== expenseId || editing && String(editing.id) !== String(expenseId)))
+        throw new Error('RECEIPT_EXPENSE_CHANGED');
       var needsReceipt = file || attempt.localKey || attempt.stagedReceipt || hasReceipt(attempt.candidate) || hasReceipt(editing);
       if (needsReceipt) requireJournalEpoch(context.userId);
       if (owned && (attempt.running || work.syncing || work.count)) throw new Error('EXPENSE_SAVE_IN_PROGRESS');
@@ -1448,17 +1460,18 @@
           await finishExpense(context, attempt);
           return candidate;
         }
-        if (owned && attempt.candidate) {
-          await commitOwned(context, attempt.candidate, editing, false);
+        if (owned && (expenseId !== attempt.id || JSON.stringify(retry) !== JSON.stringify(attempt.candidate)))
+          throw new Error('RECEIPT_EXPENSE_CHANGED');
+        if (owned && retry) {
+          validateOwnedExpense(retry, file);
+          await commitOwned(context, retry, editing, false);
           await finishExpense(context, attempt);
-          return attempt.candidate;
+          return retry;
         }
         if (owned) {
           ownedTrip(context);
           validateOwnedExpense(expenseInput, file);
         }
-        var expenseId = attempt.id;
-        if (owned && !/^[a-z0-9_-]{1,128}$/i.test(String(expenseId))) throw new Error('INVALID_EXPENSE_ID');
         if (owned && editing && file) assertManagedReceiptReferences(context, editing);
         var pending;
         if (editing && (!owned || file) && (editing.receiptPath || editing.receiptLocalKey)) {
