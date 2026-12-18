@@ -103,7 +103,17 @@ function fromUser(user,now){
   var initials=name?name.split(/\s+/).slice(0,2).map(function(part){return part.charAt(0)}).join('').toUpperCase():(email?email.charAt(0).toUpperCase():'');
   var avatarRemoved=metadata.avatar_removed===true;
   var avatarUrl=avatarRemoved?'':safeAvatarUrl(metadata.avatar_url||metadata.picture||metadata.photo_url||'');
-  var preferences=normalizePreferences(metadata.travelmate_preferences);
+  var storedPreferences=metadata.travelmate_preferences;
+  if(storedPreferences===undefined || (storedPreferences && typeof storedPreferences==='object' && !Array.isArray(storedPreferences))){
+    function legacyChoice(value){return typeof value==='string'?clean(value).toLowerCase():''}
+    storedPreferences={
+      tripStyle:legacyChoice(metadata.travel_style),
+      pace:legacyChoice(metadata.travel_pace),
+      interests:Array.isArray(metadata.travel_preferences)?metadata.travel_preferences.map(legacyChoice):[],
+      ...storedPreferences
+    };
+  }
+  var preferences=normalizePreferences(storedPreferences);
   return Object.freeze({
     name:name,
     firstName:firstName,

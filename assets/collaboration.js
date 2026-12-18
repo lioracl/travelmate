@@ -4,7 +4,15 @@
   if (!window.travelMateTripReady || !window.TravelMateCloud) return;
   var cloud = window.TravelMateCloud;
   var state = { trip: null, session: null, members: [], messages: [], unsubscribe: null, activated: false, activating: false, accessCheckPromise: null, lastAccessCheckAt: 0 };
-  var ui;
+  var ui, connectionEpoch = 0, connection = null, reconnectTimer, revokedIdentity;
+  var inviteEpoch = 0;
+  var inviteDock = null;
+  var releaseInviteHeader = null;
+  var chatDock = null;
+  var chatEpoch = 0;
+  var restoreChatHeader = null;
+  var pendingActivityShare = null;
+  var publicPlaceShare = null;
   var PLACE_MESSAGE_PREFIX = '[[TM_PLACE_V1]]';
   var MESSAGE_LIMIT = 100;
 
@@ -28,7 +36,7 @@
   }
 
   function currentMember() {
-    if (!state.session) return null;
+    if (!state.activated || !connectionCurrent(connection)) return null;
     return state.members.find(function (item) { return String(item.user_id) === String(state.session.user.id); }) || null;
   }
 
@@ -60,6 +68,177 @@
     catch (error) { return null; }
   }
 
+  function applyV121Presentation(section) {
+    if (document.body.dataset.screenId !== '06') return;
+    section.classList.remove('section');
+    section.dataset.v121Group = '';
+    var head = section.querySelector('.collaboration-heading');
+    head.innerHTML = '<button type="button" class="trip-action-back" aria-label="חזרה לסקירת הטיול"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>' +
+      '<div><h1>שיתוף ומשתתפים</h1><p>TravelMate · קבוצת הטיול</p></div>' +
+      '<button type="button" data-v121-members-search aria-label="חיפוש משתתפים" aria-expanded="false" aria-controls="v121-members-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>';
+    var hero = document.createElement('div');
+    hero.className = 'v121-group-hero';
+    if (/טוקיו|tokyo|יפן|japan/i.test([state.trip.city,state.trip.country].join(' '))) hero.classList.add('v121-group-japan');
+    var tripTitle = document.createElement('small');
+    tripTitle.textContent = state.trip.name || state.trip.city || '';
+    var heroTitle = document.createElement('strong');
+    heroTitle.textContent = 'נוסעים ביחד';
+    hero.append(tripTitle,heroTitle);head.after(hero);
+    var connectivity = document.createElement('p');
+    connectivity.className = 'v121-member-search-status';
+    connectivity.dataset.groupConnectivity = '';
+    connectivity.setAttribute('role','status');
+    connectivity.hidden = true;
+    hero.after(connectivity);
+    var members=section.querySelector('.members-card'), count=members.querySelector('[data-member-count]');
+    var stats=document.createElement('div');stats.className='v121-group-stats';
+    var countCard=document.createElement('div');countCard.append(count,document.createTextNode('משתתפים'));
+    var pending=document.createElement('div');pending.innerHTML='<strong>—</strong>הזמנות ממתינות';
+    stats.append(countCard,pending);members.before(stats);
+    members.querySelector('h2').textContent='מי משתתף?';
+    var actions=members.querySelector('header');
+    members.append(actions.querySelector('[data-create-invite]'));
+    var invite=members.querySelector('[data-create-invite]');invite.querySelector('i').setAttribute('aria-hidden','true');
+    invite.lastChild.textContent=' הזמן משתתף';
+    var filter=document.createElement('input');filter.type='search';filter.id='v121-members-search';filter.hidden=true;
+    filter.setAttribute('aria-label','חיפוש משתתפים');filter.placeholder='חיפוש משתתפים';
+    actions.after(filter);
+    var search=head.querySelector('[data-v121-members-search]');
+    var list=members.querySelector('[data-member-list]');
+    var searchStatus=document.createElement('p');
+    searchStatus.className='v121-member-search-status';
+    searchStatus.setAttribute('role','status');searchStatus.hidden=true;
+    list.after(searchStatus);
+    function filterMembers() {
+      var query=filter.value.trim().toLocaleLowerCase(), matches=0;
+      for (var row of list.children) {
+        row.hidden=!row.querySelector('.member-copy').textContent.toLocaleLowerCase().includes(query);
+        if (!row.hidden) matches++;
+      }
+      searchStatus.hidden=filter.hidden || !query || matches!==0;
+      searchStatus.textContent=searchStatus.hidden ? '' : 'אין משתתפים שמתאימים לחיפוש.';
+    }
+    function showSearch(open) {
+      filter.hidden=!open;
+      search.setAttribute('aria-expanded',String(open));
+      if (open) filter.focus(); else {filter.value='';search.focus();}
+      filterMembers();
+    }
+    search.addEventListener('click',()=>showSearch(filter.hidden));
+    filter.addEventListener('input',filterMembers);
+    filter.addEventListener('keydown',event=>{
+      if (event.key!=='Escape') return;
+      event.preventDefault();event.stopPropagation();showSearch(false);
+    });
+    const chat=section.querySelector('.chat-card');
+    const entry=document.createElement('button');
+    entry.type='button';
+    entry.className='v121-group-chat-entry';
+    entry.textContent='שיחות הטיול';
+    entry.setAttribute('aria-expanded','false');
+    entry.setAttribute('aria-controls','v121-group-chat');
+    chat.id='v121-group-chat';
+    chat.dataset.waveScreen='58';
+    chat.hidden=true;
+    chat.before(entry);
+    entry.addEventListener('click',openChat58);
+    const documents=document.createElement('button');
+    documents.type='button';
+    documents.className='v121-group-chat-entry';
+    documents.textContent='מסמכי הטיול';
+    documents.dataset.groupVault='';
+    documents.hidden=true;
+    documents.style.display='none';
+    documents.addEventListener('click',function(){void openGroupVault(documents);});
+    entry.after(documents);
+
+    const chatHeader=chat.querySelector('header');
+    chatHeader.className='v121-chat-hero';
+    if (/טוקיו|tokyo|יפן|japan/i.test([state.trip.city,state.trip.country].join(' '))) chatHeader.classList.add('v121-chat-japan');
+    const chatStatus=chatHeader.querySelector('[data-chat-status]');
+    chatHeader.innerHTML='<button type="button" class="v121-chat-back" aria-label="חזרה למשתתפים"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>' +
+      '<div data-chat58-tools></div><small data-chat-trip-context></small><h2 tabindex="-1">שיחות הטיול</h2><p>מקום, פעילות או רגע — משתפים בשליטה</p>';
+    chatHeader.querySelector('[data-chat-trip-context]').textContent=[state.trip.city,state.trip.name||state.trip.country].filter(Boolean).join(' · ');
+    chatHeader.querySelector('button').addEventListener('click',()=>closeChat58());
+    // Keep the existing status node for the collaboration owner.
+    const summary=document.createElement('div');
+    summary.className='v121-chat-summary';
+    summary.innerHTML='<i class="fa-solid fa-users" aria-hidden="true"></i><div><strong data-chat-trip-name></strong><small data-chat-member-count></small></div>';
+    summary.querySelector('[data-chat-trip-name]').textContent=state.trip.name||state.trip.city||'קבוצת הטיול';
+    summary.append(chatStatus);
+    const sharing=document.createElement('section');
+    sharing.className='v121-chat-sharing';
+    sharing.setAttribute('aria-labelledby','v121-chat-sharing-title');
+    sharing.innerHTML='<h3 id="v121-chat-sharing-title">מה משתפים?</h3><div class="v121-chat-share-actions">' +
+      '<button type="button" disabled aria-describedby="v121-chat-no-gps"><i class="fa-solid fa-location-dot" aria-hidden="true"></i> המיקום הנוכחי</button>' +
+      '<button type="button" data-chat-share-source="plan"><i class="fa-regular fa-calendar" aria-hidden="true"></i> מהתוכנית</button>' +
+      '<button type="button" data-chat-share-source="saved"><i class="fa-regular fa-heart" aria-hidden="true"></i> מקום שמור</button>' +
+      '</div><p id="v121-chat-no-gps">המיקום הנוכחי אינו זמין. השיתוף נעשה בפעולה מפורשת.</p>';
+    const composer=chat.querySelector('[data-group-composer]');
+    composer.elements.message.placeholder='כתבו הודעה...';
+    composer.querySelector('[data-chat-share-place]').hidden=true;
+    chatHeader.after(summary);
+    composer.before(sharing);
+    chat.addEventListener('keydown',event=>{
+      if (event.key!=='Escape' || !ui.placeDialog.hidden) return;
+      event.preventDefault();event.stopPropagation();closeChat58();
+    });
+    const inviteDialog=section.querySelector('[data-invite-dialog]');
+    const inviteCard=inviteDialog.firstElementChild;
+    inviteDialog.dataset.waveScreen='57';
+    inviteCard.setAttribute('role','dialog');
+    inviteCard.setAttribute('aria-modal','false');
+    const inviteTitle=inviteCard.querySelector('h2');
+    inviteTitle.id='v121-invite-title';
+    inviteTitle.textContent='הזמנה ושיתוף קישור';
+    inviteCard.setAttribute('aria-labelledby',inviteTitle.id);
+
+    const header=document.createElement('header');
+    header.className='v121-invite-header';
+    if (/טוקיו|tokyo|יפן|japan/i.test([state.trip.city,state.trip.country].join(' '))) header.classList.add('v121-invite-japan');
+    const context=document.createElement('small');
+    context.textContent=[state.trip.city,state.trip.name||state.trip.country].filter(Boolean).join(' · ');
+    const back=inviteCard.querySelector('[data-invite-close]');
+    back.setAttribute('aria-label','חזרה למשתתפים');
+    back.firstElementChild.className='fa-solid fa-chevron-right';
+    back.firstElementChild.setAttribute('aria-hidden','true');
+    const description=inviteCard.querySelector(':scope > p');
+    description.textContent='מזמינים חברים, עם הרשאות ברורות';
+    const bar=document.createElement('div');
+    bar.className='v121-invite-bar';
+    const tools=document.createElement('div');
+    tools.dataset.inviteTools='';
+    bar.append(tools,back);
+    header.append(bar,context,inviteTitle,description);
+
+    const content=document.createElement('div');
+    content.className='v121-invite-content';
+    const form=document.createElement('section');
+    form.className='v121-invite-form';
+    const formTitle=document.createElement('h3');
+    formTitle.textContent='שיתוף טיול';
+    const role=inviteCard.querySelector('label');
+    const roleField=role.querySelector('select');
+    role.firstChild.nodeValue='הרשאת מצטרף';
+    roleField.value='viewer';
+    const generate=inviteCard.querySelector('[data-invite-generate]');
+    generate.lastChild.nodeValue=' יצירת קישור הזמנה';
+    const result=inviteCard.querySelector('[data-invite-result]');
+    result.querySelector('input').setAttribute('aria-label','קישור הזמנה');
+    const status=inviteCard.querySelector('[data-invite-status]');
+    status.setAttribute('role','status');
+    const note=document.createElement('p');
+    note.className='v121-invite-note';
+    note.textContent='שליחה בדוא״ל אינה זמינה. הקישור נוצר רק לאחר לחיצה מפורשת.';
+    form.append(formTitle,role,generate,result,status);
+    content.append(form,note);
+    inviteCard.replaceChildren(header,content);
+    inviteDialog.addEventListener('keydown',event=>{
+      if (event.key==='Escape') {event.preventDefault();event.stopPropagation();closeInvite();}
+    });
+    chat.querySelector('h2').textContent='שיחות הטיול';
+  }
+
   function createInterface() {
     var modules = document.querySelector('.modules');
     if (modules && !modules.querySelector('[href="#group"]')) {
@@ -68,27 +247,33 @@
     var section = document.createElement('section');
     section.id = 'group';
     section.className = 'section collaboration-section';
-    section.innerHTML = '<div class="section-head collaboration-heading"><div><p>כל המטיילים במקום אחד</p><h1>הקבוצה של הטיול</h1></div><span class="collaboration-live"><i></i> סנכרון חי</span></div>' +
+    section.innerHTML = '<div class="section-head collaboration-heading"><div><p>כל המטיילים במקום אחד</p><h1>הקבוצה של הטיול</h1></div><span class="collaboration-live" hidden><i></i> סנכרון חי</span></div>' +
       '<div class="collaboration-signed-out" data-group-signed-out hidden><i class="fa-solid fa-user-lock"></i><div><strong>צריך להתחבר כדי לשתף את הטיול</strong><p>אפשר להתחבר דרך אזור המסמכים ולאחר מכן לחזור לכאן.</p></div><a href="#documents">מעבר להתחברות</a></div>' +
       '<div class="collaboration-grid" data-group-content hidden>' +
         '<article class="group-card members-card"><header><div><span>חברי הטיול</span><h2><span data-member-count>0</span> מטיילים</h2></div><button type="button" data-create-invite><i class="fa-solid fa-user-plus"></i> הזמנה</button></header><div class="member-list" data-member-list></div><p class="group-privacy"><i class="fa-solid fa-lock"></i> רק חברי הטיול יכולים לראות את התוכנית והשיחות.</p></article>' +
-        '<article class="group-card chat-card"><header><div><span>שיחה קבוצתית</span><h2>הודעות</h2></div><span class="chat-online" data-chat-status>מחובר</span></header><div class="group-chat" data-group-chat aria-live="polite"></div><form class="group-composer" data-group-composer><button type="button" class="composer-place-button" data-chat-share-place aria-label="שיתוף מקום בקבוצה" title="שיתוף מקום"><i class="fa-solid fa-location-dot"></i></button><textarea name="message" maxlength="2000" rows="1" placeholder="כתיבת הודעה לקבוצה…" aria-label="הודעה לקבוצה" required></textarea><button type="submit" aria-label="שליחת הודעה"><i class="fa-solid fa-paper-plane"></i></button></form></article>' +
+        '<article class="group-card chat-card"><header><div><span>שיחה קבוצתית</span><h2>הודעות</h2></div><span class="chat-online" data-chat-status>ממתין לחיבור</span></header><div class="group-chat" data-group-chat aria-live="polite"></div><form class="group-composer" data-group-composer><button type="button" class="composer-place-button" data-chat-share-place aria-label="שיתוף מקום בקבוצה" title="שיתוף מקום"><i class="fa-solid fa-location-dot"></i></button><textarea name="message" maxlength="2000" rows="1" placeholder="כתיבת הודעה לקבוצה…" aria-label="הודעה לקבוצה" required></textarea><button type="submit" aria-label="שליחת הודעה"><i class="fa-solid fa-paper-plane"></i></button></form></article>' +
       '</div>' +
       '<div class="invite-dialog" data-invite-dialog hidden><div class="invite-card"><button type="button" class="invite-close" data-invite-close aria-label="סגירה"><i class="fa-solid fa-xmark"></i></button><i class="fa-solid fa-people-roof invite-hero-icon"></i><h2>הזמנת מטיילים</h2><p>בחר הרשאה וצור קישור שאפשר לשלוח ב־WhatsApp.</p><label>הרשאה<select data-invite-role><option value="editor">יכול לערוך את הטיול</option><option value="viewer">צפייה בלבד</option></select></label><button type="button" class="invite-create" data-invite-generate><i class="fa-solid fa-link"></i> יצירת קישור מאובטח</button><div class="invite-result" data-invite-result hidden><input type="text" readonly data-invite-url><div><button type="button" data-invite-share><i class="fa-brands fa-whatsapp"></i> שיתוף</button><button type="button" data-invite-copy><i class="fa-solid fa-copy"></i> העתקה</button></div><small>הקישור תקף לשבעה ימים ועד 20 מצטרפים.</small></div><p class="invite-status" data-invite-status></p></div></div>' +
       '<div class="chat-place-dialog" data-chat-place-dialog hidden><div class="chat-place-picker"><button type="button" class="invite-close" data-chat-place-close aria-label="סגירה"><i class="fa-solid fa-xmark"></i></button><span class="chat-place-hero"><i class="fa-solid fa-map-location-dot"></i></span><h2>שיתוף מקום בקבוצה</h2><p>בחר מקום מהתוכנית. הוא יישלח ככרטיס עם ניווט ושיתוף חכם.</p><div class="chat-place-list" data-chat-place-list></div><a href="#places" data-chat-place-go><i class="fa-solid fa-plus"></i> הוספת מקום חדש</a></div></div>' +
       '<div class="collaboration-toast" data-collaboration-toast role="status"></div>';
+    applyV121Presentation(section);
     var external = document.querySelector('.external-resources');
     if (external) external.insertAdjacentElement('beforebegin', section);
     else document.querySelector('main.content').appendChild(section);
     return {
       section: section,
       signedOut: section.querySelector('[data-group-signed-out]'),
+      connectivity: section.querySelector('[data-group-connectivity]'),
       content: section.querySelector('[data-group-content]'),
       members: section.querySelector('[data-member-list]'),
       memberCount: section.querySelector('[data-member-count]'),
       inviteButton: section.querySelector('[data-create-invite]'),
       chat: section.querySelector('[data-group-chat]'),
+      chatPage: section.querySelector('[data-wave-screen="58"]'),
+      chatEntry: section.querySelector('[aria-controls="v121-group-chat"]'),
+      vaultButton: section.querySelector('[data-group-vault]'),
       chatStatus: section.querySelector('[data-chat-status]'),
+      liveBadge: section.querySelector('.collaboration-live'),
       composer: section.querySelector('[data-group-composer]'),
       sharePlaceButton: section.querySelector('[data-chat-share-place]'),
       placeDialog: section.querySelector('[data-chat-place-dialog]'),
@@ -123,10 +308,21 @@
       row.innerHTML = '<span class="member-avatar">' + escapeHtml(initials(member.display_name)) + '</span><span class="member-copy"><strong>' + escapeHtml(member.display_name) + (mine ? ' · אתה' : '') + '</strong><small>' + roleLabel(member.role) + '</small></span><span class="member-controls">' + controls + '</span>';
       ui.members.appendChild(row);
     });
-    ui.inviteButton.hidden = !isOwner();
+    ui.section.querySelector('#v121-members-search')?.dispatchEvent(new Event('input'));
+    ui.inviteButton.hidden = !state.activated || !isOwner();
     var me = currentMember();
+    if (ui.vaultButton) {
+      ui.vaultButton.hidden=!canOpenGroupVault(connection);
+      ui.vaultButton.style.display=ui.vaultButton.hidden ? 'none' : '';
+    }
+    if (ui.chatPage) {
+      ui.chatPage.querySelector('[data-chat-member-count]').textContent=state.members.length+' משתתפים';
+      ui.chatPage.querySelectorAll('[data-chat-share-source]').forEach(button=>{button.disabled=!me;});
+      if (!me) closeChat58(false);
+    }
     var accessRevoked = Boolean(state.session && !isOwner() && !me);
-    document.body.classList.toggle('trip-viewer', Boolean(accessRevoked || me && me.role === 'viewer'));
+    var sharedUnavailable = !state.activated && state.trip.ownerId && state.trip.ownerId !== cloud.currentUserId?.();
+    document.body.classList.toggle('trip-viewer', Boolean(accessRevoked || sharedUnavailable || me && me.role === 'viewer'));
     ui.composer.querySelector('textarea').disabled = !me;
     ui.composer.querySelectorAll('button').forEach(function (button) { button.disabled = !me; });
     ui.sharePlaceButton.disabled = !me;
@@ -164,49 +360,368 @@
     ui.chat.scrollTop = ui.chat.scrollHeight;
   }
 
-  async function loadMembers() {
-    state.members = await cloud.listTripMembers(state.trip.ownerId, state.trip.id);
-    renderMembers();
-    renderMessages();
+  function groupIdentity() {
+    var route = new URLSearchParams(location.search);
+    return JSON.stringify([state.trip.ownerId, state.trip.id, cloud.currentUserId?.(),
+      cloud.currentIdentityGeneration?.(), location.pathname, route.get('id'), route.get('owner')]);
   }
 
-  async function loadMessages() {
-    state.messages = (await cloud.listTripMessages(state.trip.ownerId, state.trip.id)).slice(-MESSAGE_LIMIT);
+  function connectionCurrent(link) {
+    return link && connection === link && groupIdentity() === link.identity &&
+      Date.now() < link.expires && navigator.onLine !== false && isGroupView();
+  }
+
+  function canOpenGroupVault(link) {
+    return state.activated && connectionCurrent(link) && link.actor===link.owner &&
+      currentMember()?.role==='owner';
+  }
+
+  async function openGroupVault(button) {
+    const link=connection, vault=window.TravelMateVault40;
+    if (!button.isConnected || button.disabled || !ui.chatPage.hidden || !ui.dialog.hidden ||
+        !canOpenGroupVault(link) || !vault?.isAvailable()) return;
+    const scope=vault.context();
+    if (!scope || scope.userId!==link.actor || scope.ownerId!==link.owner || scope.tripId!==link.trip) return;
+    button.disabled=true;
+    try {
+      if (!await revalidateAccess(true) || !button.isConnected || !ui.chatPage.hidden || !ui.dialog.hidden ||
+          !canOpenGroupVault(link) || window.TravelMateVault40!==vault || !vault.isAvailable() || !vault.same(scope,vault.context())) return;
+      vault.open(button,'16');
+    } finally {
+      button.disabled=false;
+    }
+  }
+
+  function memberIn(rows, link) {
+    return rows.find(function (member) {
+      return String(member.user_id) === link.actor && ['owner','editor','viewer'].includes(member.role);
+    });
+  }
+
+  async function loadMembers(link = connection) {
+    if (!connectionCurrent(link)) return false;
+    var members = await cloud.listTripMembers(link.owner, link.trip);
+    if (!connectionCurrent(link)) return false;
+    var member = memberIn(members, link);
+    if (!member) { revokeMembership(link); return false; }
+    if (member.role === 'viewer' && currentMember()?.role === 'editor' && link.actor !== link.owner) {
+      await refreshViewerAccess(link);
+      return false;
+    }
+    state.members = members;
+    renderMembers();
     renderMessages();
+    return true;
+  }
+
+  function markSharingDock() {
+    const button=document.querySelector('[data-v121-dock] [data-mobile-menu]');
+    const icon=button?.querySelector('i'), label=button?.querySelector('span');
+    if (!icon || !label) return null;
+    const saved={button,icon,label,iconClass:icon.className,text:label.textContent,aria:button.getAttribute('aria-label')};
+    icon.className='fa-solid fa-users';
+    label.textContent='שיתוף';
+    button.setAttribute('aria-label','שיתוף ומשתתפים');
+    return saved;
+  }
+
+  function restoreSharingDock(saved) {
+    if (!saved) return;
+    const {button,icon,label,iconClass,text,aria}=saved;
+    icon.className=iconClass;
+    label.textContent=text;
+    if (aria === null) button.removeAttribute('aria-label');
+    else button.setAttribute('aria-label',aria);
+  }
+
+  function startChatHeader() {
+    const slot=ui.chatPage.querySelector('[data-chat58-tools]');
+    // The canonical shell owns both controls and their restoration origin.
+    return window.TravelMateAppShell?.mountTripHeader?.(slot) || null;
+  }
+
+  function openChat58() {
+    if (!ui.chatPage.hidden || !isGroupView() || !currentMember() || !sameChatAccount()) return;
+    ui.chatPage.hidden=false;
+    ui.section.setAttribute('data-v121-chat-open','');
+    ui.chatEntry.setAttribute('aria-expanded','true');
+    chatDock=markSharingDock();
+    restoreChatHeader=startChatHeader();
+    window.TravelMateHistory?.pushOverlay('chat58',()=>closeChat58(ui.chatPage.contains(document.activeElement)||!ui.placeDialog.hidden,true));
+    window.scrollTo(0,0);
+    ui.chatPage.querySelector('h2').focus({preventScroll:true});
+    ui.chat.scrollTop=ui.chat.scrollHeight;
+  }
+
+  function openActivityShare(scope, id) {
+    var trip=scope?.trip, actor=cloud.currentUserId?.(), generation=cloud.currentIdentityGeneration?.();
+    var navigation=window.TravelMateHistory, route=new URLSearchParams(location.search);
+    if (!trip || !actor || !Number.isSafeInteger(generation) || scope.userId!==actor || scope.generation!==generation ||
+        route.get('id')!==String(trip.id) || route.get('owner')!==String(trip.ownerId) ||
+        !trip.activities?.some(function (activity) { return String(activity.id)===String(id); }) || !navigation) return false;
+    pendingActivityShare={actor:actor,generation:generation,id:String(id),trip:String(trip.id),owner:String(trip.ownerId),expires:Date.now()+15000};
+    navigation.navigate('group');
+    return true;
+  }
+  function consumeActivityShare() {
+    var request=pendingActivityShare;
+    pendingActivityShare=null;
+    if (!request || request.expires<Date.now() || request.generation!==cloud.currentIdentityGeneration?.() ||
+        request.actor!==cloud.currentUserId?.() || !connectionCurrent(connection) || !currentMember() ||
+        request.owner!==connection.owner || request.trip!==connection.trip || !ui.chatPage.hidden) return;
+    var trip=window.TravelMateTripStore?.getTrip(request.trip,request.owner);
+    var activity=trip?.activities?.find(function (entry) { return String(entry.id)===request.id; });
+    if (!activity || String(trip.ownerId)!==request.owner) return;
+    var preview=[activity.title,activity.date,activity.time,activity.locationName]
+      .filter(function (value) { return typeof value==='string' && value.trim(); })
+      .map(function (value) { return value.trim(); }).join(' · ').slice(0,600);
+    if (!preview) return;
+    openChat58();
+    if (ui.chatPage.hidden) return;
+    ui.composer.elements.message.value=preview;
+    ui.chatStatus.textContent='טיוטת שיתוף פעילות · ההודעה תישלח רק לאחר בחירה בשליחה.';
+  }
+  function publicPlacePayload(place) {
+    var source = /^osm:(node|way|relation):([1-9][0-9]*)$/.exec(place?.sourceId);
+    if (!source || place.source !== 'OpenStreetMap') return null;
+    var url = 'https://www.openstreetmap.org/' + source[1] + '/' + source[2];
+    if (place.sourceUrl !== url) return null;
+    function publicText(value, limit) {
+      if (typeof value !== 'string' || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value)) return '';
+      var text = value.trim();
+      return text.length <= limit ? text : '';
+    }
+    var title = publicText(place.name, 160), text = publicText(place.address, 280);
+    return title && text ? Object.freeze({title:title, text:text, url:url}) : null;
+  }
+
+  function openPublicPlaceShare(request) {
+    if (request?.kind !== 'PUBLIC_PLACE' || publicPlaceShare || !window.TravelMateHistory?.pushOverlayDetail) return false;
+    var payload = publicPlacePayload(request.place);
+    if (!payload) return false;
+    var dialog = document.createElement('dialog');
+    if (typeof dialog.showModal !== 'function') return false;
+    var events = new AbortController(), expiryTimer, detailEntry, pending = false, closing = false;
+    function current() {
+      if (events.signal.aborted || request.actor !== cloud.currentUserId?.() ||
+          request.generation !== cloud.currentIdentityGeneration?.() || !(request.expires > Date.now())) return false;
+      var latest = request.readPlace();
+      if (latest?.sourceId !== request.place.sourceId) return false;
+      var outgoing = publicPlacePayload(latest);
+      return outgoing?.title === payload.title && outgoing.text === payload.text && outgoing.url === payload.url;
+    }
+    function remove(restore) {
+      if (events.signal.aborted) return;
+      events.abort();
+      clearTimeout(expiryTimer);
+      publicPlaceShare = null;
+      dialog.close();
+      dialog.remove();
+      if (restore) request.restoreFocus();
+    }
+    function onPreviewEntry() {
+      return !!detailEntry && history.state?.travelMateOverlay === 'places40' &&
+        history.state.travelMateOverlayDetail === detailEntry;
+    }
+    function dismiss() {
+      if (closing || events.signal.aborted || !onPreviewEntry()) return;
+      closing = true;
+      history.back();
+    }
+    function watchContext() {
+      if (!current()) {
+        var throughHistory = !closing && onPreviewEntry() && document.body.dataset.tripView === 'places' &&
+          cloud.currentUserId?.() === request.actor && cloud.currentIdentityGeneration?.() === request.generation;
+        remove(false);
+        if (throughHistory) history.back();
+      }
+    }
+    function usable() {
+      try {
+        return typeof navigator.share === 'function' &&
+          (typeof navigator.canShare !== 'function' || navigator.canShare(payload));
+      } catch (error) { return false; }
+    }
+    if (!current()) return false;
+    dialog.className = 'chat-place-picker';
+    dialog.dir = 'rtl';
+    dialog.dataset.waveScreen = '58';
+    dialog.dataset.publicPlaceShare58 = '';
+    dialog.setAttribute('aria-labelledby','public-place-share-heading');
+    dialog.innerHTML = '<h2 id="public-place-share-heading" tabindex="-1">שיתוף מקום ציבורי</h2>' +
+      '<div class="chat-place-list" data-public-place-share-preview><strong></strong><span></span><bdi></bdi></div>' +
+      '<label>יעד השיתוף <select data-public-place-share-destination><option value="">בחירת יעד</option></select></label>' +
+      '<p role="status" data-public-place-share-status></p>' +
+      '<button type="button" data-public-place-share-cancel>ביטול</button> ' +
+      '<button type="button" data-public-place-share-confirm disabled>פתיחת חלון השיתוף</button>';
+    dialog.querySelector('strong').textContent = payload.title;
+    dialog.querySelector('[data-public-place-share-preview] span').textContent = payload.text;
+    dialog.querySelector('bdi').textContent = payload.url;
+    var destination = dialog.querySelector('select'), confirm = dialog.querySelector('[data-public-place-share-confirm]');
+    var status = dialog.querySelector('[data-public-place-share-status]');
+    if (usable()) destination.add(new Option('בחירת נמען בממשק השיתוף של המכשיר','device'));
+    else { destination.disabled = true; status.textContent = 'השיתוף אינו זמין במכשיר הזה.'; }
+    destination.addEventListener('change',function () {
+      confirm.disabled = pending || destination.value !== 'device' || !usable();
+    });
+    confirm.addEventListener('click',async function () {
+      if (!current()) { watchContext(); return; }
+      if (closing || pending || confirm.disabled || destination.value !== 'device' || !usable()) return;
+      pending = true;
+      confirm.disabled = destination.disabled = true;
+      try {
+        await navigator.share(payload);
+        if (current()) dismiss();
+      } catch (error) {
+        if (!current()) return;
+        if (error.name === 'AbortError') dismiss();
+        else status.textContent = 'לא ניתן לפתוח את חלון השיתוף.';
+      } finally {
+        pending = false;
+        if (current() && !closing) destination.disabled = confirm.disabled = !usable();
+      }
+    });
+    dialog.addEventListener('cancel',function (event) { event.preventDefault(); dismiss(); });
+    dialog.addEventListener('keydown',function (event) {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); }
+    });
+    dialog.querySelector('[data-public-place-share-cancel]').addEventListener('click',dismiss);
+    var shown = window.TravelMateHistory.pushOverlayDetail('places40',function (open) {
+      if (!open) { remove(true); return true; }
+      if (!current()) return false;
+      document.body.append(dialog);
+      dialog.showModal();
+      dialog.querySelector('h2').focus();
+      return true;
+    });
+    if (!shown) { remove(false); return false; }
+    detailEntry = history.state?.travelMateOverlayDetail;
+    publicPlaceShare = dialog;
+    ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','pagehide'].forEach(function (name) {
+      window.addEventListener(name, function () { remove(false); }, {signal:events.signal});
+    });
+    ['travelmate:local-trips-updated','travelmate:viewchange'].forEach(function (name) {
+      window.addEventListener(name, watchContext, {signal:events.signal});
+    });
+    expiryTimer = setTimeout(watchContext,Math.min(2147483647,request.expires-Date.now()));
+    return true;
+  }
+  window.TravelMateCollaboration=Object.freeze({openActivityShare:openActivityShare,openPublicPlaceShare:openPublicPlaceShare});
+
+  function closeChat58(restoreFocus=true, fromHistory=false) {
+    if (!ui?.chatPage || ui.chatPage.hidden) return;
+    chatEpoch++;
+    closePlacePicker(false);
+    restoreChatHeader?.();
+    restoreChatHeader=null;
+    ui.chatPage.hidden=true;
+    ui.section.removeAttribute('data-v121-chat-open');
+    ui.chatEntry.setAttribute('aria-expanded','false');
+    ui.composer.elements.message.value='';
+    setChatPending(false);
+    restoreSharingDock(chatDock);
+    chatDock=null;
+    if (!fromHistory) window.TravelMateHistory?.closeOverlay('chat58');
+    if (restoreFocus && isGroupView()) ui.chatEntry.focus({preventScroll:true});
+  }
+
+  function sameChatAccount() { return connectionCurrent(connection); }
+
+  function setChatPending(pending) {
+    ui.composer.elements.message.disabled=pending||!currentMember();
+    ui.composer.querySelector('[type="submit"]').disabled=pending||!currentMember();
+  }
+
+  function invite57() {
+    return ui.dialog.dataset.waveScreen === '57';
+  }
+
+  function inviteIdentity() {
+    return JSON.stringify([state.trip.ownerId,state.trip.id,cloud.currentUserId?.() ?? state.session?.user.id,
+      cloud.currentIdentityGeneration?.()]);
+  }
+
+  function canOpenInvite() {
+    return state.activated && connectionCurrent(connection) && isOwner();
+  }
+
+  function clearInviteResult() {
+    ui.inviteUrl.value = '';
+    ui.inviteResult.hidden = true;
+    ui.inviteStatus.textContent = '';
   }
 
   function openInvite() {
-    ui.inviteResult.hidden = true;
-    ui.inviteStatus.textContent = '';
+    if (!canOpenInvite()) return;
+    inviteEpoch++;
+    clearInviteResult();
     ui.dialog.hidden = false;
-    document.body.classList.add('invite-open');
+    if (!invite57()) { document.body.classList.add('invite-open'); return; }
+    ui.inviteRole.value = 'viewer';
+    document.body.classList.add('invite57-open');
+    ui.content.inert = true;
+
+    inviteDock=markSharingDock();
+    releaseInviteHeader=window.TravelMateAppShell?.mountTripHeader?.(ui.dialog.querySelector('[data-invite-tools]'));
+    window.TravelMateHistory?.pushOverlay('invite57',function () {
+      closeInvite(ui.dialog.contains(document.activeElement),true);
+    });
+    ui.dialog.querySelector('[data-invite-close]').focus({preventScroll:true});
   }
 
-  function closeInvite() {
+  function closeInvite(restoreFocus = true, fromHistory = false) {
+    if (ui.dialog.hidden) return;
+    inviteEpoch++;
+    releaseInviteHeader?.();
+    releaseInviteHeader=null;
     ui.dialog.hidden = true;
-    document.body.classList.remove('invite-open');
+    document.body.classList.remove('invite-open','invite57-open');
+    clearInviteResult();
+    if (!invite57()) return;
+    ui.content.inert = false;
+    ui.inviteRole.value = 'viewer';
+    ui.dialog.querySelector('[data-invite-generate]').disabled = false;
+    restoreSharingDock(inviteDock);
+    inviteDock=null;
+    if (!fromHistory) window.TravelMateHistory?.closeOverlay('invite57');
+    if (restoreFocus !== false && isGroupView()) ui.inviteButton.focus({preventScroll:true});
+  }
+
+  function visibleInviteLink() {
+    return !ui.dialog.hidden && !ui.inviteResult.hidden && Boolean(ui.inviteUrl.value) &&
+      canOpenInvite();
   }
 
   async function generateInvite() {
     var button = ui.dialog.querySelector('[data-invite-generate]');
+    if (button.disabled || ui.dialog.hidden || !canOpenInvite()) return;
+    const epoch = inviteEpoch, identity = inviteIdentity();
+    const owner = state.trip.ownerId, trip = state.trip.id, role = ui.inviteRole.value;
+    function current() {
+      return epoch === inviteEpoch && !ui.dialog.hidden && canOpenInvite() && identity === inviteIdentity();
+    }
     button.disabled = true;
+    ui.dialog.querySelector('[data-invite-close]')?.focus({preventScroll:true});
     ui.inviteStatus.textContent = 'יוצר קישור מאובטח…';
     try {
-      var token = await cloud.createTripInvite(state.trip.ownerId, state.trip.id, ui.inviteRole.value);
+      var token = await cloud.createTripInvite(owner, trip, role);
+      if (!current()) return;
       var link = new URL(location.href);
-      link.searchParams.set('id', state.trip.id);
+      link.searchParams.set('id', trip);
       link.searchParams.set('invite', token);
       link.hash = 'group';
       ui.inviteUrl.value = link.href;
       ui.inviteResult.hidden = false;
-      ui.inviteStatus.textContent = 'הקישור מוכן לשליחה.';
+      ui.inviteStatus.textContent = 'הקישור מוכן לשיתוף.';
     } catch (error) {
+      if (!current()) return;
       console.error('TravelMate invite creation failed', error);
-      ui.inviteStatus.textContent = 'לא הצלחנו ליצור הזמנה. ודא שמסד הנתונים עודכן ונסה שוב.';
-    } finally { button.disabled = false; }
+      ui.inviteStatus.textContent = 'לא הצלחנו ליצור הזמנה. אפשר לנסות שוב.';
+    } finally { if (current()) button.disabled = false; }
   }
 
   async function shareInvite() {
+    if (!visibleInviteLink()) return;
     var data = { title: 'הצטרפות לטיול ב־TravelMate', text: 'הצטרף לטיול שלנו ל' + state.trip.city, url: ui.inviteUrl.value };
     if (navigator.share) {
       try { await navigator.share(data); } catch (error) {}
@@ -216,10 +731,13 @@
   }
 
   async function copyInvite() {
+    if (!visibleInviteLink()) return;
+    var epoch = inviteEpoch;
     try {
       await navigator.clipboard.writeText(ui.inviteUrl.value);
       toast('קישור ההזמנה הועתק');
     } catch (error) {
+      if (epoch !== inviteEpoch || !visibleInviteLink()) return;
       ui.inviteUrl.select();
       document.execCommand('copy');
       toast('קישור ההזמנה הועתק');
@@ -233,10 +751,13 @@
     });
   }
 
-  function renderPlacePicker() {
-    var places = tripPlaces();
+  function renderPlacePicker(source) {
+    const trip=window.travelMateCurrentTrip||state.trip;
+    const places=source==='plan'
+      ? (trip.savedPlaces||[]).filter(place=>place.date).concat((trip.activities||[]).filter(item=>item.locationName).map(item=>({...item,name:item.locationName}))).map(cleanPlace)
+      : tripPlaces();
     if (!places.length) {
-      ui.placeList.innerHTML = '<div class="chat-place-empty"><i class="fa-solid fa-map-pin"></i><strong>עדיין אין מקומות בתוכנית</strong><span>אפשר להוסיף מקום במסך המקומות ואז לשתף אותו כאן.</span></div>';
+      ui.placeList.innerHTML = '<div class="chat-place-empty"><i class="fa-solid fa-map-pin"></i><strong>אין מקומות לשיתוף ברשימה זו</strong><span>אפשר לבחור מקור אחר.</span></div>';
       return;
     }
     ui.placeList.innerHTML = '';
@@ -250,20 +771,27 @@
     });
   }
 
-  function openPlacePicker() {
-    renderPlacePicker();
+  function openPlacePicker(source, trigger) {
+    if (!currentMember() || ui.chatPage?.hidden) return;
+    ui.placeTrigger=trigger;
+    renderPlacePicker(source);
     ui.placeDialog.hidden = false;
     document.body.classList.add('chat-place-open');
     ui.placeDialog.querySelector('[data-chat-place-close]').focus();
   }
 
-  function closePlacePicker() {
+  function closePlacePicker(restoreFocus=true) {
     ui.placeDialog.hidden = true;
     document.body.classList.remove('chat-place-open');
+    if (restoreFocus && ui.placeTrigger?.isConnected) ui.placeTrigger.focus();
+    ui.placeTrigger=null;
   }
 
   async function sendBody(body) {
-    var message = await cloud.sendTripMessage(state.trip.ownerId, state.trip.id, body);
+    var link = connection;
+    if (!currentMember()) return null;
+    var message = await cloud.sendTripMessage(link.owner, link.trip, body);
+    if (!connectionCurrent(link) || !currentMember()) return null;
     if (!state.messages.some(function (item) { return String(item.id) === String(message.id); })) {
       state.messages.push(message);
       state.messages = state.messages.slice(-MESSAGE_LIMIT);
@@ -273,25 +801,50 @@
   }
 
   async function sendPlace(place, button) {
+    if (!currentMember() || ui.chatPage?.hidden || ui.placeDialog.dataset.pending) return;
+    const epoch=chatEpoch;
+    ui.placeDialog.dataset.pending='true';
     button.disabled = true;
     try {
-      await sendBody(encodePlaceMessage(place));
+      var message = await sendBody(encodePlaceMessage(place));
+      if (!message || epoch !== chatEpoch) return;
       closePlacePicker();
       toast('המקום נשלח לקבוצה עם כפתור ניווט');
     } catch (error) {
       console.error('TravelMate place message failed', error);
       toast('שליחת המקום נכשלה זמנית');
-    } finally { button.disabled = false; }
+    } finally { button.disabled = false; delete ui.placeDialog.dataset.pending; }
   }
 
   function bindEvents() {
     ui.inviteButton.addEventListener('click', openInvite);
+    if (invite57()) document.addEventListener('click', function (event) {
+      if (ui.dialog.hidden) return;
+      if (inviteDock && inviteDock.button.contains(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeInvite();
+      } else if (event.target.closest('[data-v121-dock] .ai-orb')) closeInvite(false);
+    }, true);
+
     ui.dialog.querySelector('[data-invite-close]').addEventListener('click', closeInvite);
     ui.dialog.addEventListener('click', function (event) { if (event.target === ui.dialog) closeInvite(); });
     ui.dialog.querySelector('[data-invite-generate]').addEventListener('click', generateInvite);
     ui.dialog.querySelector('[data-invite-share]').addEventListener('click', shareInvite);
     ui.dialog.querySelector('[data-invite-copy]').addEventListener('click', copyInvite);
-    ui.sharePlaceButton.addEventListener('click', openPlacePicker);
+    ui.sharePlaceButton.addEventListener('click',event=>openPlacePicker(undefined,event.currentTarget));
+    ui.chatPage?.querySelectorAll('[data-chat-share-source]').forEach(button=>{
+      button.addEventListener('click',()=>openPlacePicker(button.dataset.chatShareSource,button));
+    });
+    ui.placeDialog.addEventListener('keydown',event=>{
+      if (event.key==='Escape' && ui.chatPage) {event.preventDefault();event.stopPropagation();closePlacePicker();}
+    });
+    if (ui.chatPage) document.addEventListener('click',event=>{
+      if (ui.chatPage.hidden) return;
+      if (chatDock?.button.contains(event.target)) {
+        event.preventDefault();event.stopPropagation();closeChat58();
+      } else if (event.target.closest('[data-v121-dock] .ai-orb')) closeChat58(false);
+    },true);
     ui.placeDialog.querySelector('[data-chat-place-close]').addEventListener('click', closePlacePicker);
     ui.placeDialog.querySelector('[data-chat-place-go]').addEventListener('click', closePlacePicker);
     ui.placeDialog.addEventListener('click', function (event) {
@@ -301,7 +854,7 @@
     });
     ui.chat.addEventListener('click', function (event) {
       var article = event.target.closest('.place-message');
-      if (!article || !article.__travelMatePlace) return;
+      if (!currentMember() || !article || !article.__travelMatePlace) return;
       if (event.target.closest('[data-message-place-navigate]')) {
         if (window.TravelMatePlaceActions) window.TravelMatePlaceActions.navigate(article.__travelMatePlace);
         else document.dispatchEvent(new CustomEvent('travelmate:navigate-place', { detail: article.__travelMatePlace }));
@@ -315,18 +868,22 @@
       event.preventDefault();
       var textarea = ui.composer.elements.message;
       var body = textarea.value.trim();
-      if (!body) return;
-      textarea.disabled = true;
+      if (!body || textarea.disabled || !currentMember() || ui.chatPage?.hidden) return;
+      const epoch=chatEpoch;
+      if (ui.chatPage) setChatPending(true);
+      else textarea.disabled=true;
       try {
         await sendBody(body);
-        textarea.value = '';
+        if (epoch===chatEpoch) textarea.value = '';
       } catch (error) {
         console.error('TravelMate message send failed', error);
-        toast('שליחת ההודעה נכשלה זמנית');
-      } finally { textarea.disabled = false; textarea.focus(); }
+        if (epoch===chatEpoch) toast('שליחת ההודעה נכשלה זמנית');
+      } finally {
+        if (epoch===chatEpoch && currentMember()) {setChatPending(false);textarea.focus();}
+      }
     });
     ui.members.addEventListener('change', async function (event) {
-      if (!event.target.matches('[data-member-role]')) return;
+      if (!canOpenInvite() || !event.target.matches('[data-member-role]')) return;
       try {
         await cloud.updateTripMember(state.trip.ownerId, state.trip.id, event.target.dataset.memberRole, event.target.value);
         toast('ההרשאה עודכנה');
@@ -334,7 +891,7 @@
     });
     ui.members.addEventListener('click', async function (event) {
       var button = event.target.closest('[data-remove-member]');
-      if (!button || !confirm('להסיר את המטייל מהטיול המשותף?')) return;
+      if (!canOpenInvite() || !button || !confirm('להסיר את המטייל מהטיול המשותף?')) return;
       try {
         await cloud.removeTripMember(state.trip.ownerId, state.trip.id, button.dataset.removeMember);
         await loadMembers();
@@ -343,136 +900,198 @@
     });
   }
 
-  async function handleMembersChange(payload) {
-    var row = payload && (payload.new || payload.old);
-    var eventType = String(payload && payload.eventType || '').toUpperCase();
-    var currentUserId = state.session && state.session.user ? String(state.session.user.id) : '';
-    var affectsCurrentUser = Boolean(row && currentUserId && String(row.user_id || '') === currentUserId);
+  function retireConnection(message) {
+    connectionEpoch++;
+    pendingActivityShare=null;
+    clearTimeout(reconnectTimer);
+    var unsubscribe = state.unsubscribe;
+    clearTimeout(connection?.expiryTimer);
+    connection = null;
+    state.unsubscribe = null;
+    state.activated = false;
+    state.activating = false;
+    state.accessCheckPromise = null;
+    state.lastAccessCheckAt = 0;
+    state.members = [];
+    state.messages = [];
+    unsubscribe?.();
+    if (!ui) return;
+    updateConnectivityNotice();
+    chatEpoch++;
+    closeChat58(false);
+    closePlacePicker(false);
+    ui.placeList.replaceChildren();
+    closeInvite(false);
+    ui.composer.elements.message.value = '';
+    renderMembers();
+    renderMessages();
+    if (ui.liveBadge) ui.liveBadge.hidden = true;
+    ui.chatStatus.textContent = message;
+  }
 
-    if (affectsCurrentUser && eventType === 'DELETE') {
-      document.body.classList.add('trip-viewer');
-      cloud.removeLocalTrip(state.trip.id, state.trip.ownerId);
-      state.members = [];
-      state.messages = [];
-      renderMembers();
-      renderMessages();
-      ui.chatStatus.textContent = 'הגישה לטיול הוסרה';
-      toast('הגישה שלך לטיול הוסרה · חוזר לרשימת הטיולים');
-      if (state.unsubscribe) {
-        var unsubscribe = state.unsubscribe;
-        state.unsubscribe = null;
-        unsubscribe();
-      }
-      setTimeout(function () {
+  function recoverConnection(link) {
+    if (connection !== link) return;
+    retireConnection('החיבור לקבוצה הופסק · בודק הרשאה מחדש');
+    var epoch = connectionEpoch;
+    reconnectTimer = setTimeout(function () {
+      if (epoch === connectionEpoch) activateCollaboration();
+    }, 600);
+  }
+
+  function revokeMembership(link) {
+    if (!connectionCurrent(link)) return;
+    revokedIdentity = link.identity;
+    retireConnection('הגישה לטיול הוסרה');
+    if (link.actor === link.owner) return;
+    cloud.removeLocalTrip(state.trip.id, state.trip.ownerId);
+    toast('הגישה שלך לטיול הוסרה · חוזר לרשימת הטיולים');
+    setTimeout(function () {
+      if (groupIdentity() === link.identity && isGroupView())
         location.replace(new URL('../../index.html', location.href).href);
-      }, 1200);
+    }, 600);
+  }
+
+  async function refreshViewerAccess(link) {
+    retireConnection('ההרשאה שלך השתנתה לצפייה בלבד · מרענן…');
+    cloud.removeLocalTrip(state.trip.id, state.trip.ownerId);
+    try { await cloud.getTrip(state.trip.id, state.trip.ownerId); }
+    catch (error) { console.error('TravelMate viewer refresh failed', error); }
+    if (groupIdentity() === link.identity && isGroupView()) location.reload();
+  }
+
+  async function handleMembersChange(payload, link) {
+    if (connection !== link) return;
+    var eventType = String(payload?.eventType || '').toUpperCase();
+    if (eventType === 'CHANNEL_LOST') { recoverConnection(link); return; }
+    if (!connectionCurrent(link)) return;
+    var row = eventType === 'DELETE' ? payload.old : payload.new;
+    if (row?.trip_owner_id != null && String(row.trip_owner_id) !== link.owner ||
+        row?.trip_id != null && String(row.trip_id) !== link.trip) return;
+    var affectsCurrentUser = String(row?.user_id || '') === link.actor;
+    if (affectsCurrentUser && eventType === 'DELETE') { revokeMembership(link); return; }
+    if (affectsCurrentUser && eventType === 'UPDATE' && row.role === 'viewer' && link.actor !== link.owner) {
+      await refreshViewerAccess(link);
       return;
     }
-
-    await loadMembers();
-
-    if (affectsCurrentUser && eventType === 'UPDATE' && row.role === 'viewer') {
-      document.body.classList.add('trip-viewer');
-      cloud.removeLocalTrip(state.trip.id, state.trip.ownerId);
-      try { await cloud.getTrip(state.trip.id, state.trip.ownerId); }
-      catch (error) { console.error('TravelMate viewer refresh failed', error); }
-      toast('ההרשאה שלך השתנתה לצפייה בלבד · מרענן…');
-      setTimeout(function () { location.reload(); }, 900);
-    }
+    if (!state.activated || eventType === 'DELETE' && !row?.user_id) { recoverConnection(link); return; }
+    try { await loadMembers(link); }
+    catch (error) { recoverConnection(link); }
   }
 
   async function revalidateAccess(force) {
-    if (!state.session || !state.trip || isOwner()) return true;
+    if (!state.activated) return activateCollaboration();
+    var link = connection;
+    if (!connectionCurrent(link)) { recoverConnection(link); return false; }
     if (state.accessCheckPromise) return state.accessCheckPromise;
-
     var now = Date.now();
     if (!force && now - state.lastAccessCheckAt < 15000) return true;
     state.lastAccessCheckAt = now;
-
-    state.accessCheckPromise = (async function () {
-      var previous = currentMember();
-      state.members = await cloud.listTripMembers(state.trip.ownerId, state.trip.id);
-      renderMembers();
-      renderMessages();
-
-      var me = currentMember();
-      if (!me) {
-        document.body.classList.add('trip-viewer');
-        cloud.removeLocalTrip(state.trip.id, state.trip.ownerId);
-        state.messages = [];
-        renderMessages();
-        ui.chatStatus.textContent = 'הגישה לטיול הוסרה';
-        if (state.unsubscribe) {
-          var unsubscribe = state.unsubscribe;
-          state.unsubscribe = null;
-          unsubscribe();
-        }
-        toast('הגישה שלך לטיול הוסרה · חוזר לרשימת הטיולים');
-        setTimeout(function () {
-          location.replace(new URL('../../index.html', location.href).href);
-        }, 600);
-        return false;
-      }
-
-      if (previous && previous.role !== 'viewer' && me.role === 'viewer') {
-        document.body.classList.add('trip-viewer');
-        cloud.removeLocalTrip(state.trip.id, state.trip.ownerId);
-        try { await cloud.getTrip(state.trip.id, state.trip.ownerId); }
-        catch (error) { console.error('TravelMate viewer revalidation failed', error); }
-        toast('ההרשאה שלך השתנתה לצפייה בלבד · מרענן…');
-        setTimeout(function () { location.reload(); }, 600);
-        return false;
-      }
-
-      return true;
-    })();
-
-    try { return await state.accessCheckPromise; }
-    finally { state.accessCheckPromise = null; }
+    var check = loadMembers(link);
+    state.accessCheckPromise = check;
+    try { return await check; }
+    catch (error) { recoverConnection(link); return false; }
+    finally { if (state.accessCheckPromise === check) state.accessCheckPromise = null; }
   }
 
-  async function startRealtime() {
-    state.unsubscribe = await cloud.subscribeToSharedTrip(state.trip.ownerId, state.trip.id, {
+  async function startRealtime(link) {
+    var unsubscribe = await cloud.subscribeToSharedTrip(link.owner, link.trip, {
       onMessage: function (message) {
-        if (state.messages.some(function (item) { return String(item.id) === String(message.id); })) return;
-        state.messages.push(message);
-        state.messages = state.messages.slice(-MESSAGE_LIMIT);
-        renderMessages();
+        if (!connectionCurrent(link)) return;
+        var messages = state.activated ? state.messages : link.messages;
+        if (messages.some(function (item) { return String(item.id) === String(message.id); })) return;
+        messages.push(message);
+        if (state.activated) {
+          state.messages = state.messages.slice(-MESSAGE_LIMIT);
+          renderMessages();
+        } else if (messages.length > MESSAGE_LIMIT) messages.shift();
       },
       onMembersChange: function (payload) {
-        handleMembersChange(payload).catch(function (error) { console.error('TravelMate member refresh failed', error); });
+        handleMembersChange(payload, link).catch(function () { recoverConnection(link); });
       },
       onTripUpdate: function () {
+        if (!connectionCurrent(link) || !state.activated) return;
         toast('חבר בקבוצה עדכן את הטיול · מרענן…');
-        setTimeout(function () { location.reload(); }, 1200);
+        setTimeout(function () { if (connectionCurrent(link)) location.reload(); }, 1200);
       }
     });
+    if (!connectionCurrent(link)) { unsubscribe(); return false; }
+    state.unsubscribe = unsubscribe;
+    return true;
   }
 
   async function activateCollaboration() {
-    if (state.activated || state.activating) return;
+    updateConnectivityNotice();
+    if (!ui || !isGroupView() || navigator.onLine === false || state.activated || state.activating ||
+        revokedIdentity === groupIdentity()) return;
+    clearTimeout(reconnectTimer);
+    var epoch = ++connectionEpoch;
     state.activating = true;
     try {
-      state.session = await cloud.getSession();
-      if (!state.session) {
-        ui.signedOut.hidden = false;
-        return;
-      }
-      state.trip.ownerId = state.trip.ownerId || state.session.user.id;
-      ui.content.hidden = false;
-      await Promise.all([loadMembers(), loadMessages()]);
-      await startRealtime();
+      var generation = cloud.currentIdentityGeneration?.();
+      var session = await cloud.getSession();
+      if (epoch !== connectionEpoch || !isGroupView()) return;
+      ui.signedOut.hidden = !!session?.user;
+      if (!session?.user) return;
+      var actor = String(session.user.id), expires = Number(session.expires_at) * 1000;
+      if (actor !== cloud.currentUserId?.() || !Number.isSafeInteger(generation) ||
+          generation !== cloud.currentIdentityGeneration?.() || !Number.isFinite(expires) || expires <= Date.now()) return;
+      state.trip.ownerId = state.trip.ownerId || actor;
+      var link = connection = {owner: String(state.trip.ownerId), trip: String(state.trip.id),
+        actor: actor, identity: groupIdentity(), expires: expires, messages: []};
+
+      // Do not subscribe without a fresh membership and do not publish any
+      // collaboration rows until the adapter acknowledges the subscription.
+      var members = await cloud.listTripMembers(link.owner, link.trip);
+      if (!connectionCurrent(link)) return;
+      if (!memberIn(members, link)) { revokeMembership(link); return; }
+      if (!await startRealtime(link)) return;
+      members = await cloud.listTripMembers(link.owner, link.trip);
+      if (!connectionCurrent(link)) return;
+      if (!memberIn(members, link)) { revokeMembership(link); return; }
+      var messages = await cloud.listTripMessages(link.owner, link.trip);
+      if (!connectionCurrent(link)) return;
+      var ids = new Set(messages.map(function (item) { return String(item.id); }));
+      state.messages = messages.concat(link.messages.filter(function (item) { return !ids.has(String(item.id)); })).slice(-MESSAGE_LIMIT);
+      link.messages = [];
+      state.members = members;
+      state.session = session;
       state.activated = true;
+      function watchExpiry() {
+        var remaining = link.expires - Date.now();
+        if (remaining <= 0) { recoverConnection(link); return; }
+        link.expiryTimer = setTimeout(watchExpiry, Math.min(2147483647, remaining));
+      }
+      renderMembers();
+      renderMessages();
+      ui.content.hidden = false;
+      if (ui.liveBadge) ui.liveBadge.hidden = false;
       ui.chatStatus.textContent = 'מחובר בזמן אמת';
+      consumeActivityShare();
+      watchExpiry();
     } catch (error) {
+      if (epoch !== connectionEpoch) return;
+      retireConnection('החיבור לקבוצה אינו זמין · נסה שוב');
       console.error('TravelMate collaboration failed', error);
-      ui.chatStatus.textContent = 'נדרשת הפעלת השיתוף ב־Supabase';
-      toast('השיתוף יופעל לאחר עדכון מסד הנתונים');
-    } finally { state.activating = false; }
+    } finally {
+      if (epoch === connectionEpoch) {
+        if (!state.activated) {
+          pendingActivityShare=null;
+          if (connection) retireConnection('בודק את החיבור לקבוצה');
+        }
+        state.activating = false;
+      }
+    }
   }
 
   function isGroupView() {
     return (document.body.dataset.tripView || new URLSearchParams(location.search).get('view') || 'overview') === 'group';
+  }
+
+  function updateConnectivityNotice() {
+    if (!ui?.connectivity) return;
+    var offline = navigator.onLine === false;
+    ui.connectivity.hidden = !offline;
+    ui.connectivity.textContent = offline ? 'אין חיבור. שיתוף והזמנת משתתפים זמינים לאחר התחברות מחדש.' : '';
   }
 
   async function initialize() {
@@ -484,21 +1103,30 @@
   }
 
   initialize();
+  ['pagehide','offline'].forEach(function (event) {
+    window.addEventListener(event, function () { retireConnection('החיבור לקבוצה הופסק'); });
+  });
+  window.addEventListener('travelmate:account-context-changed', function () {
+    retireConnection('החיבור לקבוצה הופסק');
+    void activateCollaboration();
+  });
+  window.addEventListener('travelmate:canonical-trip-replaced', function () {
+    pendingActivityShare=null;
+    if (ui?.dialog.dataset.waveScreen === '57' && !ui.dialog.hidden) closeInvite(false);
+    closeChat58(false);
+  });
   window.addEventListener('travelmate:viewchange', function (event) {
-    if (!event.detail || event.detail.view !== 'group') return;
-    if (state.activated) revalidateAccess(true).catch(function (error) { console.error('TravelMate access revalidation failed', error); });
-    else activateCollaboration();
-  });
-  window.addEventListener('online', function () {
-    if (state.activated && isGroupView()) revalidateAccess(true).catch(function (error) { console.error('TravelMate online access check failed', error); });
-  });
-  window.addEventListener('focus', function () {
-    if (state.activated && isGroupView()) revalidateAccess(false).catch(function (error) { console.error('TravelMate focus access check failed', error); });
-  });
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && state.activated && isGroupView()) {
-      revalidateAccess(false).catch(function (error) { console.error('TravelMate visibility access check failed', error); });
+    if (event.detail?.view !== 'group') {
+      retireConnection('החיבור לקבוצה הופסק');
+      return;
     }
+    if (!ui) return;
+    void revalidateAccess(true);
   });
-  addEventListener('beforeunload', function () { if (state.unsubscribe) state.unsubscribe(); });
+  window.addEventListener('online', function () { if (ui && isGroupView()) void revalidateAccess(true); });
+  window.addEventListener('focus', function () { if (ui && isGroupView()) void revalidateAccess(false); });
+  window.addEventListener('pageshow', function (event) { if (event.persisted && ui && isGroupView()) void revalidateAccess(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (ui && document.visibilityState === 'visible' && isGroupView()) void revalidateAccess(false);
+  });
 })();

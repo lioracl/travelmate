@@ -4,7 +4,8 @@
   var MAX_FILE_SIZE = 25 * 1024 * 1024;
   var PBKDF2_ITERATIONS = 310000;
   var PDF_JS_VERSION = '5.7.284';
-  var pdfJsPromise;
+  var PDF_LIBRARY_SHA256 = 'c847a79b85b8aaa2a7906758992d8614b8c3c1e53bae59b5ca27a077615ff873';
+  var PDF_WORKER_SHA256 = 'ad3cbdb9acfb9fa91977510711433d08cd131c5ab268bae1131b530742ef6621';
   var initialized = false;
 
   function vaultAssetUrl(relativePath) {
@@ -13,30 +14,61 @@
     var assetUrl = new URL(relativePath, scriptUrl);
     var version = scriptUrl.searchParams.get('v');
     if (version) assetUrl.searchParams.set('v', version);
+    if (assetUrl.origin !== location.origin) throw new Error('PDF_ASSET_ORIGIN');
     return assetUrl.href;
   }
 
-  function loadPdfJs() {
-    if (pdfJsPromise) return pdfJsPromise;
-    var localLibraryUrl = vaultAssetUrl('vendor/pdfjs/pdf.min.js');
-    var localWorkerUrl = vaultAssetUrl('vendor/pdfjs/pdf.worker.min.js');
-    var cdnLibraryUrl = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDF_JS_VERSION + '/build/pdf.min.mjs';
-    var cdnWorkerUrl = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDF_JS_VERSION + '/build/pdf.worker.min.mjs';
-    pdfJsPromise = import(localLibraryUrl).then(function (library) {
-      library.GlobalWorkerOptions.workerSrc = localWorkerUrl;
-      return library;
-    }).catch(function (localError) {
-      console.warn('TravelMate local PDF.js load failed; retrying CDN.', localError);
-      return import(cdnLibraryUrl).then(function (library) {
-        library.GlobalWorkerOptions.workerSrc = cdnWorkerUrl;
-        return library;
-      });
-    }).catch(function (error) {
-      pdfJsPromise = null;
-      throw error;
-    });
-    return pdfJsPromise;
+  async function verifiedPdfAsset(path, expected, signal) {
+    var url = vaultAssetUrl(path);
+    var response = await fetch(url, { mode: 'same-origin', redirect: 'error', credentials: 'omit', signal: signal });
+    if (!response.ok || response.redirected || response.url !== url) throw new Error('PDF_ASSET_UNAVAILABLE');
+    var bytes = await response.arrayBuffer();
+    var digest = await crypto.subtle.digest('SHA-256', bytes);
+    var hash = Array.from(new Uint8Array(digest), function (byte) { return byte.toString(16).padStart(2, '0'); }).join('');
+    if (hash !== expected) throw new Error('PDF_ASSET_INTEGRITY');
+    signal.throwIfAborted();
+    return bytes;
   }
+
+  async function loadPdfJs(signal) {
+    var assets = await Promise.all([
+      verifiedPdfAsset('vendor/pdfjs/pdf.min.js', PDF_LIBRARY_SHA256, signal),
+      verifiedPdfAsset('vendor/pdfjs/pdf.worker.min.js', PDF_WORKER_SHA256, signal)
+    ]);
+    var url = URL.createObjectURL(new Blob([assets[0]], { type: 'text/javascript' }));
+    try {
+      var library = await import(url);
+      signal.throwIfAborted();
+      if (library.version !== PDF_JS_VERSION) throw new Error('PDF_VERSION_MISMATCH');
+      return { library: library, workerBytes: assets[1] };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function waitForPdfWorker(worker, signal) {
+    return new Promise(function (resolve, reject) {
+      var listeners = new AbortController();
+      var timer = setTimeout(function () { fail(new Error('PDF_WORKER_TIMEOUT')); }, 5000);
+      function clear() {
+        clearTimeout(timer);
+        listeners.abort();
+        signal.removeEventListener('abort', abort);
+      }
+      function fail(error) { clear(); reject(error); }
+      function abort() { fail(signal.reason); }
+      signal.addEventListener('abort', abort, { once: true });
+      worker.addEventListener('message', function (event) {
+        var message = event.data;
+        if (message?.sourceName !== 'worker' || message.targetName !== 'main' || message.action !== 'ready') return;
+        clear();
+        resolve();
+      }, { signal: listeners.signal });
+      worker.addEventListener('error', function () { fail(new Error('PDF_WORKER_UNAVAILABLE')); }, { signal: listeners.signal });
+      if (signal.aborted) abort();
+    });
+  }
+
   var DOCUMENT_GROUPS = ['flights', 'lodging', 'tickets', 'insurance', 'personal', 'mate'];
 
   function groupForCategory(value) {
@@ -84,7 +116,13 @@
     vault.insertAdjacentElement('afterend', vaultLibrary);
     if (categoryNavigation) vaultLibrary.appendChild(categoryNavigation);
     var existingCategoryList = section.querySelector('[data-document-category-list]');
+    var fallbackFiles = null;
     if (existingCategoryList) vaultLibrary.appendChild(existingCategoryList);
+    else {
+      fallbackFiles = document.createElement('div');
+      fallbackFiles.className = 'doc-category-files';
+      vaultLibrary.appendChild(fallbackFiles);
+    }
     var existingArchive = section.querySelector('[data-ai-notes-archive]');
     if (existingArchive) vaultLibrary.insertAdjacentElement('afterend', existingArchive);
 
@@ -109,6 +147,7 @@
     var categoryList = section.querySelector('[data-document-category-list]');
     var currentUser = null;
     var documentSessionEpoch = 0;
+    var documentReadSequence = 0;
     var hasDocumentSession = false;
     var uploadInProgress = false;
     var categoryTargets = {};
@@ -181,6 +220,10 @@
     });
     applyDocumentFilter();
 
+    // Approved V12.1 synthetic presenter reuses categories, never private storage.
+    // Must precede getClient, auth subscriptions and pending-cleanup processing.
+    if (section.dataset.v121Synthetic === 'true') return;
+
     if (!config || !config.url || !config.publishableKey) {
       setStatus('חיבור האחסון טרם הוגדר. קטגוריות ו־Mate עדיין זמינים במכשיר.', true);
       return;
@@ -192,6 +235,19 @@
     }
 
     var client;
+    var cloud = window.TravelMateCloud;
+    var authV2 = Boolean(cloud && cloud.isAuthV2 && cloud.isAuthV2());
+    var vaultAuthAttempt = null, vaultAuthGeneration = 0, vaultIdentityGeneration = -1;
+    function cancelVaultAuth() { vaultAuthGeneration += 1; if (vaultAuthAttempt) vaultAuthAttempt.abort(); vaultAuthAttempt = null; }
+    async function vaultAuthAction(action) {
+      cancelVaultAuth();
+      var controller = new AbortController(), generation = vaultAuthGeneration;
+      vaultAuthAttempt = controller;
+      try { return await action({ signal: controller.signal, isCurrent: function () { return generation === vaultAuthGeneration && document.contains(vault); } }); }
+      catch (error) { if (controller.signal.aborted || generation !== vaultAuthGeneration) error = { code: 'AUTH_CONTEXT_CHANGED' }; return { data: {}, error: error }; }
+      finally { if (vaultAuthAttempt === controller) vaultAuthAttempt = null; }
+    }
+    if (authV2) window.addEventListener('pagehide', cancelVaultAuth);
     try {
       client = await window.TravelMateCloud.getClient();
     } catch (error) {
@@ -202,6 +258,214 @@
 
     function pendingCleanupKey(userId) {
       return 'travelmate-document-cleanup:' + String(userId || '');
+    }
+
+    var pendingUploadAttempts = new Map();
+    var rememberedUploadPaths = new Set();
+    var uploadIntentPrefix = 'travelmate-document-upload:v1:';
+
+    function uploadIntent(userId, path) {
+      var raw = localStorage.getItem(uploadIntentPrefix + path);
+      if (!raw) return null;
+      var record = JSON.parse(raw);
+      if (!ownsStoragePath(userId, path) || record.owner !== userId || record.path !== path ||
+          path.split('/').length !== 3 || path.split('/')[1] !== encodeURIComponent(record.trip) ||
+          !['pending', 'committed', 'aborted'].includes(record.state)) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+      return record;
+    }
+
+    function uploadIntents(userId) {
+      var prefix = uploadIntentPrefix + userId + '/';
+      var paths = new Set(rememberedUploadPaths);
+      for (var index = 0; index < localStorage.length; index += 1) {
+        var key = localStorage.key(index);
+        if (key && key.indexOf(prefix) === 0) paths.add(key.slice(uploadIntentPrefix.length));
+      }
+      return Array.from(paths).filter(function (path) { return ownsStoragePath(userId, path); }).map(function (path) {
+        return uploadIntent(userId, path);
+      }).filter(Boolean);
+    }
+
+    function writeUploadIntent(intent, state) {
+      var next = Object.assign({}, intent, { state: state });
+      var key = uploadIntentPrefix + intent.path;
+      var previous = uploadIntent(intent.owner, intent.path);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(intent)) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+      var raw = JSON.stringify(next);
+      localStorage.setItem(key, raw);
+      if (localStorage.getItem(key) !== raw) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+      rememberedUploadPaths.add(intent.path);
+      return next;
+    }
+
+    async function inspectUploadObject(storage, intent) {
+      var result = await storage.download(intent.path);
+      var error = result.error;
+      if (error && Number(error.statusCode || error.status) === 404) return false;
+      if (error || !result.data || !intent.cipherDigest || await encryptedUploadDigest(result.data) !== intent.cipherDigest)
+        throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+      return true;
+    }
+
+    async function saveWithUploadIntent(uploadClient, uploadUserId, uploadSessionEpoch, file, bytes, passphrase, category, note) {
+      function assertSession() {
+        if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
+      }
+      var key = await uploadAttemptKey(uploadUserId, file, bytes);
+      if (typeof key !== 'string') throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+      var fileDigest = JSON.parse(key)[4];
+      var identityBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+      var operationIdentity = bytesToBase64(new Uint8Array(identityBytes));
+      var fileSuffix = '-' + sanitizeFileName(file.name) + '.vault';
+      var lockName = uploadIntentPrefix + uploadUserId + '/' + encodeURIComponent(tripId);
+      var locks = typeof navigator !== 'undefined' && navigator.locks;
+      async function save() {
+        assertSession();
+        var candidates = uploadIntents(uploadUserId).filter(function (intent) {
+          return intent.trip === tripId && intent.fileDigest === fileDigest &&
+            intent.mime === file.type && intent.path.endsWith(fileSuffix) && intent.state !== 'aborted';
+        });
+        var matches = candidates.filter(function (intent) {
+          return intent.operationIdentity === operationIdentity;
+        });
+        for (var prior of candidates) {
+          if (prior.operationIdentity) continue;
+          var row = await readUploadMetadata(uploadClient, {
+            user_id: uploadUserId, trip_id: tripId, storage_path: prior.path
+          }, uploadSessionEpoch);
+          assertSession();
+          if (row === false && prior.state === 'committed') continue;
+          if (!row || typeof row.file_name !== 'string') throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+          if (row.file_name === file.name) matches.push(prior);
+        }
+        if (matches.length > 1) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+        var intent = matches[0], encrypted;
+        var storage = uploadClient.storage.from(bucket);
+        var recovered = Boolean(intent);
+        if (intent) {
+          var existing = await confirmUploadMetadata(uploadClient, {
+            user_id: uploadUserId, trip_id: tripId, storage_path: intent.path
+          }, uploadSessionEpoch);
+          assertSession();
+          if (existing === true) {
+            writeUploadIntent(intent, 'committed');
+            finishUploadAttempt(key, { user_id: uploadUserId, storage_path: intent.path });
+            return;
+          }
+          if (existing !== false) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+          if (intent.state === 'committed') {
+            // A later explicit file selection may start again after the old document was deleted.
+            writeUploadIntent(intent, 'aborted');
+            intent = null;
+            recovered = false;
+          }
+        }
+        var objectName;
+        if (intent) {
+          objectName = intent.path;
+          encrypted = await encryptBytes(bytes, passphrase, base64ToBytes(intent.salt), base64ToBytes(intent.iv));
+          if (!intent.cipherDigest || await encryptedUploadDigest(encrypted.blob) !== intent.cipherDigest)
+            throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+          assertSession();
+        } else {
+          encrypted = await encryptBytes(bytes, passphrase);
+          assertSession();
+          objectName = uploadUserId + '/' + encodeURIComponent(tripId) + '/' + secureObjectId() + fileSuffix;
+          var cipherDigest = await encryptedUploadDigest(encrypted.blob);
+          assertSession();
+          intent = writeUploadIntent({
+            owner: uploadUserId, trip: tripId, path: objectName, fileDigest: fileDigest,
+            mime: file.type, operationIdentity: operationIdentity, cipherDigest: cipherDigest,
+            salt: bytesToBase64(encrypted.salt),
+            iv: bytesToBase64(encrypted.iv)
+          }, 'pending');
+        }
+        var record = {
+          user_id: uploadUserId, trip_id: tripId, file_name: file.name, storage_path: objectName,
+          mime_type: file.type || 'application/octet-stream', file_size: file.size, category: category,
+          note: note, encrypted: true, encryption_salt: intent.salt, encryption_iv: intent.iv
+        };
+        pendingUploadAttempts.set(key, { record: record });
+        try {
+          var stored = recovered && await inspectUploadObject(storage, intent);
+          assertSession();
+          if (!stored) {
+            var uploadResult = await storage.upload(objectName, encrypted.blob, {
+              contentType: 'application/octet-stream', cacheControl: '0', upsert: false
+            });
+            assertSession();
+            if (uploadResult.error && (!recovered || !await inspectUploadObject(storage, intent))) throw uploadResult.error;
+            assertSession();
+          }
+          var metadataResult;
+          try {
+            metadataResult = await uploadClient.from('travel_documents').insert(record);
+          } catch (error) {
+            metadataResult = { error: error, status: 0 };
+          }
+          assertSession();
+          if (metadataResult.error) {
+            var confirmed = await confirmUploadMetadata(uploadClient, record, uploadSessionEpoch);
+            assertSession();
+            if (confirmed !== true) {
+              if (confirmed !== false || recovered || uploadReplyUncertain(metadataResult))
+                throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
+              // The fresh operation is the only holder of this UUID. A definitive first INSERT
+              // rejection plus an exact reference read permits the existing compensating cleanup.
+              writeUploadIntent(intent, 'aborted');
+              pendingUploadAttempts.delete(key);
+              queuePendingCleanup(uploadUserId, objectName);
+              if (isDocumentSession(uploadUserId, uploadSessionEpoch)) await flushPendingCleanup();
+              throw metadataResult.error;
+            }
+          }
+          writeUploadIntent(intent, 'committed');
+          finishUploadAttempt(key, record);
+        } finally {
+          pendingUploadAttempts.delete(key);
+        }
+      }
+      return locks ? locks.request(lockName, { mode: 'exclusive' }, save) : save();
+    }
+
+    async function uploadAttemptKey(userId, file, bytes) {
+      if (typeof crypto === 'undefined' || !crypto.subtle?.digest) return file;
+      var digest = await crypto.subtle.digest('SHA-256', bytes);
+      return JSON.stringify([userId, tripId, file.name, file.type, bytesToBase64(new Uint8Array(digest))]);
+    }
+
+    async function confirmUploadMetadata(uploadClient, record, epoch) {
+      var row = await readUploadMetadata(uploadClient, record, epoch);
+      return row && true;
+    }
+
+    async function readUploadMetadata(uploadClient, record, epoch) {
+      var response;
+      try {
+        response = await uploadClient.from('travel_documents').select('id,user_id,trip_id,storage_path,file_name')
+          .eq('user_id', record.user_id).eq('trip_id', record.trip_id).eq('storage_path', record.storage_path).limit(1);
+      } catch (error) { /* A transport rejection leaves the outcome unknown. */ }
+      if (!isDocumentSession(record.user_id, epoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
+      if (!response || response.error || !Array.isArray(response.data)) return null;
+      if (!response.data.length) return false;
+      var row = response.data[0];
+      return row && row.id && row.user_id === record.user_id && row.trip_id === record.trip_id &&
+        row.storage_path === record.storage_path ? row : null;
+    }
+
+    function uploadReplyUncertain(result) {
+      if (typeof result.status === 'number') {
+        return result.status < 400 || result.status >= 500 || [408, 409, 425, 429].includes(result.status);
+      }
+      return /network|fetch|timeout|abort/i.test(String(result.error?.message || result.error?.name || ''));
+    }
+
+    function finishUploadAttempt(key, record) {
+      pendingUploadAttempts.delete(key);
+      var pending = readPendingCleanup(record.user_id);
+      if (pending.includes(record.storage_path)) {
+        writePendingCleanup(record.user_id, pending.filter(function (path) { return path !== record.storage_path; }));
+      }
     }
 
     function ownsStoragePath(userId, path) {
@@ -225,14 +489,20 @@
     function readPendingCleanup(userId) {
       try {
         var parsed = JSON.parse(localStorage.getItem(pendingCleanupKey(userId)) || '[]');
-        return Array.isArray(parsed) ? parsed.filter(function (path) { return ownsStoragePath(userId, path); }) : [];
+        var legacy = Array.isArray(parsed) ? parsed.filter(function (path) { return ownsStoragePath(userId, path); }) : [];
+        var pending = uploadIntents(userId).filter(function (intent) { return intent.state === 'pending'; });
+        return Array.from(new Set(legacy.concat(pending.map(function (intent) { return intent.path; }))));
       } catch (error) {
         return [];
       }
     }
 
     function writePendingCleanup(userId, paths) {
-      var unique = Array.from(new Set((paths || []).filter(function (path) { return ownsStoragePath(userId, path); })));
+      var unique = Array.from(new Set((paths || []).filter(function (path) {
+        if (!ownsStoragePath(userId, path)) return false;
+        var intent = uploadIntent(userId, path);
+        return !intent || intent.state !== 'pending';
+      })));
       if (unique.length) localStorage.setItem(pendingCleanupKey(userId), JSON.stringify(unique));
       else localStorage.removeItem(pendingCleanupKey(userId));
     }
@@ -250,18 +520,21 @@
       var cleanupEpoch = documentSessionEpoch;
       var pending = readPendingCleanup(cleanupUserId);
       if (!pending.length) return;
-      try { await requireDocumentAccess(cleanupUserId, cleanupEpoch); } catch (error) { return; }
+      var operationClient = client;
+      try { var cleanupAccess = await requireDocumentAccess(cleanupUserId, cleanupEpoch); if (authV2) operationClient = cleanupAccess.client; } catch (error) { return; }
       for (var index = 0; index < pending.length; index += 1) {
         var path = pending[index];
         if (!isDocumentSession(cleanupUserId, cleanupEpoch)) return;
+        if (Array.from(pendingUploadAttempts.values()).some(function (attempt) { return attempt.record.storage_path === path; })) continue;
         try {
+          if (uploadIntent(cleanupUserId, path)?.state === 'pending') continue;
           // A lost metadata response may still have committed. Never remove a
           // blob that has a surviving metadata reference.
-          var references = await client.from('travel_documents').select('id').eq('user_id', cleanupUserId).eq('storage_path', path).limit(1);
+          var references = await operationClient.from('travel_documents').select('id').eq('user_id', cleanupUserId).eq('storage_path', path).limit(1);
           if (!isDocumentSession(cleanupUserId, cleanupEpoch)) return;
-          if (references.error) continue;
-          if (!(references.data || []).length) {
-            var result = await client.storage.from(bucket).remove([path]);
+          if (references.error || !Array.isArray(references.data)) continue;
+          if (!references.data.length) {
+            var result = await operationClient.storage.from(bucket).remove([path]);
             if (result.error) continue;
             if (!isDocumentSession(cleanupUserId, cleanupEpoch)) return;
           }
@@ -273,6 +546,7 @@
     }
 
     function clearRemoteDocumentMetadata() {
+      fallbackFiles?.replaceChildren();
       Object.keys(categoryTargets).forEach(function (group) {
         var target = categoryTargets[group];
         target.files.innerHTML = '';
@@ -287,7 +561,8 @@
 
     async function applySession(session) {
       var nextUser = session && session.user ? session.user : null;
-      if (hasDocumentSession && String(currentUser && currentUser.id || '') === String(nextUser && nextUser.id || '')) return;
+      if (hasDocumentSession && String(currentUser && currentUser.id || '') === String(nextUser && nextUser.id || '') && (!authV2 || vaultIdentityGeneration === cloud.currentIdentityGeneration())) return;
+      if (authV2) vaultIdentityGeneration = cloud.currentIdentityGeneration();
       hasDocumentSession = true;
       var sessionEpoch = ++documentSessionEpoch;
       currentUser = session && session.user ? session.user : null;
@@ -309,7 +584,7 @@
       clearRemoteDocumentMetadata();
       if (window.TravelMateDocumentHealth && String(window.TravelMateDocumentHealth.tripId || '') === String(tripId)) delete window.TravelMateDocumentHealth;
       var preview = document.querySelector('[data-vault-preview]');
-      if (preview && preview._closePreview) preview._closePreview();
+      if (preview && preview._closePreview) preview._closePreview(false);
       if (!currentUser) {
         passphraseInput.value = '';
         clearRemoteDocumentMetadata();
@@ -334,10 +609,13 @@
       event.preventDefault();
       setAuthButtons(true);
       setStatus('מתחבר/ת לכספת…');
-      var result = await client.auth.signInWithPassword({
+      var result = authV2 ? await vaultAuthAction(function (context) {
+        return cloud.signIn(authForm.elements.email.value.trim(), authForm.elements.password.value, context);
+      }) : await client.auth.signInWithPassword({
         email: authForm.elements.email.value.trim(),
         password: authForm.elements.password.value
       });
+      if (authV2 && result.error && result.error.code === 'AUTH_CONTEXT_CHANGED') return;
       setAuthButtons(false);
       if (result.error) setStatus(authErrorMessage(result.error), true);
     });
@@ -346,11 +624,14 @@
       if (!authForm.reportValidity()) return;
       setAuthButtons(true);
       setStatus('יוצר/ת חשבון מאובטח…');
-      var result = await client.auth.signUp({
+      var result = authV2 ? await vaultAuthAction(function (context) {
+        return cloud.signUp(authForm.elements.email.value.trim(), authForm.elements.password.value, authRedirectUrl('#documents'), context);
+      }) : await client.auth.signUp({
         email: authForm.elements.email.value.trim(),
         password: authForm.elements.password.value,
         options: { emailRedirectTo: authRedirectUrl('#documents') }
       });
+      if (authV2 && result.error && result.error.code === 'AUTH_CONTEXT_CHANGED') return;
       setAuthButtons(false);
       if (result.error) {
         setStatus(authErrorMessage(result.error), true);
@@ -364,7 +645,8 @@
     vault.querySelector('[data-auth-resend]').addEventListener('click', async function (event) {
       if (!authForm.elements.email.reportValidity()) return;
       var button = event.currentTarget; button.disabled = true; setStatus('שולח שוב את מייל האימות…');
-      var result = await client.auth.resend({ type: 'signup', email: authForm.elements.email.value.trim(), options: { emailRedirectTo: authRedirectUrl('#documents') } });
+      var result = authV2 ? await vaultAuthAction(function () { return cloud.resendSignup(authForm.elements.email.value.trim(), authRedirectUrl('#documents')); })
+        : await client.auth.resend({ type: 'signup', email: authForm.elements.email.value.trim(), options: { emailRedirectTo: authRedirectUrl('#documents') } });
       if (result.error) { setStatus(authErrorMessage(result.error), true); button.disabled = false; return; }
       setStatus('מייל אימות נוסף נשלח. בדוק גם בספאם ובקידומי מכירות.');
       button.textContent = 'נשלח · אפשר שוב בעוד דקה';
@@ -372,17 +654,18 @@
     });
 
     vault.querySelector('[data-vault-signout]').addEventListener('click', async function () {
+      if (authV2) cancelVaultAuth();
       var signingOutUser = currentUser;
       documentSessionEpoch += 1;
       clearRemoteDocumentMetadata();
       await applySession(null);
       var signoutEpoch = documentSessionEpoch;
       try {
-        var result = await client.auth.signOut();
+        var result = authV2 ? await cloud.signOut('global') : await client.auth.signOut();
         if (result && result.error) throw result.error;
       } catch (error) {
         if (documentSessionEpoch !== signoutEpoch || currentUser) return;
-        if (signingOutUser) await applySession({ user: signingOutUser });
+        if (!authV2 && signingOutUser) await applySession({ user: signingOutUser });
         setStatus(authErrorMessage(error), true);
       }
     });
@@ -400,16 +683,34 @@
 
     async function renderDocuments(expectedEpoch, expectedUserId) {
       if (!currentUser) return;
-      if (window.TravelMateDocumentHealth && String(window.TravelMateDocumentHealth.tripId || '') === String(tripId)) delete window.TravelMateDocumentHealth;
       var requestEpoch = typeof expectedEpoch === 'number' ? expectedEpoch : documentSessionEpoch;
       var requestUserId = expectedUserId || currentUser.id;
-      var result = await client.from('travel_documents').select('*').eq('user_id', requestUserId).eq('trip_id', tripId).order('created_at', { ascending: false });
-      if (requestEpoch !== documentSessionEpoch || !currentUser || currentUser.id !== requestUserId) return;
-      if (result.error) {
-        setStatus(databaseErrorMessage(result.error), true);
+      if (!isDocumentSession(requestUserId, requestEpoch)) return;
+      var request = ++documentReadSequence, result;
+      function currentRead() {
+        if (requestEpoch !== documentSessionEpoch || !currentUser || currentUser.id !== requestUserId) return false;
+        return request === documentReadSequence;
+      }
+      if (window.TravelMateDocumentHealth && String(window.TravelMateDocumentHealth.tripId || '') === String(tripId)) delete window.TravelMateDocumentHealth;
+      try {
+        var readClient = authV2 ? (await requireDocumentAccess(requestUserId, requestEpoch)).client : client;
+        if (!currentRead()) return;
+        result = await readClient.from('travel_documents').select('*').eq('user_id', requestUserId).eq('trip_id', tripId).order('created_at', { ascending: false });
+      } catch (error) {
+        if (currentRead()) { clearRemoteDocumentMetadata(); setStatus(storageErrorMessage(error), true); }
         return;
       }
-      var documents = (result.data || []).filter(function (record) { return String(record.user_id) === String(requestUserId) && ownsStoragePath(requestUserId, record.storage_path); });
+      if (!currentRead()) return;
+      if (result?.error || !Array.isArray(result?.data)) {
+        clearRemoteDocumentMetadata();
+        setStatus(result?.error ? databaseErrorMessage(result.error) : 'לא ניתן לאמת את רשימת המסמכים. נסה לרענן.', true);
+        return;
+      }
+      var documents = result.data.filter(function (record) {
+        return record && String(record.user_id) === String(requestUserId) &&
+          String(record.trip_id) === String(tripId) && ownsStoragePath(requestUserId, record.storage_path) &&
+          record.storage_path.split('/')[1] === encodeURIComponent(String(tripId));
+      });
       window.TravelMateDocumentHealth = Object.freeze({ tripId: String(tripId), count: documents.length, loaded: true });
       var total = documents.reduce(function (sum, item) { return sum + Number(item.file_size || 0); }, 0);
       section.querySelector('[data-vault-count]').textContent = documents.length + ' מסמכים';
@@ -421,10 +722,14 @@
         target.row.classList.remove('has-documents');
         target.button.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> העלאה';
       });
+      fallbackFiles?.replaceChildren();
       documents.forEach(function (documentRecord) {
         var group = groupForCategory(documentRecord.category);
         var categoryTarget = categoryTargets[group] || categoryTargets.personal;
-        if (!categoryTarget) return;
+        if (!categoryTarget) {
+          fallbackFiles?.appendChild(createCategoryDocument(documentRecord));
+          return;
+        }
         categoryTarget.files.appendChild(createCategoryDocument(documentRecord));
         categoryTarget.row.classList.add('has-documents');
         var categoryCount = categoryTarget.files.children.length;
@@ -438,7 +743,11 @@
       item.className = 'doc-category-file';
       item.dataset.documentId = documentRecord.id;
       item.dataset.documentGroup = groupForCategory(documentRecord.category);
-      item.innerHTML = '<span class="doc-category-file-icon"><i class="fa-solid ' + iconFor(documentRecord.mime_type) + '"></i></span><span class="doc-category-file-copy"><strong>' + escapeHtml(documentRecord.file_name) + '</strong><small>' + formatSize(documentRecord.file_size) + ' · ' + new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(documentRecord.created_at)) + (documentRecord.note ? ' · ' + escapeHtml(documentRecord.note) : '') + '</small></span><span class="doc-category-file-actions"><button type="button" data-open-document><i class="fa-solid fa-eye"></i><span>פתיחה</span></button><button type="button" data-download-document><i class="fa-solid fa-download"></i><span>הורדה</span></button><button type="button" class="danger" data-delete-document><i class="fa-solid fa-trash"></i><span>מחיקה</span></button></span>';
+      var createdAt = typeof documentRecord.created_at === 'string' || typeof documentRecord.created_at === 'number' ?
+        new Date(documentRecord.created_at) : null;
+      var dateLabel = createdAt && Number.isFinite(createdAt.getTime()) ?
+        new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'short', year: 'numeric' }).format(createdAt) : 'תאריך לא זמין';
+      item.innerHTML = '<span class="doc-category-file-icon"><i class="fa-solid ' + iconFor(documentRecord.mime_type) + '"></i></span><span class="doc-category-file-copy"><strong>' + escapeHtml(documentRecord.file_name) + '</strong><small>' + formatSize(documentRecord.file_size) + ' · ' + dateLabel + (documentRecord.note ? ' · ' + escapeHtml(documentRecord.note) : '') + '</small></span><span class="doc-category-file-actions"><button type="button" data-open-document><i class="fa-solid fa-eye"></i><span>פתיחה</span></button><button type="button" data-download-document><i class="fa-solid fa-download"></i><span>הורדה</span></button><button type="button" class="danger" data-delete-document><i class="fa-solid fa-trash"></i><span>מחיקה</span></button></span>';
       item._documentRecord = documentRecord;
       return item;
     }
@@ -460,7 +769,6 @@
       uploadButton.disabled = true;
       uploadInProgress = true;
       var uploadedCount = 0;
-      var objectName = null;
       try {
         // Android document providers can revoke a temporary File handle while an
         // authentication request is in flight. Copy every selected file into
@@ -471,59 +779,34 @@
           preparedFiles.push({ file: files[prepareIndex], bytes: await readSelectedFile(files[prepareIndex]) });
           if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
         }
-        await requireDocumentAccess(uploadUserId, uploadSessionEpoch);
+        var uploadAccess = await requireDocumentAccess(uploadUserId, uploadSessionEpoch), uploadClient = authV2 ? uploadAccess.client : client;
         for (var index = 0; index < preparedFiles.length; index += 1) {
           if (documentSessionEpoch !== uploadSessionEpoch || !currentUser || String(currentUser.id) !== uploadUserId) {
             throw new Error('DOCUMENT_SESSION_CHANGED');
           }
           var file = preparedFiles[index].file;
           setStatus('מצפין/ה ומעלה ' + (index + 1) + ' מתוך ' + preparedFiles.length + '…');
-          var encrypted = await encryptBytes(preparedFiles[index].bytes, passphrase);
-          if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
-          var safeName = sanitizeFileName(file.name);
-          objectName = uploadUserId + '/' + encodeURIComponent(tripId) + '/' + secureObjectId() + '-' + safeName + '.vault';
-          var uploadResult = await client.storage.from(bucket).upload(objectName, encrypted.blob, {
-            contentType: 'application/octet-stream',
-            cacheControl: '0',
-            upsert: false
-          });
-          if (uploadResult.error) throw uploadResult.error;
-          if (documentSessionEpoch !== uploadSessionEpoch || !currentUser || String(currentUser.id) !== uploadUserId) {
-            queuePendingCleanup(uploadUserId, objectName);
-            throw new Error('DOCUMENT_SESSION_CHANGED');
-          }
-          var metadataResult = await client.from('travel_documents').insert({
-            user_id: uploadUserId,
-            trip_id: tripId,
-            file_name: file.name,
-            storage_path: objectName,
-            mime_type: file.type || 'application/octet-stream',
-            file_size: file.size,
-            category: selectedCategory,
-            note: selectedNote,
-            encrypted: true,
-            encryption_salt: bytesToBase64(encrypted.salt),
-            encryption_iv: bytesToBase64(encrypted.iv)
-          });
-          if (metadataResult.error) {
-            queuePendingCleanup(uploadUserId, objectName);
-            if (isDocumentSession(uploadUserId, uploadSessionEpoch)) await flushPendingCleanup();
-            if (readPendingCleanup(uploadUserId).indexOf(objectName) < 0) objectName = null;
-            throw metadataResult.error;
-          }
-          objectName = null;
+          await saveWithUploadIntent(uploadClient, uploadUserId, uploadSessionEpoch, file, preparedFiles[index].bytes,
+            passphrase, selectedCategory, selectedNote);
           if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) return;
           uploadedCount += 1;
         }
         form.reset();
-        passphraseInput.value = passphrase;
+        // The passphrase is outside this form; preserve the user's current lock/key.
         setStatus(uploadedCount + ' קבצים הוצפנו ונשמרו בהצלחה בענן הפרטי.');
         await renderDocuments();
       } catch (error) {
-        if (objectName) queuePendingCleanup(uploadUserId, objectName);
         if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) return;
-        if (objectName) await flushPendingCleanup();
-        if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) return;
+        if (error && error.message === 'DOCUMENT_UPLOAD_UNCONFIRMED') {
+          if (uploadedCount > 0) {
+            input.value = '';
+            await renderDocuments();
+            if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) return;
+          }
+          var prefix = uploadedCount > 0 ? uploadedCount + ' קבצים נשמרו בהצלחה. ' : '';
+          setStatus(prefix + 'לא ניתן לאמת את שמירת הקובץ האחרון. נסה שוב עם אותו קובץ כדי לבדוק את ההעלאה המקורית.', true);
+          return;
+        }
         console.error('TravelMate vault upload failed', error);
         if (uploadedCount > 0) {
           input.value = '';
@@ -543,29 +826,41 @@
     }
 
     async function openDocument(record, download) {
-      if (!currentUser || String(record.user_id) !== String(currentUser.id) || !ownsStoragePath(currentUser.id, record.storage_path)) return;
+      if (!currentUser || String(record.user_id) !== String(currentUser.id) || !ownsStoragePath(currentUser.id, record.storage_path) ||
+          String(record.trip_id ?? tripId) !== String(tripId) ||
+          record.storage_path.split('/')[1] !== encodeURIComponent(String(tripId))) return;
       var openUserId = String(currentUser.id);
       var openEpoch = documentSessionEpoch;
+      var previewRequest = download ? null : Symbol();
+      if (previewRequest) openDocument.latestPreviewRequest = previewRequest;
+      var documentRoute = globalThis.location;
+      var previewRoute = documentRoute && documentRoute.pathname + documentRoute.search;
+      function mayOpen() {
+        return isDocumentSession(openUserId, openEpoch) && (download ||
+          documentRoute && previewRequest === openDocument.latestPreviewRequest &&
+          documentRoute.pathname + documentRoute.search === previewRoute);
+      }
       var passphrase = passphraseInput.value;
       if (passphrase.length < 10) return setStatus('הזן את סיסמת הצפנת הכספת לפני פתיחת המסמך.', true);
       setStatus('מוריד/ה ומפענח/ת את המסמך…');
       try {
-        await requireDocumentAccess(openUserId, openEpoch);
-        var result = await client.storage.from(bucket).download(record.storage_path);
-        if (!isDocumentSession(openUserId, openEpoch)) return;
+        var openAccess = await requireDocumentAccess(openUserId, openEpoch);
+        var result = await (authV2 ? openAccess.client : client).storage.from(bucket).download(record.storage_path);
+        if (!mayOpen()) return;
         if (result.error) return setStatus(storageErrorMessage(result.error), true);
         var decrypted = await decryptBlob(result.data, passphrase, base64ToBytes(record.encryption_salt), base64ToBytes(record.encryption_iv), record.mime_type);
-        if (!isDocumentSession(openUserId, openEpoch)) return;
+        if (!mayOpen()) return;
         if (download) {
           downloadBlob(decrypted, record.file_name);
           setStatus('המסמך פוענח והורד למכשיר.');
         } else {
-          await showDocumentPreview(decrypted, record);
-          if (!isDocumentSession(openUserId, openEpoch)) return;
-          setStatus('המסמך פוענח ונפתח בתצוגה המאובטחת.');
+          var previewOpened = await showDocumentPreview(decrypted, record, openUserId, openEpoch, openAccess.session);
+          if (!mayOpen()) return;
+          if (previewOpened === true) setStatus('המסמך פוענח ונפתח בתצוגה המאובטחת.');
+          if (previewOpened === false) setStatus('תצוגת המסמך אינה זמינה כרגע. אפשר להוריד אותו למכשיר.');
         }
       } catch (error) {
-        if (!isDocumentSession(openUserId, openEpoch)) return;
+        if (!mayOpen()) return;
         console.error('TravelMate vault decrypt failed', error);
         setStatus('סיסמת ההצפנה שגויה או שהקובץ פגום.', true);
       }
@@ -582,15 +877,32 @@
       setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
     }
 
-    async function showDocumentPreview(blob, record) {
+    async function showDocumentPreview(blob, record, userId, sessionEpoch, session) {
       var previous = document.querySelector('[data-vault-preview]');
       if (previous && previous._closePreview) previous._closePreview();
 
       var preview = document.createElement('div');
-      var objectUrl = URL.createObjectURL(blob);
       var type = String(record.mime_type || blob.type || 'application/octet-stream').toLowerCase();
+      var isPdf = type === 'application/pdf';
+      var objectUrl = type.indexOf('image/') === 0 ? URL.createObjectURL(blob) : null;
+      var lifetime = new AbortController(), route = location.pathname + location.search, expiry;
+      var deadline = Number(session?.expires_at) * 1000;
+      if (isPdf && !(deadline > Date.now())) {
+        setStatus('פג תוקף החיבור לכספת. יש להתחבר מחדש.', true);
+        return null;
+      }
+      function samePreviewScope() {
+        return isDocumentSession(userId, sessionEpoch) && location.pathname + location.search === route &&
+          (!authV2 || cloud.currentIdentityGeneration() === vaultIdentityGeneration) && (!isPdf || deadline > Date.now());
+      }
+      function isCurrentPreview() {
+        if (lifetime.signal.aborted || !preview.isConnected) return false;
+        if (!samePreviewScope()) { closePreview(false); return false; }
+        return true;
+      }
       preview.className = 'vault-preview-backdrop open';
       preview.dataset.vaultPreview = '';
+      if (isPdf) preview.tabIndex = -1;
       preview.setAttribute('role', 'dialog');
       preview.setAttribute('aria-modal', 'true');
       preview.setAttribute('aria-labelledby', 'vault-preview-title');
@@ -599,13 +911,17 @@
       var closeButton = preview.querySelector('[data-vault-preview-close]');
       var previouslyFocused = document.activeElement;
 
-      function closePreview() {
-        if (preview.dataset.closed === 'true') return;
+      function closePreview(restoreFocus) {
+        if (lifetime.signal.aborted) return;
         preview.dataset.closed = 'true';
-        URL.revokeObjectURL(objectUrl);
+        lifetime.abort();
+        clearTimeout(expiry);
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        blob = null;
         document.body.classList.remove('vault-preview-open');
         preview.remove();
-        if (previouslyFocused && typeof previouslyFocused.focus === 'function') previouslyFocused.focus();
+        if (restoreFocus !== false && samePreviewScope() && previouslyFocused?.isConnected &&
+            !previouslyFocused.closest('[inert],[hidden]')) previouslyFocused.focus();
       }
       preview._closePreview = closePreview;
       closeButton.addEventListener('click', function (event) {
@@ -613,7 +929,22 @@
         event.stopPropagation();
         closePreview();
       });
-      preview.querySelector('[data-vault-preview-download]').addEventListener('click', function () { downloadBlob(blob, record.file_name); });
+      preview.querySelector('[data-vault-preview-download]').addEventListener('click', function () {
+        if (isCurrentPreview()) downloadBlob(blob, record.file_name);
+      }, { signal: lifetime.signal });
+      if (isPdf) {
+        function retire() { closePreview(false); }
+        function checkExpiry() {
+          if (!isCurrentPreview()) return;
+          expiry = setTimeout(checkExpiry, Math.min(deadline - Date.now(), 2147483647));
+        }
+        expiry = setTimeout(checkExpiry, Math.min(deadline - Date.now(), 2147483647));
+        window.addEventListener('pagehide', retire, { signal: lifetime.signal });
+        window.addEventListener('travelmate:account-context-changed', retire, { signal: lifetime.signal });
+        window.addEventListener('travelmate:viewchange', function () {
+          if (!section.getClientRects().length || location.pathname + location.search !== route) retire();
+        }, { signal: lifetime.signal });
+      }
       preview.addEventListener('click', function (event) { if (event.target === preview) closePreview(); });
       preview.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
@@ -635,7 +966,8 @@
         image.alt = record.file_name;
         body.appendChild(image);
       } else if (type === 'application/pdf') {
-        await renderPdfPreview(blob, body);
+        var rendered = await renderPdfPreview(blob, body, lifetime.signal, isCurrentPreview);
+        return isCurrentPreview() ? rendered : null;
       } else if (type.indexOf('text/') === 0 || type === 'application/json') {
         var text = document.createElement('pre');
         text.textContent = await blob.text();
@@ -644,85 +976,145 @@
         body.innerHTML = '<div class="vault-preview-unavailable"><i class="fa-solid fa-file-arrow-down"></i><strong>הקובץ פוענח בהצלחה</strong><p>הדפדפן אינו מציג קובץ מסוג זה בתוך האפליקציה. לחץ על „הורדה למכשיר” כדי לפתוח אותו באפליקציה המתאימה.</p></div>';
       }
 
-      if (preview.isConnected) closeButton.focus();
+      if (isCurrentPreview()) { closeButton.focus(); return true; }
+      return null;
     }
 
-    async function renderPdfPreview(blob, body) {
-      body.innerHTML = '<div class="vault-pdf-loading"><i class="fa-solid fa-spinner fa-spin"></i><strong>מכין תצוגה מקדימה…</strong><span>המסמך נשאר במכשיר ואינו נשלח החוצה</span></div>';
+    async function renderPdfPreview(blob, body, lifetime, isCurrent) {
+      var controller = new AbortController();
+      var workerUrl, nativeWorker, worker, task, painting;
+      function dispose() {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        painting?.cancel();
+        if (workerUrl) URL.revokeObjectURL(workerUrl);
+        workerUrl = null;
+        function terminate() {
+          clearTimeout(deadline);
+          worker?.destroy();
+          nativeWorker?.terminate();
+          worker = nativeWorker = null;
+        }
+        var deadline;
+        if (task) {
+          deadline = setTimeout(terminate, 750);
+          Promise.resolve().then(function () { return task.destroy(); }).catch(function () {}).finally(terminate);
+        } else terminate();
+      }
+      lifetime.addEventListener('abort', dispose, { once: true });
+      body.innerHTML = '<div class="vault-pdf-loading"><i class="fa-solid fa-spinner fa-spin"></i><strong>מכין תצוגה מקדימה…</strong><span>המסמך נשאר במכשיר</span></div>';
+      function showUnavailable() {
+        if (!isCurrent()) return;
+        dispose();
+        body.innerHTML = '<div class="vault-preview-unavailable"><i class="fa-solid fa-file-pdf"></i><strong>לא הצלחנו להציג את ה־PDF בתוך האפליקציה</strong><p>אפשר להשתמש ב„הורדה למכשיר” כדי לפתוח אותו באפליקציה מתאימה.</p></div>';
+      }
       try {
-        var pdfjs = await loadPdfJs();
+        var parser = await loadPdfJs(controller.signal);
+        if (!isCurrent()) return false;
+        workerUrl = URL.createObjectURL(new Blob([parser.workerBytes], { type: 'text/javascript' }));
+        nativeWorker = new Worker(workerUrl, { type: 'module' });
+        await waitForPdfWorker(nativeWorker, controller.signal);
+        if (!isCurrent()) return false;
+        URL.revokeObjectURL(workerUrl);
+        workerUrl = null;
+        worker = new parser.library.PDFWorker({ port: nativeWorker });
         var bytes = new Uint8Array(await blob.arrayBuffer());
-        var pdf = await pdfjs.getDocument({ data: bytes }).promise;
-        body.innerHTML = '<div class="vault-pdf-viewer"><div class="vault-pdf-toolbar"><button type="button" data-pdf-previous><i class="fa-solid fa-arrow-right"></i> הקודם</button><strong data-pdf-status></strong><button type="button" data-pdf-next>הבא <i class="fa-solid fa-arrow-left"></i></button></div><div class="vault-pdf-page"><canvas aria-label="עמוד PDF"></canvas></div></div>';
+        if (!isCurrent()) return false;
+        task = parser.library.getDocument({ data: bytes, worker: worker, isEvalSupported: false, useWorkerFetch: false, useWasm: false });
+        var pdf = await task.promise;
+        if (!isCurrent()) return false;
+        body.innerHTML = '<div class="vault-pdf-viewer"><div class="vault-pdf-toolbar"><button type="button" data-pdf-previous><i class="fa-solid fa-arrow-right"></i> הקודם</button><strong data-pdf-status role="status"></strong><button type="button" data-pdf-next>הבא <i class="fa-solid fa-arrow-left"></i></button></div><div class="vault-pdf-page"><canvas aria-label="עמוד PDF"></canvas></div></div>';
         var canvas = body.querySelector('canvas');
         var status = body.querySelector('[data-pdf-status]');
         var previousButton = body.querySelector('[data-pdf-previous]');
         var nextButton = body.querySelector('[data-pdf-next]');
-        var currentPage = 1;
-        var rendering = false;
+        var currentPage = 1, rendering = false;
 
         async function renderPage(pageNumber) {
-          if (rendering) return;
+          if (rendering || !isCurrent()) return;
           rendering = true;
-          previousButton.disabled = true;
-          nextButton.disabled = true;
+          previousButton.setAttribute('aria-disabled', 'true');
+          nextButton.setAttribute('aria-disabled', 'true');
           status.textContent = 'טוען עמוד ' + pageNumber + ' מתוך ' + pdf.numPages + '…';
           try {
             var page = await pdf.getPage(pageNumber);
+            if (!isCurrent()) return;
             var naturalViewport = page.getViewport({ scale: 1 });
             var availableWidth = Math.max(260, Math.min(body.clientWidth - 28, 1000));
             var viewport = page.getViewport({ scale: availableWidth / naturalViewport.width });
             var outputScale = Math.min(window.devicePixelRatio || 1, 2);
-            var context = canvas.getContext('2d', { alpha: false });
             canvas.width = Math.floor(viewport.width * outputScale);
             canvas.height = Math.floor(viewport.height * outputScale);
             canvas.style.width = Math.floor(viewport.width) + 'px';
             canvas.style.height = Math.floor(viewport.height) + 'px';
-            await page.render({
-              canvasContext: context,
+            painting = page.render({
+              canvas: canvas,
+              canvasContext: canvas.getContext('2d', { alpha: false }),
               transform: outputScale === 1 ? null : [outputScale, 0, 0, outputScale, 0, 0],
               viewport: viewport
-            }).promise;
+            });
+            await painting.promise;
+            if (!isCurrent()) return;
             currentPage = pageNumber;
             status.textContent = 'עמוד ' + currentPage + ' מתוך ' + pdf.numPages;
           } finally {
+            painting = null;
             rendering = false;
-            previousButton.disabled = currentPage <= 1;
-            nextButton.disabled = currentPage >= pdf.numPages;
+            if (isCurrent()) {
+              previousButton.setAttribute('aria-disabled', String(currentPage <= 1));
+              nextButton.setAttribute('aria-disabled', String(currentPage >= pdf.numPages));
+            }
           }
         }
 
-        previousButton.addEventListener('click', function () { if (currentPage > 1) renderPage(currentPage - 1); });
-        nextButton.addEventListener('click', function () { if (currentPage < pdf.numPages) renderPage(currentPage + 1); });
+        previousButton.addEventListener('click', function () { if (currentPage > 1) renderPage(currentPage - 1).catch(showUnavailable); }, { signal: controller.signal });
+        nextButton.addEventListener('click', function () { if (currentPage < pdf.numPages) renderPage(currentPage + 1).catch(showUnavailable); }, { signal: controller.signal });
         await renderPage(1);
+        return isCurrent();
       } catch (error) {
-        console.error('TravelMate PDF preview failed', error);
-        body.innerHTML = '<div class="vault-preview-unavailable"><i class="fa-solid fa-file-pdf"></i><strong>לא הצלחנו להציג את ה־PDF בתוך האפליקציה</strong><p>אפשר עדיין להשתמש בכפתור „הורדה למכשיר” למטה. בדוק את החיבור ונסה לפתוח שוב כדי לטעון את קורא ה־PDF.</p></div>';
+        showUnavailable();
+        return false;
+      } finally {
+        if (!isCurrent()) dispose();
       }
     }
 
     async function deleteDocument(record) {
-      if (!currentUser || String(record.user_id) !== String(currentUser.id) || !ownsStoragePath(currentUser.id, record.storage_path)) return;
+      if (!currentUser || String(record.user_id) !== String(currentUser.id) || !ownsStoragePath(currentUser.id, record.storage_path) ||
+          String(record.trip_id ?? tripId) !== String(tripId) ||
+          record.storage_path.split('/')[1] !== encodeURIComponent(String(tripId))) return;
       var deleteUserId = String(currentUser.id);
       var deleteEpoch = documentSessionEpoch;
       if (!confirm('למחוק לצמיתות את המסמך מהענן? לא ניתן לבטל פעולה זו.')) return;
       setStatus('מוחק/ת את המסמך…');
       try {
-      await requireDocumentAccess(deleteUserId, deleteEpoch);
-      // Record intent before metadata removal so a lost response remains retryable.
-      queuePendingCleanup(currentUser.id, record.storage_path);
-      var metadataResult = await client.from('travel_documents').delete().eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path);
-      if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
-      if (metadataResult.error) return setStatus(databaseErrorMessage(metadataResult.error), true);
-      await flushPendingCleanup();
-      if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
-      if (readPendingCleanup(deleteUserId).indexOf(record.storage_path) >= 0) {
-        setStatus('המסמך הוסר מהרשימה. ניקוי הקובץ המוצפן יושלם אוטומטית כשהחיבור יאפשר זאת.');
+        var deleteAccess = await requireDocumentAccess(deleteUserId, deleteEpoch);
+        // Record intent before metadata removal so a lost response remains retryable.
+        queuePendingCleanup(currentUser.id, record.storage_path);
+        var metadataResult = await (authV2 ? deleteAccess.client : client).from('travel_documents').delete().eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path).eq('trip_id', tripId);
+        if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
+        if (metadataResult.error) return setStatus(databaseErrorMessage(metadataResult.error), true);
+
+        // A successful DELETE can affect zero rows. Confirm this exact record is absent.
+        var readback;
+        try {
+          readback = await (authV2 ? deleteAccess.client : client).from('travel_documents').select('id').eq('id', record.id).eq('user_id', deleteUserId).eq('storage_path', record.storage_path).eq('trip_id', tripId).limit(1);
+        } catch (error) { /* Treat a failed read as unconfirmed and retain pending cleanup. */ }
+        if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
+        if (!readback || readback.error || !Array.isArray(readback.data) || readback.data.length) {
+          setStatus('לא ניתן לאמת את מחיקת המסמך. בדוק את החיבור ונסה שוב.', true);
+          return;
+        }
+
+        await flushPendingCleanup();
+        if (!isDocumentSession(deleteUserId, deleteEpoch)) return;
+        if (readPendingCleanup(deleteUserId).indexOf(record.storage_path) >= 0) {
+          setStatus('המסמך הוסר מהרשימה. ניקוי הקובץ המוצפן יושלם אוטומטית כשהחיבור יאפשר זאת.');
+          await renderDocuments();
+          return;
+        }
+        setStatus('המסמך נמחק לצמיתות.');
         await renderDocuments();
-        return;
-      }
-      setStatus('המסמך נמחק לצמיתות.');
-      await renderDocuments();
       } catch (error) {
         if (isDocumentSession(deleteUserId, deleteEpoch)) setStatus(storageErrorMessage(error), true);
       }
@@ -781,10 +1173,11 @@
     });
 
     var authEventVersion = 0;
-    client.auth.onAuthStateChange(function (_event, session) { authEventVersion += 1; applySession(session); });
+    if (authV2) await cloud.onAuthChange(function (_event, session) { authEventVersion += 1; applySession(session); });
+    else client.auth.onAuthStateChange(function (_event, session) { authEventVersion += 1; applySession(session); });
     window.addEventListener('online', function () { if (currentUser) flushPendingCleanup(); });
     var initialAuthVersion = authEventVersion;
-    var sessionResult = await client.auth.getSession();
+    var sessionResult = authV2 ? { data: { session: await cloud.getSession() } } : await client.auth.getSession();
     if (initialAuthVersion === authEventVersion) await applySession(sessionResult.data.session);
   }
 
@@ -807,17 +1200,23 @@
     }
   }
 
-  async function encryptBytes(bytes, passphrase) {
-    var salt = crypto.getRandomValues(new Uint8Array(16));
-    var iv = crypto.getRandomValues(new Uint8Array(12));
+  async function encryptedUploadDigest(blob) {
+    if (!blob.arrayBuffer || typeof crypto === 'undefined' || !crypto.subtle?.digest) return '';
+    var digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    return bytesToBase64(new Uint8Array(digest));
+  }
+
+  async function encryptBytes(bytes, passphrase, salt, iv, additionalData) {
+    salt = salt || crypto.getRandomValues(new Uint8Array(16));
+    iv = iv || crypto.getRandomValues(new Uint8Array(12));
     var key = await deriveKey(passphrase, salt, 'encrypt');
-    var encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, bytes);
+    var encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, ...(additionalData ? {additionalData:additionalData} : {}) }, key, bytes);
     return { blob: new Blob([encrypted], { type: 'application/octet-stream' }), salt: salt, iv: iv };
   }
 
-  async function decryptBlob(blob, passphrase, salt, iv, mimeType) {
+  async function decryptBlob(blob, passphrase, salt, iv, mimeType, additionalData) {
     var key = await deriveKey(passphrase, salt, 'decrypt');
-    var decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, key, await blob.arrayBuffer());
+    var decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv, ...(additionalData ? {additionalData:additionalData} : {}) }, key, await blob.arrayBuffer());
     return new Blob([decrypted], { type: mimeType || 'application/octet-stream' });
   }
 
@@ -840,6 +1239,7 @@
   function databaseErrorMessage(error) { var message = String(error && error.message || ''); if (/travel_documents|schema cache|does not exist/i.test(message)) return 'הכספת עדיין לא הופעלה ב־Supabase. יש להריץ את קובץ ההגדרה ב־SQL Editor.'; return 'לא ניתן לקרוא כרגע את רשימת המסמכים.'; }
   async function requirePrivateStorageAccess() {
     if (window.TravelMateCloud && window.TravelMateCloud.getPrivateStorageSession) return window.TravelMateCloud.getPrivateStorageSession();
+    if (window.TravelMateCloud && window.TravelMateCloud.isAuthV2 && window.TravelMateCloud.isAuthV2()) throw new Error('STORAGE_CLOUD_UNAVAILABLE');
     if (!window.TravelMateCloud || !window.TravelMateCloud.getClient) { var unavailable = new Error('STORAGE_CLOUD_UNAVAILABLE'); unavailable.code = 'STORAGE_CLOUD_UNAVAILABLE'; throw unavailable; }
     var storageClient = await window.TravelMateCloud.getClient();
     var result = await storageClient.auth.getSession();
@@ -856,6 +1256,618 @@
     return Array.from(bytes, function (byte) { return byte.toString(16).padStart(2, '0'); }).join('');
   }
   function storageErrorMessage(error) { var quota = String(error && (error.code || error.error || error.message) || ''); if (/EntityTooLarge|exceed.*(?:size|limit)|(?:size|limit).*exceed|413/i.test(quota)) return 'הקובץ המוצפן חורג ממגבלת האחסון. בחר קובץ קטן יותר ונסה שוב.'; if (/quota|capacity|storage.*full|insufficient.*storage/i.test(quota)) return 'אין כרגע מספיק מקום באחסון הענן. הקובץ לא נשמר; אפשר לנסות שוב כשהאחסון יהיה זמין.'; var message = String(error && (error.message || error.code || error.name) || ''); if (/requested file|directory could not be found|NotFoundError|FILE_SELECTION_ABORTED/i.test(message)) return 'הקובץ שבחרת לא היה זמין לקריאה. בחר אותו שוב מתוך „קבצים” או „הורדות” במכשיר.'; if (/MFA_REQUIRED/i.test(message)) return 'כדי לגשת למסמכים אישיים יש להשלים אימות דו־שלבי. פתח את ההגדרות, השלם אימות ונסה שוב.'; if (/STORAGE_SIGN_IN_REQUIRED|JWT|session/i.test(message)) return 'ההתחברות פגה. התחבר מחדש ולאחר מכן נסה להעלות שוב.'; if (/STORAGE_CLOUD_UNAVAILABLE/i.test(message)) return 'שירות הענן עדיין לא נטען. רענן את האפליקציה ונסה שוב.'; if (/bucket|not found/i.test(message)) return 'תיקיית המסמכים הפרטית עדיין לא הוגדרה ב־Supabase.'; if (/mime|content.?type/i.test(message)) return 'סוג הקובץ אינו מורשה עדיין באחסון. הפעל את עדכון ההעלאות ב־Supabase ונסה שוב.'; if (/row-level security|unauthorized|permission|403/i.test(message)) return 'האחסון דחה את ההרשאה. השלם אימות דו־שלבי או התחבר מחדש ונסה שוב.'; if (/network|fetch|timeout/i.test(message)) return 'החיבור לענן נכשל. בדוק את הרשת ונסה שוב.'; return 'הפעולה מול האחסון נכשלה: ' + (message || 'נסה שוב.'); }
+
+
+  var INDEX_VERSION = 1;
+  var INDEX_ITERATIONS = 600000;
+  var INDEX_LEASE_MS = 5 * 60 * 1000;
+  var INDEX_MARKER = 'travelmate:vault-index-proof-v1!';
+
+  function indexError(code) {
+    return Object.assign(new Error(code), { code: code });
+  }
+
+  function indexAvailable() {
+    // The isolated candidate is enabled only for a deliberately selected local
+    // backend. A production connection requires a separate activation review.
+    try {
+      var endpoint = new URL(window.TRAVELMATE_SUPABASE?.url);
+      return endpoint.protocol === 'http:' && endpoint.hostname === '127.0.0.1' && !endpoint.username && !endpoint.password;
+    } catch (_) { return false; }
+  }
+
+  function parseIndexStatus(value) {
+    if (!value || !['EMPTY', 'LEGACY_PENDING_ENROLLMENT', 'UNKNOWN', 'READY'].includes(value.state)) throw indexError('UNAVAILABLE');
+    if (value.state === 'READY' && !validIndexRevision(value.revision)) throw indexError('UNAVAILABLE');
+    return value;
+  }
+
+  function validIndexRevision(value) {
+    return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+  }
+
+  function indexSession(session, owner) {
+    var claims;
+    try {
+      var base64 = session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      claims = JSON.parse(atob(base64));
+    } catch (_) { throw indexError('CONTEXT_CHANGED'); }
+    // This is lineage of the broker-validated session. The JWT payload is not
+    // an independent authorization decision.
+    if (session.user?.id !== owner || claims.sub !== owner ||
+        typeof claims.session_id !== 'string' || !claims.session_id || !Number.isFinite(claims.exp) ||
+        claims.exp * 1000 <= Date.now()) throw indexError('CONTEXT_CHANGED');
+    return { id: claims.session_id, until: claims.exp * 1000, aal: claims.aal };
+  }
+
+  function indexPassword(passphrase) {
+    if (typeof passphrase !== 'string' || passphrase.length < 15 || passphrase.length > 128 || !passphrase.trim()) {
+      throw indexError('PASSWORD_INVALID');
+    }
+  }
+
+  async function indexKey(passphrase, salt, usage) {
+    indexPassword(passphrase);
+    var bytes = new TextEncoder().encode(passphrase), material;
+    try { material = await crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveKey']); }
+    finally { bytes.fill(0); }
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: salt, iterations: INDEX_ITERATIONS, hash: 'SHA-256' },
+      material, { name: 'AES-GCM', length: 256 }, false, [usage]
+    );
+  }
+
+  function indexCipherParams(iv, identity) {
+    return {
+      name: 'AES-GCM',
+      iv: iv,
+      additionalData: new TextEncoder().encode(JSON.stringify(['travelmate-vault-index', INDEX_VERSION, identity.ownerId, identity.tripId]))
+    };
+  }
+
+  async function sealIndex(passphrase, identity) {
+    var salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    var key = await indexKey(passphrase, salt, 'encrypt');
+    var proof = new TextEncoder().encode(INDEX_MARKER);
+    try {
+      var cipher = await crypto.subtle.encrypt(indexCipherParams(iv, identity), key, proof);
+      return { version: INDEX_VERSION, salt: bytesToBase64(salt), iv: bytesToBase64(iv), data: bytesToBase64(new Uint8Array(cipher)) };
+    } finally { proof.fill(0); }
+  }
+
+  async function proveIndex(verifier, passphrase, identity) {
+    if (!verifier || verifier.version !== INDEX_VERSION ||
+        typeof verifier.salt !== 'string' || verifier.salt.length !== 24 ||
+        typeof verifier.iv !== 'string' || verifier.iv.length !== 16 ||
+        typeof verifier.data !== 'string' || verifier.data.length !== 64) throw indexError('UNAVAILABLE');
+    var salt, iv, cipher;
+    try {
+      salt = base64ToBytes(verifier.salt);
+      iv = base64ToBytes(verifier.iv);
+      cipher = base64ToBytes(verifier.data);
+    } catch (_) { throw indexError('UNAVAILABLE'); }
+    if (salt.length !== 16 || iv.length !== 12 || cipher.length !== 48) throw indexError('UNAVAILABLE');
+    var key = await indexKey(passphrase, salt, 'decrypt'), proof;
+    try { proof = new Uint8Array(await crypto.subtle.decrypt(indexCipherParams(iv, identity), key, cipher)); }
+    catch (_) { throw indexError('PASSWORD_INVALID'); }
+    var expected = new TextEncoder().encode(INDEX_MARKER), valid = proof.length === expected.length;
+    valid = proof.every(function (value, i) { return value === expected[i]; }) && valid;
+    proof.fill(0);
+    if (!valid) throw indexError('UNAVAILABLE');
+  }
+
+  function createIndexAccess(identity, signal) {
+    var scope = { userId: identity.userId, ownerId: identity.ownerId, tripId: identity.tripId, epoch: identity.epoch };
+    var cloud = window.TravelMateCloud, generation = cloud?.currentIdentityGeneration?.();
+    var backend = window.TRAVELMATE_SUPABASE?.url;
+    var disposed = false, operation = null, lease = null, leaseWatch = null;
+
+    function lock() {
+      operation?.abort(); operation = null; lease = null;
+      leaseWatch?.unsubscribe(); leaseWatch = null;
+    }
+    function dispose() { disposed = true; lock(); }
+    if (signal?.aborted) dispose();
+    else signal?.addEventListener('abort', dispose, { once: true });
+
+    function check() {
+      var admitted = window.TravelMateNext25Source?.snapshot();
+      var trip = window.TravelMateTripStore?.getTrip(scope.tripId, scope.ownerId);
+      if (disposed || !indexAvailable() || window.TRAVELMATE_SUPABASE?.url !== backend || window.TravelMateCloud !== cloud || !Number.isSafeInteger(generation) ||
+          scope.userId !== scope.ownerId || cloud?.currentUserId?.() !== scope.userId ||
+          cloud?.currentIdentityGeneration?.() !== generation || !admitted ||
+          !['userId', 'ownerId', 'tripId', 'epoch'].every(function (key) { return admitted[key] === scope[key]; }) ||
+          new URLSearchParams(location.search).get('id') !== scope.tripId ||
+          !trip || String(trip.id) !== scope.tripId || String(trip.ownerId) !== scope.ownerId ||
+          trip.deletedAt || trip.deleted_at) throw indexError('CONTEXT_CHANGED');
+    }
+
+    function checkOperation(op) {
+      check();
+      if (operation !== op || op.signal.aborted) throw indexError('STALE');
+    }
+
+    async function privateSession(op, expected) {
+      checkOperation(op);
+      if (typeof cloud?.getPrivateStorageSession !== 'function') throw indexError('UNAVAILABLE');
+      var access = await cloud.getPrivateStorageSession();
+      checkOperation(op);
+      if (!access?.client || typeof access.client.rpc !== 'function') throw indexError('UNAVAILABLE');
+      var token = indexSession(access.session, scope.ownerId);
+      if (expected && (token.id !== expected.id || token.aal !== expected.aal)) throw indexError('CONTEXT_CHANGED');
+      return { client: access.client, token: token };
+    }
+
+    async function query(request, op) {
+      checkOperation(op);
+      var response = await (typeof request.abortSignal === 'function' ? request.abortSignal(op.signal) : request);
+      checkOperation(op);
+      if (!response || response.error) throw indexError('UNAVAILABLE');
+      return response.data;
+    }
+
+    function rpc(access, op, action, verifier) {
+      checkOperation(op);
+      var args = { p_trip_id: scope.tripId };
+      if (verifier) args.p_verifier = verifier;
+      return query(access.client.rpc(action, args), op);
+    }
+
+    async function run(action) {
+      operation?.abort();
+      var op = operation = new AbortController();
+      try { return await action(op); }
+      catch (error) {
+        if (operation === op) lock();
+        throw error;
+      } finally {
+        if (operation === op) operation = null;
+      }
+    }
+
+    function getStatus(access, op) { return rpc(access, op, 'tm069_status').then(parseIndexStatus); }
+
+    function status() {
+      return run(async function (op) {
+        var access = await privateSession(op);
+        var result = await getStatus(access, op);
+        await privateSession(op, access.token);
+        return result.state;
+      });
+    }
+
+    function initialize(passphrase, confirmation) {
+      lock();
+      return run(async function (op) {
+        indexPassword(passphrase);
+        if (passphrase !== confirmation) throw indexError('PASSWORD_INVALID');
+        confirmation = '';
+        var access = await privateSession(op);
+        if ((await getStatus(access, op)).state !== 'EMPTY') throw indexError('NOT_EMPTY');
+        var verifier = await sealIndex(passphrase, scope);
+        access = await privateSession(op, access.token);
+        var result;
+        try { result = parseIndexStatus(await rpc(access, op, 'tm069_initialize', verifier)); }
+        catch (error) {
+          access = await privateSession(op, access.token);
+          result = await getStatus(access, op);
+          if (result.state !== 'READY') throw error;
+        }
+        if (result.state !== 'READY') throw indexError('NOT_EMPTY');
+        var saved = await rpc(access, op, 'tm069_verifier');
+        if (saved?.revision !== result.revision) throw indexError('UNAVAILABLE');
+        await proveIndex(saved, passphrase, scope);
+        passphrase = '';
+        await privateSession(op, access.token);
+        return 'READY';
+      });
+    }
+
+    function unlock(passphrase) {
+      lock();
+      return run(async function (op) {
+        var access = await privateSession(op);
+        var result = await getStatus(access, op);
+        if (result.state !== 'READY') throw indexError('LOCKED');
+        var verifier = await rpc(access, op, 'tm069_verifier');
+        if (verifier?.revision !== result.revision) throw indexError('UNAVAILABLE');
+        await proveIndex(verifier, passphrase, scope);
+        passphrase = '';
+        var latest = await privateSession(op, access.token);
+        var confirmed = await getStatus(latest, op);
+        if (confirmed.state !== 'READY' || confirmed.revision !== result.revision) throw indexError('LOCKED');
+        latest = await privateSession(op, access.token);
+        lease = { revision: result.revision, token: latest.token, until: Math.min(latest.token.until, Date.now() + INDEX_LEASE_MS) };
+      });
+    }
+
+    function watch(onRevoked) {
+      var grant = lease;
+      function inspect(event, session) {
+        if (lease !== grant || !grant) return;
+        var token;
+        try { check(); token = indexSession(session, scope.ownerId); }
+        catch (_) { lock(); onRevoked(); return; }
+        if (event === 'SIGNED_OUT' || (token.id !== grant.token.id || token.aal !== grant.token.aal)) { lock(); onRevoked(); }
+      }
+      if (typeof cloud.onAuthChange !== 'function') return;
+      Promise.resolve().then(function () { if (lease === grant) return cloud.onAuthChange(inspect); }).then(function (result) {
+        var subscription = result?.data?.subscription;
+        if (lease !== grant) subscription?.unsubscribe();
+        else if (result?.error || !subscription?.unsubscribe) { lock(); onRevoked(); }
+        else leaseWatch = subscription;
+      }, function () { if (lease === grant) { lock(); onRevoked(); } });
+    }
+
+    function expiresAt() {
+      if (!lease || Date.now() >= lease.until) return 0;
+      try { check(); return lease.until; }
+      catch (_) { return 0; }
+    }
+
+    function read() {
+      return run(async function (op) {
+        if (!expiresAt()) throw indexError('LOCKED');
+        var grant = lease, rows = [], size = 100;
+        async function authorized() {
+          if (lease !== grant || !expiresAt()) throw indexError('LOCKED');
+          var access = await privateSession(op, grant.token);
+          var status = await getStatus(access, op);
+          if (lease !== grant || !expiresAt() || status.state !== 'READY' || status.revision !== grant.revision) throw indexError('LOCKED');
+          return privateSession(op, grant.token);
+        }
+        var access = await authorized();
+        for (var start = 0; ; start += size) {
+          checkOperation(op);
+          var page = await query(access.client.from('travel_documents').select('file_name,category,user_id,trip_id')
+            .eq('user_id', scope.ownerId).eq('trip_id', scope.tripId).order('id').range(start, start + size - 1), op);
+          access = await authorized();
+          if (!Array.isArray(page) || page.length > size) throw indexError('UNAVAILABLE');
+          page.forEach(function (row) {
+            if (row.user_id !== scope.ownerId || row.trip_id !== scope.tripId) throw indexError('FOREIGN_ROW');
+            if (typeof row.file_name !== 'string' || typeof row.category !== 'string') throw indexError('UNAVAILABLE');
+            rows.push({ name: row.file_name, category: row.category });
+          });
+          if (page.length < size) return rows;
+        }
+      });
+    }
+
+    return Object.freeze({ status: status, initialize: initialize, unlock: unlock, read: read, lock: lock, watch: watch,
+      isOpen: function () { return Boolean(expiresAt()); }, expiresAt: expiresAt });
+  }
+
+  var LOCAL_DOCUMENTS_DB = 'travelmate-private-document-ciphertext';
+  var LOCAL_DOCUMENTS_STORE = 'documents';
+  var LOCAL_DOCUMENT_FILES = /\.(?:pdf|png|jpe?g|webp|heic|heif|docx?|xlsx?|pptx?|csv|txt)$/i;
+  var LOCAL_DOCUMENT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+  function localDocumentDatabase(create) {
+    return new Promise(function (resolve, reject) {
+      var request = indexedDB.open(LOCAL_DOCUMENTS_DB, 1), missing = false, blocked = false;
+      request.onupgradeneeded = function () {
+        if (!create) { missing = true; request.transaction.abort(); return; }
+        request.result.createObjectStore(LOCAL_DOCUMENTS_STORE);
+      };
+      request.onblocked = function () { blocked = true; reject(indexError('UNAVAILABLE')); };
+      request.onerror = function () { if (missing) resolve(null); else reject(indexError('UNAVAILABLE')); };
+      request.onsuccess = function () {
+        var database = request.result;
+        if (blocked) { database.close(); return; }
+        database.onversionchange = function () { database.close(); };
+        resolve(database);
+      };
+    });
+  }
+
+  function localDocumentTransaction(database, mode, signal, start) {
+    return new Promise(function (resolve, reject) {
+      if (signal.aborted) { reject(indexError('STALE')); return; }
+      var transaction = mode === 'readwrite'
+        ? database.transaction(LOCAL_DOCUMENTS_STORE, mode, { durability: 'strict' })
+        : database.transaction(LOCAL_DOCUMENTS_STORE, mode);
+      var value, failure;
+      function abort() { try { transaction.abort(); } catch (_) {} }
+      function clear() { signal.removeEventListener('abort', abort); }
+      signal.addEventListener('abort', abort, { once: true });
+      transaction.oncomplete = function () { clear(); resolve(value); };
+      transaction.onabort = function () { clear(); reject(failure || indexError(signal.aborted ? 'STALE' : 'UNAVAILABLE')); };
+      try { start(transaction.objectStore(LOCAL_DOCUMENTS_STORE), function (result) { value = result; }); }
+      catch (error) { failure = error; abort(); }
+    });
+  }
+
+  function localDocumentFrame(file, metadata) {
+    var name = typeof metadata?.name === 'string' ? metadata.name.trim() : '';
+    var category = metadata?.category, note = metadata?.note;
+    if (!(file instanceof File) || !LOCAL_DOCUMENT_FILES.test(file.name) || !file.size ||
+        !name || name.length > 120 || typeof note !== 'string' || note.length > 180 ||
+        !DOCUMENT_GROUPS.slice(0, -1).includes(category)) throw indexError('DOCUMENT_INVALID');
+    var suffix = file.name.match(LOCAL_DOCUMENT_FILES)[0].toLowerCase();
+    var filename = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/,'');
+    if (!filename) throw indexError('DOCUMENT_INVALID');
+    if (!filename.toLowerCase().endsWith(suffix)) filename += suffix;
+    var fields = { name: name, category: category, note: note, filename: filename };
+    var header = new TextEncoder().encode(JSON.stringify(fields));
+    var size = new Uint8Array(4);
+    new DataView(size.buffer).setUint32(0, header.length);
+    if (file.size + header.length + 20 > MAX_FILE_SIZE) throw indexError('DOCUMENT_INVALID');
+    return new Blob([size, header, file]);
+  }
+
+  async function openLocalFiles(scope, current) {
+    if (!window.isSecureContext || !window.indexedDB || !crypto.subtle || !scope?.signal ||
+        typeof scope.passphrase !== 'function' || typeof current !== 'function') throw indexError('UNAVAILABLE');
+    var owner = scope.ownerId, tripId = scope.tripId, cloud = window.TravelMateCloud, store = window.TravelMateTripStore;
+    var related=scope.relation && Object.freeze({kind:scope.relation.kind,itemId:scope.relation.itemId});
+    var generation = cloud?.currentIdentityGeneration?.(), ended = new AbortController(), subscription, timer, token;
+    var allowedOrigins = ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','travelmate:trip-write-forbidden','pagehide'];
+    function dispose() {
+      ended.abort();clearTimeout(timer);subscription?.unsubscribe();subscription=null;
+      scope.signal.removeEventListener('abort', dispose);
+    }
+    function check(signal) {
+      var admitted = window.TravelMateNext25Source?.snapshot(), trip = store?.getTrip(tripId, owner);
+      if (ended.signal.aborted || scope.signal.aborted || signal?.aborted || !current() ||
+          !owner || owner !== scope.userId || !tripId || cloud !== window.TravelMateCloud || store !== window.TravelMateTripStore ||
+          !Number.isSafeInteger(generation) || generation !== cloud.currentIdentityGeneration() ||
+          cloud.currentUserId?.() !== owner || !admitted || admitted.epoch !== scope.epoch ||
+          String(admitted.ownerId) !== owner || String(admitted.userId) !== owner || String(admitted.tripId) !== tripId ||
+          new URLSearchParams(location.search).get('id') !== tripId || !trip ||
+          String(trip.ownerId) !== owner || String(trip.id) !== tripId || trip.deletedAt || trip.deleted_at ||
+          (token && token.until <= Date.now())) throw indexError('CONTEXT_CHANGED');
+    }
+    async function authorize(signal) {
+      check(signal);
+      var access = await cloud.getPrivateStorageSession();
+      check(signal);
+      var verified = indexSession(access?.session, owner);
+      if (token && (verified.id !== token.id || verified.aal !== token.aal)) throw indexError('CONTEXT_CHANGED');
+      return verified;
+    }
+    function aad(id) {
+      return new TextEncoder().encode(JSON.stringify(['travelmate-local-document-v1',owner,tripId,id]));
+    }
+    function key(id) { return [owner,tripId,id]; }
+    function operation(signal) { return signal ? AbortSignal.any([signal,ended.signal]) : ended.signal; }
+    function password() { var value = scope.passphrase();indexPassword(value);return value; }
+    function pick(signal) {
+      check(signal);
+      signal = operation(signal);
+      return new Promise(function (resolve, reject) {
+        var input = document.createElement('input');
+        input.type = 'file';input.hidden = true;
+        input.accept = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt';
+        function finish(file, error) {
+          signal.removeEventListener('abort', abort);
+          input.value = '';input.remove();
+          if (error) reject(error);else resolve(file);
+        }
+        function abort() { finish(null, indexError('STALE')); }
+        signal.addEventListener('abort', abort, { once: true });
+        input.addEventListener('cancel', function () { finish(null); }, { once: true });
+        input.addEventListener('change', function () {
+          try { check(signal);finish(input.files?.[0] || null); }
+          catch (error) { finish(null,error); }
+        }, { once: true });
+        document.body.append(input);
+        try { input.click(); } catch (error) { finish(null,error); }
+      });
+    }
+    async function readRow(database, id, signal) {
+      return localDocumentTransaction(database,'readonly',signal,function (records, settle) {
+        var get = records.get(key(id));
+        get.onsuccess = function () { settle(get.result); };
+      });
+    }
+    async function verifyRow(row, id) {
+      if (!row || row.version !== 1 || row.id !== id ||
+          !(row.blob instanceof Blob) || !row.salt || !row.iv ||
+          row.digest !== await encryptedUploadDigest(row.blob)) throw indexError('DOCUMENT_UNAVAILABLE');
+      return row;
+    }
+    async function commit(file, metadata, attemptId, signal) {
+      if (!LOCAL_DOCUMENT_ID.test(attemptId)) throw indexError('DOCUMENT_INVALID');
+      signal = operation(signal);
+      await authorize(signal);
+      var frame = localDocumentFrame(file, metadata), secret = password();
+      var data = await frame.arrayBuffer(), contentHash, encrypted;
+      try {
+        contentHash = await crypto.subtle.digest('SHA-256', data);
+        encrypted = await encryptBytes(data, secret, undefined, undefined, aad(attemptId));
+      } finally { new Uint8Array(data).fill(0); }
+      var row = { id: attemptId, version: 1, blob: encrypted.blob, salt: encrypted.salt, iv: encrypted.iv,
+        digest: await encryptedUploadDigest(encrypted.blob) };
+      await authorize(signal);
+      var database = await localDocumentDatabase(true);
+      try {
+        check(signal);
+        var inserted = await localDocumentTransaction(database,'readwrite',signal,function (records, settle) {
+          var get = records.get(key(attemptId));
+          get.onsuccess = function () {
+            if (get.result) { settle(false); return; }
+            try { check(signal); }
+            catch (_) { get.transaction.abort();return; }
+            var add = records.add(row,key(attemptId));
+            add.onsuccess = function () { settle(true); };
+          };
+        });
+        await authorize(signal);
+        var saved = await verifyRow(await readRow(database,attemptId,signal),attemptId);
+        if (inserted && saved.digest !== row.digest) throw indexError('DOCUMENT_UNAVAILABLE');
+        var plain = await decryptBlob(saved.blob,secret,saved.salt,saved.iv,undefined,aad(attemptId));
+        var verifiedHash = await crypto.subtle.digest('SHA-256', await plain.arrayBuffer());
+        if (bytesToBase64(new Uint8Array(contentHash)) !== bytesToBase64(new Uint8Array(verifiedHash)))
+          throw indexError('DOCUMENT_CONFLICT');
+        await authorize(signal);
+        return Object.freeze({ id: attemptId, version: 1, status: 'COMMITTED', replay: !inserted });
+      } finally { secret='';database.close(); }
+    }
+    async function readLocalDocument(database,id,secret,signal,supplied) {
+      var row = await verifyRow(supplied || await readRow(database,id,signal),id);
+      await authorize(signal);
+      var plain = await decryptBlob(row.blob,secret,row.salt,row.iv,undefined,aad(id));
+      var length = new DataView(await plain.slice(0,4).arrayBuffer()).getUint32(0);
+      if (length > 4096 || plain.size <= length+4) throw indexError('DOCUMENT_UNAVAILABLE');
+      var metadata = JSON.parse(await plain.slice(4,length+4).text());
+      await authorize(signal);
+      var bytes = plain.slice(length+4,plain.size,'application/octet-stream');
+      function download() {
+        check(signal);
+        var url = URL.createObjectURL(bytes), link = document.createElement('a');
+        function revoke(){ URL.revokeObjectURL(url);signal.removeEventListener('abort',revoke); }
+        signal.addEventListener('abort',revoke,{once:true});
+        try { link.href=url;link.download=metadata.filename;document.body.append(link);link.click(); }
+        finally { link.remove();setTimeout(revoke,0); }
+      }
+      return Object.freeze({ id:id, filename:metadata.filename, blob:bytes, download:download });
+    }
+    async function retrieve(id,signal) {
+      if (!LOCAL_DOCUMENT_ID.test(id)) throw indexError('DOCUMENT_INVALID');
+      signal = operation(signal);
+      await authorize(signal);
+      var secret=password(), database=await localDocumentDatabase(false);
+      if(!database)throw indexError('DOCUMENT_UNAVAILABLE');
+      try{return await readLocalDocument(database,id,secret,signal);}
+      finally{secret='';database.close();}
+    }
+    function relationTarget(signal) {
+      check(signal);
+      var relation=related;
+      if(!relation || typeof relation.itemId!=='string' || !relation.itemId || relation.itemId.length>200)
+        throw indexError('RELATION_UNAVAILABLE');
+      var trip=store.getTrip(tripId,owner);
+      if(relation.kind==='transportActivity'){
+        if(!window.TravelMateTransportSegments?.contains(trip,relation.itemId))throw indexError('RELATION_UNAVAILABLE');
+      }else{
+        var lodging=window.TravelMateLodging41Source?.snapshot();
+        if(!['activity','savedPlace'].includes(relation.kind) || !lodging || lodging.ownerId!==owner ||
+           lodging.tripId!==tripId || lodging.epoch!==scope.epoch ||
+           lodging.places.filter(item=>item.kind===relation.kind && item.id===relation.itemId).length!==1)
+          throw indexError('RELATION_UNAVAILABLE');
+      }
+      return relation;
+    }
+    async function relationLocation(signal) {
+      var item=relationTarget(signal);
+      var data=new TextEncoder().encode(JSON.stringify(['item-document-v1',owner,tripId,item.kind,item.itemId]));
+      var digest=bytesToBase64(new Uint8Array(await crypto.subtle.digest('SHA-256',data)));
+      relationTarget(signal);
+      return { data, digest, key:[['item-document-v1'],owner,tripId,digest] };
+    }
+    function readLink(database,link,signal) {
+      return localDocumentTransaction(database,'readonly',signal,function(records,settle){
+        var result=records.get(link.key);
+        result.onsuccess=function(){settle(result.result);};
+      });
+    }
+    async function linkDocumentId(row,link,secret,signal) {
+      var verified=await verifyRow(row,link.digest);
+      relationTarget(signal);
+      var plain=await decryptBlob(verified.blob,secret,verified.salt,verified.iv,undefined,link.data);
+      var id=await plain.text();
+      if(!LOCAL_DOCUMENT_ID.test(id))throw indexError('RELATION_UNAVAILABLE');
+      return id;
+    }
+    async function relationStatus(signal) {
+      signal=operation(signal);
+      await authorize(signal);
+      var link=await relationLocation(signal), database=await localDocumentDatabase(false);
+      if(!database)return 'UNLINKED';
+      try {
+        var row=await readLink(database,link,signal);
+        await authorize(signal);relationTarget(signal);
+        return row?'LINK_RECORDED':'UNLINKED';
+      }finally{database.close();}
+    }
+    async function linkDocument(id,signal) {
+      if(!LOCAL_DOCUMENT_ID.test(id))throw indexError('DOCUMENT_INVALID');
+      signal=operation(signal);
+      await authorize(signal);
+      var link=await relationLocation(signal), secret=password();
+      var database=await localDocumentDatabase(false);
+      if(!database)throw indexError('DOCUMENT_UNAVAILABLE');
+      try {
+        var target=await verifyRow(await readRow(database,id,signal),id);
+        // Establish only links whose target is already durably decryptable.
+        await readLocalDocument(database,id,secret,signal,target);
+        var encrypted=await encryptBytes(new TextEncoder().encode(id),secret,undefined,undefined,link.data);
+        var row={id:link.digest,version:1,blob:encrypted.blob,salt:encrypted.salt,iv:encrypted.iv,
+          digest:await encryptedUploadDigest(encrypted.blob)};
+        await authorize(signal);relationTarget(signal);
+        await localDocumentTransaction(database,'readwrite',signal,function(records,settle){
+          var document=records.get(key(id));
+          document.onsuccess=function(){
+            try{relationTarget(signal);}catch(_){document.transaction.abort();return;}
+            if(document.result?.digest!==target.digest){document.transaction.abort();return;}
+            var existing=records.get(link.key);
+            existing.onsuccess=function(){
+              try{relationTarget(signal);}catch(_){existing.transaction.abort();return;}
+              if(existing.result){settle(false);return;}
+              var add=records.add(row,link.key);
+              add.onsuccess=function(){settle(true);};
+            };
+          };
+        });
+        await authorize(signal);
+        var saved=await readLink(database,link,signal);
+        if(await linkDocumentId(saved,link,secret,signal)!==id)throw indexError('RELATION_CONFLICT');
+        await authorize(signal);relationTarget(signal);
+        return 'LINKED';
+      }finally{secret='';database.close();}
+    }
+    async function retrieveRelated(signal) {
+      signal=operation(signal);
+      await authorize(signal);
+      var link=await relationLocation(signal), secret=password(), database=await localDocumentDatabase(false);
+      if(!database)throw indexError('RELATION_UNLINKED');
+      try {
+        var row=await readLink(database,link,signal);
+        if(!row)throw indexError('RELATION_UNLINKED');
+        var id=await linkDocumentId(row,link,secret,signal), target=await readRow(database,id,signal);
+        if(!target)throw indexError('RELATION_DOCUMENT_MISSING');
+        var result=await readLocalDocument(database,id,secret,signal,target);
+        relationTarget(signal);
+        return Object.freeze({download:function(){relationTarget(signal);result.download();}});
+      }finally{secret='';database.close();}
+    }
+    async function list(signal) {
+      signal = operation(signal);
+      await authorize(signal);
+      var database = await localDocumentDatabase(false);
+      if (!database) return [];
+      try {
+        var ids = await localDocumentTransaction(database,'readonly',signal,function (records,settle) {
+          var range = IDBKeyRange.bound(key(''),key('\uffff')), request = records.getAllKeys(range);
+          request.onsuccess = function () { settle(request.result.map(function (value) { return value[2]; })); };
+        });
+        await authorize(signal);
+        return ids;
+      } finally {database.close();}
+    }
+    scope.signal.addEventListener('abort', dispose, { once: true });
+    allowedOrigins.forEach(function (name) {window.addEventListener(name,dispose,{signal:ended.signal});});
+    try {
+      token = await authorize();
+      function observe(event, session) {
+        try {
+          var next = indexSession(session,owner);check();
+          if (event === 'SIGNED_OUT' || token.id !== next.id || token.aal !== next.aal) dispose();
+        } catch (_) { dispose(); }
+      }
+      var watching = await cloud.onAuthChange(observe,observe);
+      subscription = watching?.data?.subscription;
+      if (!subscription?.unsubscribe) throw indexError('UNAVAILABLE');
+      check();
+      timer = setTimeout(dispose,Math.max(0,Math.min(token.until-Date.now(),2147483647)));
+      return Object.freeze({pick:pick,commit:commit,retrieve:retrieve,list:list,dispose:dispose,signal:ended.signal,
+        relationStatus:relationStatus,linkDocument:linkDocument,retrieveRelated:retrieveRelated});
+    } catch (error) { dispose();throw error; }
+  }
+
+  window.TravelMateVaultLocal = Object.freeze({openLocalFiles:openLocalFiles});
+  window.TravelMateVaultSearch = Object.freeze({ isAvailable: indexAvailable, create: createIndexAccess });
+
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

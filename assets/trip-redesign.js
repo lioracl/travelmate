@@ -6,7 +6,14 @@
   var hero = document.querySelector('.hero');
   if (hero) {
     function syncDestinationBackground() {
-      var image = hero.style.getPropertyValue('--tm-destination-image') || hero.style.backgroundImage || getComputedStyle(hero).backgroundImage;
+      // The V12.1 custom trip owns its local catalog and clears it on retirement.
+      var image = hero.style.getPropertyValue('--tm-destination-image');
+      if (document.body.id === 'v121-trip' && hero.classList.contains('custom-hero')) {
+        if (hero.inert || hero.dataset.destinationImage !== 'approved-local' || !image || image === 'none') {
+          document.body.style.removeProperty('--trip-bg-image');
+          return;
+        }
+      } else image = image || hero.style.backgroundImage || getComputedStyle(hero).backgroundImage;
       if (image === 'none' && window.TravelMateDestinationImages) image = 'url("' + window.TravelMateDestinationImages.fallback + '")';
       var matches = image.match(/url\((['"]?)(.*?)\1\)/);
       if (matches && matches[2]) document.body.style.setProperty('--trip-bg-image', 'url("' + matches[2] + '")');
@@ -51,6 +58,12 @@
   if (!sidebar) return;
 
   var content = document.querySelector('.content');
+  var budgetSlot = content?.querySelector('#budget[data-v121-budget-route]');
+  var budgetDock = budgetSlot && document.querySelector('[data-v121-dock]');
+  var budgetShortcut = budgetDock?.querySelector('[data-v121-view="budget"]');
+  var moreShortcut = budgetDock?.querySelector('[data-mobile-menu]');
+  budgetShortcut?.remove();
+  var budgetEntry = null;
   var viewParams = new URLSearchParams(window.location.search);
   var currentView = viewParams.get('view') || 'overview';
   if (currentView === 'car-rental') currentView = 'transport';
@@ -110,15 +123,23 @@
       });
     }
     if (!content) return;
-    content.querySelectorAll(':scope > section').forEach(function (section) {
+    content.querySelectorAll(':scope > section, :scope > [data-v121-budget-route]').forEach(function (section) {
       if (section.classList.contains('hero')) {
-        section.hidden = false;
+        section.hidden = Boolean(budgetSlot && currentView === 'budget');
         return;
       }
       section.hidden = sectionView(section) !== currentView;
     });
     document.body.dataset.tripView = currentView;
     document.body.dataset.tripPrimaryView = isPlacesView(currentView) ? 'places' : currentView;
+    if (budgetShortcut && moreShortcut) {
+      if (currentView === 'budget' && moreShortcut.parentNode === budgetDock) {
+        budgetShortcut.hidden = false;
+        moreShortcut.replaceWith(budgetShortcut);
+      } else if (currentView !== 'budget' && budgetShortcut.parentNode === budgetDock) {
+        budgetShortcut.replaceWith(moreShortcut);
+      }
+    }
   }
 
   function activateView(view, pushHistory) {
@@ -132,7 +153,10 @@
       var featureLoader = window.TravelMateFeatures;
       if (featureLoader && featureLoader.has && featureLoader.has(view)) {
         featureLoader.load(view).then(function () {
-          if (document.getElementById(view) && (!window.TravelMateHistory || window.TravelMateHistory.currentView() === view)) activateView(view, false);
+          var requested = new URLSearchParams(location.search).get('view');
+          var selected = budgetSlot && view === 'memories' ? requested === view :
+            (!window.TravelMateHistory || window.TravelMateHistory.currentView() === view);
+          if (document.getElementById(view) && selected) activateView(view, false);
         });
         return;
       }
@@ -141,6 +165,21 @@
     var previousView = currentView;
     currentView = view;
     syncTripPages();
+    if (budgetSlot) {
+      if (view === 'budget') {
+        if (window.TravelMateBudget40) window.TravelMateBudget40.mount(budgetSlot);
+        else if (!budgetSlot.hasChildNodes()) {
+          var status = document.createElement('p');
+          status.setAttribute('role', 'status');
+          status.textContent = 'התקציב אינו זמין כעת.';
+          budgetSlot.append(status);
+        }
+      } else if (previousView === 'budget') {
+        window.TravelMateBudget40?.unmount();
+        if (view === 'overview' && budgetEntry?.isConnected) budgetEntry.focus();
+        budgetEntry = null;
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
     window.TravelMateEvents.emit(window.TravelMateEvents.names.viewChange, {
       view: view,
@@ -177,16 +216,18 @@
     syncTripPages();
   }
   document.addEventListener('click', function (event) {
-    var link = event.target.closest('.sidebar nav a, .trip-home-actions a, .overview-control-center a, .places-hub-nav a, .trip-today a, .trip-sidebar-more-menu a');
+    var link = event.target.closest('.sidebar nav a, .trip-home-actions a, .overview-control-center a, .places-hub-nav a, .trip-today a, .trip-sidebar-more-menu a, [data-overview-budget] > a');
     if (!link || event.defaultPrevented || (event.button != null && event.button !== 0) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     var view = viewFromLink(link);
     if (!view) return;
     event.preventDefault();
+    if (budgetSlot && view === 'budget' && currentView !== 'budget') budgetEntry = link;
     var openBudgetConverter = link.hasAttribute('data-budget-converter-open');
     activateView(view, true);
     var more = link.closest('.trip-sidebar-more');
     if (more) more.removeAttribute('open');
-    if (openBudgetConverter && window.TravelMateFeatures && window.TravelMateFeatures.load) {
+    if (openBudgetConverter && budgetSlot) window.TravelMateBudget40?.show('32');
+    else if (openBudgetConverter && window.TravelMateFeatures && window.TravelMateFeatures.load) {
       window.TravelMateFeatures.load('budget').then(function () {
         var attempts = 0;
         function focusConverter() {

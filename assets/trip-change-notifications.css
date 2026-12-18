@@ -64,3 +64,28 @@
 
 /* State owns visibility, even when launcher/badge layout declares display. */
 .trip-notification-launcher[hidden],[data-trip-notification-badge][hidden]{display:none}
+
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {
+  position:fixed;inset:0 0 78px;z-index:1500;max-height:none;width:min(100%,480px);margin-inline:auto;
+  border:0;border-radius:0;direction:rtl;background:#eef6fc;color:#193c5b;
+  animation:tm-notification-center-enter 160ms ease-out both;
+}
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header {
+  min-height:136px;padding:8px 12px 12px;display:grid;justify-content:stretch;align-content:start;
+  grid-template-columns:minmax(0,1fr) 44px;grid-template-rows:44px auto;gap:5px 0;
+  background:linear-gradient(0deg,#183863e5,#20496c48),url(v121-media/tower.jpg) center/cover;color:#fff;
+}
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header > div {grid-row:2;grid-column:1/-1;margin-inline:6px}
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header > button {grid-row:1;grid-column:2}
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header :is(span,h2) {color:inherit;-webkit-text-fill-color:currentColor}
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] [data-trip-notification-list] {
+  margin:0 14px;border-radius:14px;background:#fff;
+}
+html[data-theme=dark] body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {background:#132e48;color:#e4f2ff}
+html[data-theme=dark] body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] [data-trip-notification-list] {background:#1c3c57}
+@keyframes tm-notification-center-enter {from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {animation:none}}
+
+/* V12.1 notification49 presentation: shared dock stays above the active panel only. */
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header [data-trip-notification-close]{width:44px;min-width:44px;height:44px;min-height:44px;flex-basis:44px;border-radius:50%;display:grid;place-items:center;padding:0;background:#f7fcff;color:#174b80;font-size:18px;line-height:1}
+body#v121-trip[data-screen-id="06"]:has(.trip-notification-panel[data-wave-screen="49"]:not([hidden])) [data-v121-dock]{z-index:1501}

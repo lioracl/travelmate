@@ -9,6 +9,7 @@
   var pendingFactorId = '';
   var challengeInProgress = false;
   var dialogReturnFocus = null;
+  var dialogGeneration = 0;
 
   function escapeHtml(value) {
     return String(value || '').replace(/[&<>"']/g, function (character) {
@@ -59,7 +60,7 @@
       '<section class="security-actions"><h3>יציאה וניהול המכשיר</h3><div>' +
       '<button type="button" data-security-signout><i class="fa-solid fa-right-from-bracket"></i><span><strong>יציאה מהמכשיר הזה</strong><small>המידע המקומי יישאר במכשיר</small></span></button>' +
       '<button type="button" data-security-signout-all><i class="fa-solid fa-user-lock"></i><span><strong>יציאה מכל המכשירים</strong><small>מומלץ אם טלפון אבד או נגנב</small></span></button>' +
-      '<button type="button" class="danger" data-security-clean><i class="fa-solid fa-mobile-screen-button"></i><span><strong>יציאה וניקוי המכשיר</strong><small>מוחק מהמכשיר נתוני TravelMate מקומיים</small></span></button>' +
+      '<button type="button" class="danger" data-security-clean><i class="fa-solid fa-mobile-screen-button"></i><span><strong>יציאה וניקוי מטמון</strong><small>מנקה מטמון ושומר נתוני התאוששות מקומיים</small></span></button>' +
       '</div></section><footer><i class="fa-solid fa-circle-info"></i> קוד האימות והסיסמה אינם נשמרים באפליקציה.</footer></div>';
     document.body.appendChild(backdrop);
     setupVoicePreferences();
@@ -71,7 +72,7 @@
     var section = document.querySelector('[data-settings-voice]');
     var settings = window.TravelMateSettings, voice = window.TravelMateVoice;
     if (!section || !settings || !settings.getVoicePreferences || !voice) return;
-    voiceSettingsAccount = localStorage.getItem('travelmate-active-user') || '';
+    voiceSettingsAccount = (window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '';
     var prefs = settings.getVoicePreferences(), voices = voice.getLocalVoices();
     section.querySelector('[data-voice-enabled]').checked = prefs.enabled;
     section.querySelector('[data-voice-auto-send]').checked = prefs.autoSend;
@@ -188,6 +189,7 @@
     if (window.TravelMateVoice) window.TravelMateVoice.cancel();
     var dialog = document.querySelector('[data-security-dialog]');
     if (!dialog) return;
+    var opening = ++dialogGeneration;
     dialogReturnFocus = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.querySelector('[data-security-open]');
     dialog.hidden = false;
     document.body.classList.add('security-center-open');
@@ -196,7 +198,7 @@
     if (window.TravelMateVoice) window.TravelMateVoice.prepare().catch(function () { dialog.querySelector('[data-voice-settings-status]').textContent = 'לא ניתן לטעון את קולות המכשיר. הטקסט נשאר זמין.'; });
     refresh();
     var closeButton = dialog.querySelector('[data-security-close]');
-    if (closeButton) requestAnimationFrame(function () { closeButton.focus(); });
+    if (closeButton) requestAnimationFrame(function () { if (opening === dialogGeneration && !dialog.hidden && closeButton.isConnected) closeButton.focus(); });
   }
 
   function syncPreferences() {
@@ -237,11 +239,24 @@
     dialog.hidden = true;
     document.body.classList.remove('security-center-open');
     var target = dialogReturnFocus;
-    var mobileMenu = document.querySelector('[data-mobile-menu]');
+    var closing = ++dialogGeneration;
     dialogReturnFocus = null;
-    if (mobileMenu && mobileMenu.offsetParent !== null && window.matchMedia('(max-width: 900px)').matches) target = mobileMenu;
-    else if (!target || !document.contains(target) || target.offsetParent === null) target = mobileMenu || document.querySelector('[data-security-open]');
-    if (target && document.contains(target) && typeof target.focus === 'function') requestAnimationFrame(function () { target.focus(); });
+    function available(node) {
+      if (!node?.isConnected || node.tabIndex < 0 || node.matches(':disabled') ||
+          node.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') || getComputedStyle(node).visibility !== 'visible') return false;
+      var bounds = node.getBoundingClientRect();
+      return bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.right > 0 &&
+        bounds.top < innerHeight && bounds.left < innerWidth;
+    }
+    requestAnimationFrame(function () {
+      if (closing !== dialogGeneration || document.querySelector('[data-security-dialog]:not([hidden])')) return;
+      var mobile = document.querySelector('[data-mobile-menu]');
+      var preferMenu = window.matchMedia('(max-width: 900px)').matches && !target?.closest('[data-chat58-tools]') &&
+        !window.TravelMateAppShell?.ownsTripHeader?.(target);
+      var candidates = [preferMenu && mobile,target,...document.querySelectorAll('[data-security-open]'),mobile,
+        ...document.querySelectorAll('header button,nav [aria-current],.sidebar a[href],header a[href]')];
+      candidates.find(available)?.focus({preventScroll:true});
+    });
   }
 
   function trapDialogFocus(event) {
@@ -418,16 +433,32 @@
       if (!window.confirm('לנתק את החשבון מכל המכשירים המחוברים?')) return;
       await cloud.signOut('global'); location.reload();
     };
-    document.querySelector('[data-security-clean]').onclick = async function () {
-      var unsyncedTrips = cloud && cloud.getLocalTrips ? cloud.getLocalTrips().filter(function (trip) {
-        return trip && (trip.deletePending || ['pending', 'failed', 'unknown', 'local', 'conflict'].includes(trip.syncStatus));
-      }) : [];
-      var warning = 'פעולה זו תמחק מהמכשיר הזה עותקים מקומיים, מטמון והעדפות של TravelMate. מידע שסונכרן לענן יישאר בענן.';
-      if (unsyncedTrips.length) warning += '\n\nאזהרה: קיימים ' + unsyncedTrips.length + ' טיולים עם שינויים מקומיים שלא אושרו כסנכרון מלא. ניקוי המכשיר עלול למחוק שינויים אלה לצמיתות.';
-      if (!window.confirm(warning + '\n\nלהמשיך?')) return;
-      await cloud.signOut('local');
-      await cloud.clearDeviceData();
-      location.replace(location.pathname.indexOf('/trip/') >= 0 ? '../../index.html' : 'index.html');
+    var cleanButton = document.querySelector('[data-security-clean]');
+    cleanButton.onclick = async function () {
+      if (cleanButton.disabled || !window.confirm('לנקות את מטמון TravelMate ולהתנתק? נתונים מקומיים וקבלות יישמרו.')) return;
+      var service = cloud, actor = service?.currentUserId?.(), generation = service?.currentIdentityGeneration?.();
+      cleanButton.disabled = true;
+      try {
+        var cleanup = await service.clearDeviceData();
+        if (cloud !== service || service.currentUserId?.() !== actor || service.currentIdentityGeneration?.() !== generation) return;
+        if (cleanup.status === 'blocked') {
+          message('לא ניתן לבדוק את האחסון המקומי. הניקוי לא התחיל.', true);
+          return;
+        }
+        if (cleanup.status === 'incomplete') {
+          message('ניקוי המטמון לא הושלם. הנתונים המקומיים נשמרו.', true);
+          return;
+        }
+        var signedOut = await service.signOut('local');
+        if (signedOut?.error) throw signedOut.error;
+        if (cleanup.status === 'retained') {
+          message('המטמון נוקה. נתונים מקומיים וקבלות נשמרו במכשיר.');
+          return;
+        }
+        location.replace(location.pathname.indexOf('/trip/') >= 0 ? '../../index.html' : 'index.html');
+      } catch (error) {
+        message('לא ניתן להשלים ניקוי והתנתקות. הנתונים המקומיים נשמרו.', true);
+      } finally { cleanButton.disabled = false; }
     };
     if (cloud && cloud.onAuthChange) Promise.resolve(cloud.onAuthChange(function () { refresh(); })).catch(function () {
       var host = document.querySelector('[data-security-status]');

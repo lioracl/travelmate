@@ -1,0 +1,396 @@
+#travelmate-ai-panel.v121-mate{inset:0;max-width:430px;width:100%;height:100dvh;margin:auto;border-radius:0;background:var(--mate14-surface,linear-gradient(#effaff,#e4f2ff));color:var(--mate14-text,#305c7e);font-family:Rubik,Arial,sans-serif;box-sizing:border-box}#travelmate-ai-panel.v121-mate .ai-panel-header{background:var(--mate14-card,#fff);border-bottom:1px solid var(--mate14-border,#e0f0ff);padding:10px 14px;min-height:48px}#travelmate-ai-panel.v121-mate .ai-avatar{display:none}#travelmate-ai-panel.v121-mate .ai-panel-title strong{font-size:12px;color:var(--mate14-text,#2b5780)}#travelmate-ai-panel.v121-mate .ai-context-bar{background:transparent;border:0;color:var(--mate14-muted,#648aab);font-size:11px}.v121-mate-intro{text-align:center;padding:12px 15px}.v121-mate-intro h1{font-size:24px;margin:0;color:var(--mate14-text,#31567b)}.v121-mate-intro p{font-size:11px;color:var(--mate14-muted,#7b9bb7)}.v121-mate-sphere{width:112px;height:112px;border:5px solid #d5f4ff;border-radius:50%;margin:18px auto;background:radial-gradient(at 23% 15%,#a5edff,transparent 42%),radial-gradient(at 30% 85%,#8955fa,transparent 55%),radial-gradient(at 87% 75%,#0bd8fd,transparent 50%),linear-gradient(140deg,#078fe9,#0b45cd 55%,#279cff);box-shadow:0 0 20px #50bafb55}#travelmate-ai-panel.v121-mate .ai-chat{background:transparent;min-height:70px;flex:1}#travelmate-ai-panel.v121-mate .ai-quick-prompts{display:grid;grid-template-columns:1fr 1fr;padding:12px;gap:10px}#travelmate-ai-panel.v121-mate .ai-quick-prompts button{background:var(--mate14-card,white);color:var(--mate14-text,#335b7e);border:1px solid var(--mate14-border,#dfedff);border-radius:13px;font-size:12px;padding:14px}#travelmate-ai-panel.v121-mate .ai-composer{background:transparent;border:0}#travelmate-ai-panel.v121-mate .ai-composer-row{border:1px solid var(--mate14-border,#d5e9ff);background:var(--mate14-card,white);border-radius:14px}#travelmate-ai-panel.v121-mate [data-ai-send]{background:#147fff;color:white}#travelmate-ai-panel.v121-mate .ai-message.assistant{background:transparent}#travelmate-ai-panel.v121-mate .ai-composer-note{font-size:9px;color:var(--mate14-muted,#7398b7)}
+
+#travelmate-ai-panel.v121-mate{max-height:100dvh;grid-template-rows:auto auto auto minmax(0,1fr) auto;max-width:430px}#travelmate-ai-panel.v121-mate .ai-panel-header :is(strong,small){-webkit-text-fill-color:currentColor}.v121-mate-intro h1{-webkit-text-fill-color:currentColor}
+
+#travelmate-ai-panel.v121-mate{grid-template-rows:auto auto auto auto minmax(0,1fr) auto}#travelmate-ai-panel.v121-mate .ai-chat{justify-content:flex-start;align-content:start;padding:0 16px}#travelmate-ai-panel.v121-mate .ai-message.assistant .ai-bubble{background:var(--mate14-selected,#e0f1ff);color:var(--mate14-text,#2d597d);-webkit-text-fill-color:currentColor;border:0;border-radius:16px;box-shadow:none;font-size:13px}#travelmate-ai-panel.v121-mate .ai-panel-header button{background:var(--mate14-card,white);color:var(--mate14-text,#1c80ed);border:1px solid var(--mate14-border,#d9eaff);border-radius:50%;font-size:14px}#travelmate-ai-panel.v121-mate .ai-context-bar button{background:transparent;color:var(--mate14-text,#5d91b8);border:0;font-size:10px}#travelmate-ai-panel.v121-mate .ai-message-tools button{background:var(--mate14-selected,#f0f8ff);color:var(--mate14-text,#4a85b7);border:1px solid var(--mate14-border,#d7eaff);border-radius:10px;font-size:10px}#travelmate-ai-panel.v121-mate [data-ai-prompts] button:before{font-family:'Font Awesome 6 Free';font-weight:900;color:var(--mate14-text,#1484f1);margin-left:10px}#travelmate-ai-panel.v121-mate [data-ai-prompts] button:nth-child(1):before{content:'\f073'}#travelmate-ai-panel.v121-mate [data-ai-prompts] button:nth-child(2):before{content:'\f2e7'}#travelmate-ai-panel.v121-mate [data-ai-prompts] button:nth-child(3):before{content:'\f6c4'}#travelmate-ai-panel.v121-mate [data-ai-prompts] button:nth-child(4):before{content:'\f1de'}
+
+#travelmate-ai-panel.v121-mate{padding-bottom:88px}#travelmate-ai-panel.v121-mate>[data-v121-dock]{position:absolute;bottom:0}#travelmate-ai-panel.v121-mate [data-v121-dock] .ai-orb{display:grid!important}#travelmate-ai-panel.v121-mate .ai-composer{min-height:0;min-width:0}
+#travelmate-ai-panel.v121-mate .v121-mate-sphere{width:160px;height:160px;border-width:8px}
+#travelmate-ai-panel.v121-mate .ai-composer-row textarea{background:var(--mate14-card,white);color:var(--mate14-muted,#577a9c);-webkit-text-fill-color:currentColor;border:0;box-shadow:none;font-size:13px}
+#travelmate-ai-panel.v121-mate .ai-composer-row textarea:focus{outline:2px solid #87c5ff;outline-offset:-2px}
+
+/* Screen14 uses the existing composer and voice owner; the content scrolls. */
+#travelmate-ai-panel.v121-mate>.v121-home-dock{position:absolute;bottom:0}
+#travelmate-ai-panel.v121-mate{grid-template-rows:auto auto minmax(0,1fr) auto;height:calc(var(--ai-viewport-height,100dvh) - env(safe-area-inset-top));max-height:calc(var(--ai-viewport-height,100dvh) - env(safe-area-inset-top));padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+#travelmate-ai-panel.v121-mate .v121-mate-content{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+#travelmate-ai-panel.v121-mate .v121-mate-content .ai-chat{overflow-y:auto;min-height:70px;max-height:40dvh}
+#travelmate-ai-panel.v121-mate .v121-mate-composer-wrap{min-width:0}
+#travelmate-ai-panel.v121-mate .ai-composer-row textarea{min-width:0;width:100%}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions{display:flex;direction:ltr;align-items:center;justify-content:center;gap:22px;margin:10px 0}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions button{border-radius:50%;border:1px solid var(--mate14-border,#d8e8ff);background:var(--mate14-card,#eef7ff);color:var(--mate14-text,#167ff3)}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions [data-ai-voice]{width:62px;height:62px;flex-basis:62px;background:#198fff;color:white}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions [data-voice-stop]{background:var(--mate14-card,#fff0f4);color:var(--mate14-danger,#e93a5c);font-size:0}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions [data-voice-stop]::before{content:'■';font-size:24px}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions .ai-voice-controls{display:flex;gap:5px;margin:0;padding:0}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions [hidden]{display:none}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions button:disabled{opacity:.55;cursor:not-allowed}
+#travelmate-ai-panel.v121-mate .v121-mate-voice-actions button:focus-visible{outline:3px solid #167ff3;outline-offset:3px}
+#travelmate-ai-panel.v121-mate .v121-mate-sphere{animation:v121-mate-breathe 5s ease-in-out infinite;animation-play-state:paused}
+#travelmate-ai-panel.v121-mate:not([hidden])[data-v121-motion="running"] .v121-mate-sphere{animation-play-state:running}
+@keyframes v121-mate-breathe{50%{transform:translateY(-4px)}}
+@media(prefers-reduced-motion:reduce){#travelmate-ai-panel.v121-mate .v121-mate-sphere{animation:none}}
+
+/* Theme owner sets data-theme on html; keep the approved light palette as fallbacks. */
+html[data-theme="dark"] #travelmate-ai-panel.v121-mate{--mate14-surface:#101e31;--mate14-card:#1b2d45;--mate14-text:#e7f1ff;--mate14-muted:#b0c5de;--mate14-border:#3c5574;--mate14-selected:#253f60;--mate14-danger:#ff8faa}
+
+/* Owner review 14: restore the approved help prompt and decorative level bars.
+   These do not imply voice recognition or a live microphone. */
+#travelmate-ai-panel.v121-mate .v121-mate-help-heading{
+  font-size:20px;line-height:1.3;color:var(--mate14-text,#1679e9);
+  font-weight:700;margin:12px 0 10px;text-align:center;
+}
+#travelmate-ai-panel.v121-mate .v121-mate-waveform{
+  display:flex;justify-content:center;align-items:center;gap:4px;
+  height:28px;margin:0 auto 8px;direction:ltr;overflow:hidden;
+}
+#travelmate-ai-panel.v121-mate .v121-mate-waveform span{
+  width:4px;flex:0 0 4px;height:7px;border-radius:5px;background:#1681f4;
+  transform-origin:center;animation:v121-mate-visual-bars 1500ms ease-in-out infinite;
+  animation-delay:calc(var(--wave-index)*-53ms);animation-play-state:paused;
+}
+#travelmate-ai-panel.v121-mate .v121-mate-waveform span:nth-child(3n){height:12px}
+#travelmate-ai-panel.v121-mate .v121-mate-waveform span:nth-child(5n){height:18px}
+#travelmate-ai-panel.v121-mate:not([hidden])[data-v121-motion="running"] .v121-mate-waveform span{
+  animation-play-state:running;
+}
+#travelmate-ai-panel.v121-mate .ai-quick-prompts button{min-height:64px}
+@keyframes v121-mate-visual-bars{0%,100%{transform:scaleY(.7)}50%{transform:scaleY(1.35)}}
+@media(prefers-reduced-motion:reduce){
+  #travelmate-ai-panel.v121-mate .v121-mate-waveform span{animation:none;transform:none}
+}
+
+
+/* Keep Screen14 text on its own palette when the physical dock is leased here. */
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate .ai-panel-title small { color:var(--mate14-muted,#536f92); -webkit-text-fill-color:currentColor; }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate .ai-composer-row textarea { color:var(--mate14-text,#305c7e); caret-color:var(--mate14-text,#305c7e); }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate .ai-composer-row textarea::placeholder { color:var(--mate14-muted,#536f92); -webkit-text-fill-color:currentColor; opacity:1; }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is([data-v121-dock],.v121-home-dock) { background:var(--mate14-card,#fff); }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is([data-v121-dock],.v121-home-dock) button { color:var(--mate14-muted,#536f92); }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is([data-v121-dock],.v121-home-dock) [aria-current] { color:#086bc1; }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is([data-v121-dock],.v121-home-dock) :is(span,small) { color:inherit; -webkit-text-fill-color:currentColor; }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is([data-v121-dock],.v121-home-dock)>div { color:var(--mate14-muted,#536f92); }
+html[data-theme="dark"] body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is([data-v121-dock],.v121-home-dock) [aria-current] { color:#80c4ff; }
+body:is(#v121-trip,.home-page) #travelmate-ai-panel.v121-mate :is(.ai-composer-note span,.ai-voice-privacy) { color:var(--mate14-muted,#536f92); -webkit-text-fill-color:currentColor; opacity:1; }
+
+/* Center existing controls and retain their listeners, labels and availability. */
+#travelmate-ai-panel.v121-mate .ai-panel-header .ai-icon-button {display:grid;place-items:center;padding:0;width:44px;height:44px;min-width:44px;min-height:44px;line-height:1}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] [data-ai-prompts] button::before {font-size:17px;color:#0871df;-webkit-text-fill-color:currentColor}
+html[data-theme="dark"] #travelmate-ai-panel.v121-mate[data-wave-screen="14"] [data-ai-prompts] button::before {color:#8bcaff}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] [data-ai-send] {display:grid;place-items:center;padding:0;min-width:44px;min-height:44px;border:1px solid var(--mate14-border,#d8e8ff);border-radius:50%;background:var(--mate14-card,#fff);color:var(--mate14-text,#305c7e);-webkit-text-fill-color:currentColor}
+
+#travelmate-ai-panel.v121-mate[data-wave-screen="62"] { display:block; }
+:is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] > .m62-history {
+  height:100%; overflow:auto; display:grid; align-content:start; gap:16px;
+  overflow-wrap:anywhere; animation:m62-enter 150ms ease-out both;
+}
+.m62-history > header {
+  padding:12px 18px 16px; color:#fff;
+  background:linear-gradient(130deg,#4f97c6 0%,#305ca7 52%,#51418d 100%);
+}
+.m62-history > header :is(h1,p) { color:#fff; -webkit-text-fill-color:currentColor; }
+.m62-history > section { display:grid; gap:8px; margin-inline:16px; }
+.m62-history h1 { font-size:1.35rem; margin:12px 0 4px; }
+.m62-history h2 { font-size:1.05rem; margin:0; }
+.m62-history p { margin-block:4px; }
+.m62-history :is(details,button) {
+  background:var(--mate14-card,#fff); color:var(--mate14-text,#305c7e);
+  border:1px solid var(--mate14-border,#c9dff0); border-radius:14px;
+  padding:0 12px; text-align:start;
+}
+.m62-history summary { display:list-item; padding-block:12px; box-sizing:border-box; }
+.m62-history :is(button,summary) { min-height:44px; cursor:pointer; }
+.m62-history :is(button,summary):focus-visible { outline:2px solid currentColor; outline-offset:-3px; }
+.m62-history details p { white-space:pre-wrap; padding-block-end:8px; }
+.m62-history > button { margin-inline:16px; }
+@keyframes m62-enter { from {opacity:0;transform:translateY(4px)} to {opacity:1;transform:translateY(0)} }
+@media(prefers-reduced-motion:reduce) { :is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] > .m62-history { animation:none; } }
+
+/* Keep the live prompt grid reachable above the composer and the physical dock. */
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"]{grid-template-rows:auto auto minmax(0,1fr) auto auto}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] [data-wave40-review-feedback]{margin:0;padding:4px 14px 8px;font-size:11px;line-height:1.4}
+@media(max-height:900px){
+ #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-intro{padding-block:6px}
+ #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-sphere{width:128px;height:128px;margin-block:10px}
+ #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-help-heading{margin-block:7px 4px}
+ #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-waveform{height:24px;margin-block-end:3px}
+ #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-quick-prompts{padding-block:4px;gap:6px}
+ #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-quick-prompts button{min-height:44px;padding-block:6px;white-space:normal}
+}
+
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions button:not([hidden]){
+  display:grid;
+  place-items:center;
+  padding:0;
+  line-height:1;
+}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions :is([data-voice-stop],.v121-mate-keyboard){
+  width:48px;
+  min-width:48px;
+  height:48px;
+}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions [data-voice-stop]{
+  position:relative;
+  color:var(--mate14-danger,#b91f40);
+}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions [data-voice-stop]:disabled{
+  opacity:1;
+  border-style:dashed;
+}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions [data-voice-stop]::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  margin:auto;
+  width:16px;
+  height:16px;
+  border-radius:2px;
+  background:currentColor;
+}
+
+/* Night V2: read-only MATE62 presentation; no note persistence or Vault semantics. */
+/* Screen 62 owns these surfaces; the canonical chat keeps its screen 14 styling. */
+:is(#travelmate-ai-panel.v121-mate,.v40)[data-wave-screen="62"] {
+  --mate14-card:#fff;
+  --mate14-text:#17385b;
+  --mate14-border:#dce9f5;
+  --mate14-muted:#526d87;
+  --m62-icon-bg:#edf5ff;
+  --m62-icon-color:#3a6faa;
+  background:#f1f8ff;
+  color:var(--mate14-text);
+}
+html[data-theme="dark"] :is(#travelmate-ai-panel.v121-mate,.v40)[data-wave-screen="62"] {
+  --mate14-card:#1c314c;
+  --mate14-text:#e7f3ff;
+  --mate14-border:#39516d;
+  --mate14-muted:#adc4db;
+  --m62-icon-bg:#294762;
+  --m62-icon-color:#a7d4ff;
+  background:#102237;
+  color:var(--mate14-text);
+}
+:is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] > .m62-history {
+  padding-bottom:24px;
+  box-sizing:border-box;
+  font:400 14px/1.5 Rubik,Arial,sans-serif;
+  gap:14px;
+}
+.m62-history > header {
+  position:relative;
+  overflow:hidden;
+  isolation:isolate;
+  display:grid;
+  align-content:start;
+  gap:3px;
+  min-height:136px;
+  padding:7px 18px 14px;
+  box-sizing:border-box;
+  background:
+    radial-gradient(circle at 21% 22%,transparent 0 87px,#ffffff2a 88px,transparent 89px 123px,#ffffff20 124px,transparent 125px 166px,#ffffff24 167px,transparent 168px),
+    linear-gradient(120deg,#448fbe,#2f50a0 55%,#51418d);
+}
+.m62-history > header .m62-hero-mark {
+  position:absolute;
+  inset:auto auto -14px 62px;
+  z-index:-1;
+  transform:rotate(-13deg);
+  color:#fff;
+  -webkit-text-fill-color:currentColor;
+  opacity:.17;
+  font-size:78px;
+  pointer-events:none;
+}
+.m62-history .m62-toolbar {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  min-height:44px;
+  gap:12px;
+  direction:ltr;
+  margin-bottom:2px;
+}
+.m62-history [data-m62-tools] { display:flex; align-items:center; gap:10px; }
+html[data-theme] body#v121-trip :is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] .m62-toolbar button:not([hidden]) {
+  display:grid;
+  place-items:center;
+  position:relative;
+  inset:auto;
+  width:44px;
+  height:44px;
+  min-width:44px;
+  min-height:44px;
+  margin:0;
+  padding:0;
+  border:2px solid #fff;
+  border-radius:50%;
+  background:#f4f9ff;
+  color:#23537e;
+  box-shadow:none;
+  font-size:17px;
+  --tm-core-radius-md:50%;
+  --tm-core-control-h:44px;
+}
+html[data-theme] body#v121-trip :is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] .m62-toolbar [data-trip-profile-avatar]:not([hidden]) {
+  background:#177ce2;
+  color:#fff;
+}
+html body#v121-trip :is(#travelmate-ai-panel,.v40) .m62-history [data-m62-tools] [data-trip-profile-avatar-image] {
+  display:grid;
+  place-items:center;
+  box-sizing:border-box;
+  width:40px;
+  height:40px;
+  min-width:0;
+  min-height:0;
+  border-radius:50%;
+  background-size:cover;
+  background-position:center;
+  color:#fff;
+  -webkit-text-fill-color:#fff;
+}
+.m62-history > header .m62-context {
+  color:#f3f7ff;
+  font-size:11px;
+  line-height:1.3;
+  -webkit-text-fill-color:currentColor;
+}
+.m62-history > header h1 { font-size:23px; line-height:1.3; font-weight:600; margin:0; }
+.m62-history > header p { font-size:12px; line-height:1.4; margin:0; }
+.m62-history > section { gap:8px; }
+.m62-history > section:first-of-type { margin-block-start:30px; }
+.m62-history h2 { color:var(--mate14-text); font-size:16px; font-weight:600; }
+.m62-history .m62-list-heading {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:3px 12px;
+}
+.m62-history .m62-list-heading small,
+.m62-history .m62-entry-meta,
+.m62-history .m62-scope-note { color:var(--mate14-muted); -webkit-text-fill-color:currentColor; font-size:11px; font-weight:400; }
+.m62-history :is(.m62-entries,.m62-personal) {
+  padding:6px 14px;
+  background:var(--mate14-card);
+  border:1px solid var(--mate14-border);
+  border-radius:20px;
+  color:var(--mate14-text);
+}
+.m62-history details {
+  padding:0;
+  border:0;
+  border-radius:0;
+  background:transparent;
+}
+.m62-history details + details { border-block-start:1px solid var(--mate14-border); }
+.m62-history summary {
+  display:grid;
+  grid-template-columns:38px minmax(0,1fr) 16px;
+  gap:10px;
+  align-items:center;
+  min-height:64px;
+  padding-block:9px;
+  list-style:none;
+  font:500 14px/1.4 Rubik,Arial,sans-serif;
+}
+.m62-history summary::-webkit-details-marker { display:none; }
+.m62-history summary > i:first-child {
+  display:grid;
+  place-items:center;
+  width:38px;
+  height:38px;
+  border-radius:12px;
+  background:var(--m62-icon-bg);
+  color:var(--m62-icon-color);
+  font-size:17px;
+}
+.m62-history summary > i:last-child { color:var(--mate14-muted); font-size:12px; }
+.m62-history details[open] summary > i:last-child { transform:rotate(-90deg); }
+.m62-history .m62-entry-copy { display:grid; gap:2px; min-width:0; }
+.m62-history .m62-entry-copy strong { font-weight:600; }
+.m62-history details p { margin-inline-start:48px; }
+.m62-history p { font-size:13px; line-height:1.6; }
+.m62-history .m62-empty { padding-block:12px; }
+.m62-history .m62-personal { display:grid; gap:8px; padding:12px 14px 14px; }
+.m62-history .m62-personal p { margin:0; color:var(--mate14-muted); }
+.m62-history .m62-scope-note { margin:0 18px; }
+html body#v121-trip :is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] > .m62-history > button,
+html body#v121-trip :is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] .m62-personal > button {
+  font:500 13px/1.4 Rubik,Arial,sans-serif;
+  min-height:44px;
+  padding:10px 14px;
+  border:1px solid var(--mate14-border);
+  border-radius:14px;
+  background:var(--mate14-card);
+  color:var(--mate14-text);
+  text-align:center;
+}
+html body#v121-trip :is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] .m62-personal > button:disabled {
+  background:var(--mate14-card);
+  color:var(--mate14-muted);
+  -webkit-text-fill-color:currentColor;
+  opacity:1;
+}
+#travelmate-ai-panel[data-wave-screen="62"] [data-v121-orb-host] .ai-orb[aria-current] + span { color:#086bc1; }
+html[data-theme="dark"] #travelmate-ai-panel[data-wave-screen="62"] [data-v121-orb-host] .ai-orb[aria-current] + span { color:#80c4ff; }
+body#v121-trip:has(#travelmate-ai-panel:is([data-wave-screen="14"],[data-wave-screen="62"]):not([hidden])) > .trip-notification-panel { z-index:1502; }
+:is(#travelmate-ai-panel,.v40)[data-wave-screen="62"] > .m62-history summary>i{-webkit-text-fill-color:currentColor}
+
+/* V12.1 MATE: the existing close control is the right-hand Back affordance. */
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-panel-header {
+  direction:rtl;gap:8px;padding-block:5px;
+}
+#travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-panel-title { flex:1;min-width:0; }
+
+#travelmate-ai-panel[data-wave-screen="14"] [data-m14-trip-controls] {
+  display:flex;direction:ltr;align-items:center;gap:4px;flex:none;
+}
+html[data-theme] body#v121-trip #travelmate-ai-panel[data-wave-screen="14"] [data-m14-trip-controls] > button:not([hidden]) {
+  display:grid;place-items:center;position:relative;inset:auto;flex:none;
+  width:44px;height:44px;min-width:44px;min-height:44px;margin:0;padding:0;border-radius:50%;
+  --tm-core-radius-md:50%;
+  --tm-core-control-h:44px;
+}
+html[data-theme] body#v121-trip #travelmate-ai-panel[data-wave-screen="14"] [data-m14-trip-controls] > [data-trip-profile-avatar]:not([hidden]) {
+  background:#177ce2;color:#fff;
+}
+#travelmate-ai-panel[data-wave-screen="14"] [data-m14-trip-controls] [data-trip-profile-avatar-image] {
+  display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background-size:cover;
+  background-position:center;color:#fff;-webkit-text-fill-color:#fff;
+}
+#travelmate-ai-panel[data-wave-screen="14"] .ai-panel-header:has([data-m14-trip-controls] > button:not([hidden])) {
+  gap:6px;padding-inline:8px;
+}
+
+@media (max-width: 600px) {
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] {
+    /* Anchor the full-screen layout to the visible viewport while typing. */
+    top: calc(var(--ai-viewport-top, 0px) + var(--tm-safe-top));
+    bottom: auto;
+    margin-block: 0;
+    height: calc(var(--ai-viewport-height, 100dvh) - var(--tm-safe-top) - var(--tm-safe-bottom));
+    max-height: none;
+    padding-bottom: 0;
+    overflow-y: auto;
+  }
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] > :is([data-v121-dock], .v121-home-dock) {
+    display: none;
+  }
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-panel-header {
+    padding-block: 6px;
+  }
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-context-bar {
+    padding-block: 4px;
+  }
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .ai-composer {
+    padding-block: 2px;
+  }
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions {
+    margin-block: 4px;
+  }
+  body.ai-keyboard-open #travelmate-ai-panel.v121-mate[data-wave-screen="14"] .v121-mate-voice-actions [data-ai-voice] {
+    width: 48px;
+    height: 48px;
+    flex-basis: 48px;
+  }
+}

@@ -16,7 +16,7 @@
     { id: 'clear', label: 'ברור', rate: 0.9, pitch: 1.1, volume: 1 }
   ].map(function (style) { return Object.freeze(style); }));
   return function createSettings(win) {
-    function account() { try { return String(win.localStorage.getItem('travelmate-active-user') || ''); } catch (error) { return ''; } }
+    function account() { try { return String((win.TravelMateCloud && win.TravelMateCloud.currentUserId ? win.TravelMateCloud.currentUserId() : win.localStorage.getItem('travelmate-active-user')) || ''); } catch (error) { return ''; } }
     function key() { return 'travelmate-settings:' + encodeURIComponent(account() || 'guest') + ':mate-voice'; }
     function normalize(value) {
       value = value && typeof value === 'object' ? value : {};
@@ -31,7 +31,7 @@
       publish(); return next;
     }
     win.addEventListener('travelmate:account-context-changed', publish);
-    win.addEventListener('storage', function (event) { if (!event.key || event.key === key() || event.key === 'travelmate-active-user') publish(); });
+    win.addEventListener('storage', function (event) { if (!event.key || event.key === key() || event.key === 'travelmate-active-user' && !(win.TravelMateCloud && win.TravelMateCloud.isAuthV2 && win.TravelMateCloud.isAuthV2())) publish(); });
     return { getVoicePreferences: get, setVoicePreferences: set, getVoiceStyles: function () { return styles; } };
   };
 });

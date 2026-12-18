@@ -6,25 +6,119 @@
 
   var state = { location: null, forecast: null, loading: false, error: false };
   var locale = 'he-IL';
+  var weatherIdentity = null, weatherRetired = false, weatherEpoch = 0, activationRequest = 0, retirementInProgress = false;
+  var controllers = new Set(), retryWaits = new Set(), initialLoad = null;
+  var sessionUntil=Infinity,sessionTimer=null,sessionBinding=null,releaseSessionLease=null;
+  function clearSessionLease() {
+    releaseSessionLease?.();
+    releaseSessionLease=null;sessionBinding=null;
+    clearTimeout(sessionTimer);sessionTimer=null;sessionUntil=Infinity;
+  }
+  function identity() {
+    var cloud = window.TravelMateCloud;
+    var params = new URLSearchParams(location.search);
+    return JSON.stringify([params.get('id'), params.get('owner'), cloud && cloud.currentUserId && cloud.currentUserId(), cloud && cloud.currentIdentityGeneration && cloud.currentIdentityGeneration()]);
+  }
+  function overviewCurrent() { return document.body.dataset.screenId !== '06' || !window.TravelMateOverview06 || window.TravelMateOverview06.isActive(); }
+  function weatherContextCurrent() { return !weatherRetired && overviewCurrent() && weatherIdentity === identity() && Date.now()<sessionUntil; }
+  function owns(epoch) {
+    if(epoch===weatherEpoch&&!weatherRetired&&Date.now()>=sessionUntil)retire();
+    return epoch===weatherEpoch&&weatherContextCurrent();
+  }
+  async function admitWeatherSession(epoch) {
+    var cloud=window.TravelMateCloud,actor=cloud?.currentUserId?.();
+    if(document.body.dataset.screenId!=='06'||!window.TravelMateNext25Source||!actor)return owns(epoch);
+    if(sessionBinding)return owns(epoch);
+    var lease=cloud.currentSessionLease?.(),session;
+    if(!lease){
+      // Preserve the existing initial admission. Renewal only observes Cloud.
+      try{session=await cloud.getSession?.();}catch(error){}
+      lease=cloud.currentSessionLease?.();
+    }
+    if(!owns(epoch)||window.TravelMateCloud!==cloud)return false;
+    if(!lease && cloud.currentSessionLease){retire();return false;}
+    var expires=lease?.expiresAt ?? Number(session?.expires_at)*1000;
+    if((lease?.actor ?? session?.user?.id)!==actor||!Number.isFinite(expires)||expires<=Date.now()){
+      retire();return false;
+    }
+    sessionUntil=expires;
+    clearTimeout(sessionTimer);
+    if(lease){
+      if(lease.generation!==cloud.currentIdentityGeneration?.()){retire();return false;}
+      sessionBinding=lease;
+      releaseSessionLease=cloud.onSessionLeaseChange(function(){
+        if(epoch!==weatherEpoch || weatherRetired)return;
+        if(window.TravelMateCloud!==cloud || !weatherContextCurrent()){retire();return;}
+        var next=cloud.currentSessionLease();
+        if(!next || next.actor!==lease.actor || next.generation!==lease.generation ||
+            next.lineage!==lease.lineage){retire();return;}
+        sessionUntil=next.expiresAt;
+        clearTimeout(sessionTimer);
+        retireExpired();
+      });
+    }
+    function retireExpired(){
+      if(epoch!==weatherEpoch)return;
+      var remaining=sessionUntil-Date.now();
+      if(remaining<=0)retire();
+      else sessionTimer=setTimeout(retireExpired,Math.min(remaining,2147483647));
+    }
+    retireExpired();
+    return owns(epoch);
+  }
+  function renderCompactDays(ui, data) {
+    var host = ui.button.querySelector('[data-v121-weather-days]');
+    if (!host) return;
+    var daily = data && data.daily || {};
+    var seen=new Set(),rows=[];
+    var dates=Array.isArray(daily.time)?daily.time:[];
+    dates.forEach(function(date,index){
+      if(seen.size===5||seen.has(date))return;
+      var observed=new Date(date+'T12:00:00Z');
+      if(!Number.isFinite(observed.getTime())||observed.toISOString().slice(0,10)!==date)return;
+      seen.add(date);
+      var details = weatherDetails((daily.weather_code || [])[index], true);
+      var name = new Intl.DateTimeFormat('he-IL', {weekday:'long',timeZone:'UTC'}).format(observed);
+      rows.push('<span class="v06-day"><span>' + escapeText(name.replace('יום ', '')) + '</span>' + weatherSvg(details.icon) + '<b>' + round((daily.temperature_2m_max || [])[index]) + '°</b></span>');
+    });
+    host.innerHTML=rows.join('');
+  }
 
   function clean(value) { return String(value || '').replace(/[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}]/gu, '').trim(); }
-  function round(value) { return Number.isFinite(Number(value)) ? Math.round(Number(value)) : '--'; }
+  function round(value) { return value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value)) ? Math.round(Number(value)) : '--'; }
   function escapeText(value) { return String(value || '').replace(/[&<>"']/g, function (character) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]; }); }
-  function wait(milliseconds) { return new Promise(function (resolve) { window.setTimeout(resolve, milliseconds); }); }
+  function wait(milliseconds, epoch) { return new Promise(function (resolve) {
+    if (!owns(epoch)) { resolve(); return; }
+    var pending = {timer:null, resolve:resolve, finish:function () {
+      try { window.clearTimeout(pending.timer); }
+      catch (error) { console.error('TravelMate weather retry cancellation failed', error); }
+      finally { retryWaits.delete(pending); resolve(); }
+    }};
+    pending.timer = window.setTimeout(pending.finish, milliseconds); retryWaits.add(pending);
+  }); }
 
-  async function fetchJson(url, label) {
+  async function fetchJson(url, label, epoch) {
+    if (!owns(epoch)) throw new Error('weather-retired');
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    if (controller) controllers.add(controller);
     var timeout = window.setTimeout(function () { if (controller) controller.abort(); }, 12000);
     try {
       var response = await fetch(url, controller ? { signal: controller.signal } : undefined);
       if (!response.ok) throw new Error(label + '-' + response.status);
       return await response.json();
-    } finally { window.clearTimeout(timeout); }
+    } finally {
+      try { window.clearTimeout(timeout); }
+      finally { if (controller) controllers.delete(controller); }
+    }
   }
 
   function weatherDetails(code, isDay) {
+    if (code == null || (typeof code === 'string' && !code.trim())) return { label: 'תחזית אינה זמינה', icon: 'fa-cloud' };
     code = Number(code);
-    if (code === 0) return { label: isDay === 0 ? 'לילה בהיר' : 'בהיר', icon: isDay === 0 ? 'fa-moon' : 'fa-sun' };
+    if (code === 0) {
+      var night = isDay === 0 || isDay === '0';
+      return { label: night ? 'לילה בהיר' : 'בהיר', icon: night ? 'fa-moon' : 'fa-sun' };
+    }
     if (code === 1 || code === 2) return { label: 'מעונן חלקית', icon: 'fa-cloud-sun' };
     if (code === 3) return { label: 'מעונן', icon: 'fa-cloud' };
     if (code === 45 || code === 48) return { label: 'ערפל', icon: 'fa-smog' };
@@ -38,6 +132,7 @@
   }
 
   function weatherAtmosphere(code, isDay, temperature, apparent) {
+    if (code == null || (typeof code === 'string' && !code.trim())) return 'clouds';
     code = Number(code);
     var temp = Number(temperature);
     var feels = Number(apparent);
@@ -56,8 +151,8 @@
   function dailyWeatherPresentation(code, precipitationProbability, temperature) {
     var numericCode = Number(code);
     var chance = Number(precipitationProbability);
-    var base = weatherDetails(numericCode, 1);
-    var atmosphere = weatherAtmosphere(numericCode, 1, temperature, temperature);
+    var base = weatherDetails(code, 1);
+    var atmosphere = weatherAtmosphere(code, 1, temperature, temperature);
     var drizzle = numericCode >= 51 && numericCode <= 57;
     var rain = (numericCode >= 61 && numericCode <= 67) || (numericCode >= 80 && numericCode <= 82);
     var snow = (numericCode >= 71 && numericCode <= 77) || (numericCode >= 85 && numericCode <= 86);
@@ -77,17 +172,25 @@
     var hourly=data&&data.hourly||{},times=Array.isArray(hourly.time)?hourly.time:[],match=/^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(time||''));
     if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||''))||!match)return null;
     var target=String(date)+'T'+match[1]+':00',index=times.indexOf(target);if(index<0)return null;
-    function value(list){var number=Number(Array.isArray(list)?list[index]:null);return Number.isFinite(number)?number:null;}
+    function value(list) {
+      var raw = Array.isArray(list) ? list[index] : null;
+      if (typeof raw === 'string' && raw.trim() !== '') raw = Number(raw);
+      return Number.isFinite(raw) ? raw : null;
+    }
     return Object.freeze({ready:true,time:target,weatherCode:value(hourly.weather_code),precipitationProbability:value(hourly.precipitation_probability),temperature:value(hourly.temperature_2m),windSpeed:value(hourly.wind_speed_10m),source:'Open-Meteo:hourly'});
   }
-  function contextAt(date,time){if(!state.forecast||state.error)return null;return hourlySnapshot(state.forecast,date,time);}
+  function contextAt(date,time){if(!weatherContextCurrent()||!state.forecast||state.error)return null;return hourlySnapshot(state.forecast,date,time);}
 
   function contextSnapshot() {
+    if (!weatherContextCurrent() || !state.forecast || state.error) return Object.freeze({
+      ready:false,currentLabel:'',temperature:null,apparentTemperature:null,weatherCode:null,
+      precipitationProbability:null,windSpeed:null,uvIndex:null,maxTemperature:null,source:null
+    });
     var data=state.forecast||{},current=data.current||{},daily=data.daily||{},details=state.forecast?weatherDetails(current.weather_code,current.is_day):{label:''};
-    function value(list){var number=Number(Array.isArray(list)?list[0]:null);return Number.isFinite(number)?number:null;}
-    var temperature=Number(current.temperature_2m),apparent=Number(current.apparent_temperature),code=Number(current.weather_code);
+    function value(list){var raw=Array.isArray(list)?list[0]:null,number=Number(raw);return raw!==null&&raw!==undefined&&raw!==''&&Number.isFinite(number)?number:null;}
+    var temperature=current.temperature_2m == null ? NaN : Number(current.temperature_2m),apparent=current.apparent_temperature == null ? NaN : Number(current.apparent_temperature),code=current.weather_code == null ? NaN : Number(current.weather_code);
     return Object.freeze({
-      ready:Boolean(state.forecast&&!state.error),
+      ready:Boolean(weatherContextCurrent()&&state.forecast&&!state.error),
       currentLabel:details.label||'',
       temperature:Number.isFinite(temperature)?temperature:null,
       apparentTemperature:Number.isFinite(apparent)?apparent:null,
@@ -145,6 +248,12 @@
   }
 
   function createUi(destination) {
+    function fillCompactUi(button, destination) {
+      button.innerHTML = '<span class="weather-atmosphere" data-weather-atmosphere="idle" aria-hidden="true"><span class="weather-atmosphere__orb"></span><span class="weather-atmosphere__stars"></span><span class="weather-atmosphere__cloud weather-atmosphere__cloud--one"></span><span class="weather-atmosphere__cloud weather-atmosphere__cloud--two"></span><span class="weather-atmosphere__precip"></span><span class="weather-atmosphere__mist weather-atmosphere__mist--one"></span><span class="weather-atmosphere__mist weather-atmosphere__mist--two"></span><span class="weather-atmosphere__flash"></span></span>' + '<span class="weather-top-icon">' + weatherSvg('fa-cloud-sun') + '</span><span class="weather-top-copy"><small>מזג האוויר ב' + escapeText(destination.city) + '</small><strong data-weather-summary>טוען תחזית עדכנית…</strong></span><span class="weather-top-temperature" data-weather-temperature>--°</span><span class="weather-top-action">פתח תחזית <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>';
+
+      if (document.body.dataset.screenId === '06') button.innerHTML = '<span class="v06-weather-title">מזג האוויר ב' + escapeText(destination.city) + '</span><span data-weather-summary>טוען תחזית…</span><span class="weather-top-temperature" data-weather-temperature>--°</span><span class="weather-top-icon">' + weatherSvg('fa-cloud-sun') + '</span><span data-v121-weather-days></span><span class="weather-top-action">תחזית לפי שעות ופרטים <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>';
+    }
+
     document.querySelectorAll('.quick-grid .card.weather').forEach(function (oldCard) {
       var grid = oldCard.closest('.quick-grid'); oldCard.remove(); if (grid) grid.classList.add('weather-live-replaced');
     });
@@ -162,16 +271,18 @@
     if (document.body.dataset.tripKind === 'custom' && button.parentElement !== content) hero.insertAdjacentElement('afterend', button);
     button.setAttribute('aria-haspopup', 'dialog'); button.setAttribute('aria-expanded', 'false');
     button.setAttribute('aria-label', 'פתיחת תחזית מזג האוויר המלאה עבור ' + destination.city);
-    button.innerHTML = '<span class="weather-atmosphere" data-weather-atmosphere="idle" aria-hidden="true"><span class="weather-atmosphere__orb"></span><span class="weather-atmosphere__stars"></span><span class="weather-atmosphere__cloud weather-atmosphere__cloud--one"></span><span class="weather-atmosphere__cloud weather-atmosphere__cloud--two"></span><span class="weather-atmosphere__precip"></span><span class="weather-atmosphere__mist weather-atmosphere__mist--one"></span><span class="weather-atmosphere__mist weather-atmosphere__mist--two"></span><span class="weather-atmosphere__flash"></span></span>' + '<span class="weather-top-icon">' + weatherSvg('fa-cloud-sun') + '</span><span class="weather-top-copy"><small>מזג האוויר ב' + escapeText(destination.city) + '</small><strong data-weather-summary>טוען תחזית עדכנית…</strong></span><span class="weather-top-temperature" data-weather-temperature>--°</span><span class="weather-top-action">פתח תחזית <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>';
-
+    fillCompactUi(button, destination);
     var backdrop = document.createElement('section');
     backdrop.id = 'modal-weather-live'; backdrop.className = 'modal-backdrop'; backdrop.setAttribute('role', 'dialog'); backdrop.setAttribute('aria-modal', 'true'); backdrop.setAttribute('aria-labelledby', 'weather-live-title');
     backdrop.innerHTML = '<div class="modal weather-live-modal"><header><div class="weather-live-header-copy"><span>תחזית עדכנית</span><h2 id="weather-live-title">7 ימים ב' + escapeText(destination.city) + '</h2><small data-weather-updated>הנתונים נטענים…</small></div><button class="modal-close" type="button" data-weather-close aria-label="סגירת התחזית"><span aria-hidden="true">×</span></button></header><div data-weather-content><div class="weather-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>מביא תחזית עדכנית…</div></div></div>';
     document.body.appendChild(backdrop);
-    return { button: button, backdrop: backdrop, content: backdrop.querySelector('[data-weather-content]'), summary: button.querySelector('[data-weather-summary]'), temperature: button.querySelector('[data-weather-temperature]'), icon: button.querySelector('.weather-top-icon'), atmosphere: button.querySelector('[data-weather-atmosphere]'), updated: backdrop.querySelector('[data-weather-updated]') };
+    var ui = { fillCompactUi: fillCompactUi, button: button, backdrop: backdrop, content: backdrop.querySelector('[data-weather-content]'), summary: button.querySelector('[data-weather-summary]'), temperature: button.querySelector('[data-weather-temperature]'), icon: button.querySelector('.weather-top-icon'), atmosphere: button.querySelector('[data-weather-atmosphere]'), updated: backdrop.querySelector('[data-weather-updated]') };
+    if (document.body.dataset.screenId === '06' && window.TravelMateWeather29) window.TravelMateWeather29.decorate(ui, destination, function(){load(ui,true,true);});
+    return ui;
   }
 
-  async function resolveLocation(destination) {
+  async function resolveLocation(destination, epoch) {
+    if (!owns(epoch)) throw new Error('weather-retired');
     if (Number.isFinite(destination.latitude) && Number.isFinite(destination.longitude)) return destination;
     var cacheKey = 'travelmate-weather-place:' + [destination.city, destination.country].join('|').toLowerCase();
     try { var cached = JSON.parse(localStorage.getItem(cacheKey) || 'null'); if (cached && cached.latitude) return cached; } catch (error) {}
@@ -179,35 +290,86 @@
     var result = null;
     for (var index = 0; index < queries.length && !result; index += 1) {
       try {
-        var data = await fetchJson('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(queries[index]) + '&count=5&language=he&format=json', 'geocoding');
+        var data = await fetchJson('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(queries[index]) + '&count=5&language=he&format=json', 'geocoding', epoch);
+        if (!owns(epoch)) throw new Error('weather-retired');
         var results = data.results || [];
         result = results.find(function (item) { return !destination.country || clean(item.country).includes(clean(destination.country)) || clean(destination.country).includes(clean(item.country)); }) || results[0] || null;
-      } catch (error) { if (index === queries.length - 1) throw error; }
+      } catch (error) { if (!owns(epoch) || index === queries.length - 1) throw error; }
     }
     if (!result) throw new Error('location-not-found');
     var located = { city: result.name || destination.city, country: result.country || destination.country, latitude: result.latitude, longitude: result.longitude, timezone: result.timezone };
+    if (!owns(epoch)) throw new Error('weather-retired');
     try { localStorage.setItem(cacheKey, JSON.stringify(located)); } catch (error) {}
     return located;
   }
 
-  async function fetchForecast(place, force) {
+  var forecastCacheLifetime = 900000;
+
+  function forecastProvenance(forecast, place) {
+    var data = forecast.data;
+    var zone = data.timezone || place.timezone;
+    var raw = data.current?.time;
+    var providerTime = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?$/.test(raw) ? raw : '';
+    var providerInstant = NaN;
+    if (providerTime && /(?:Z|[+-]\d{2}:\d{2})$/.test(providerTime)) providerInstant = Date.parse(providerTime);
+    else if (providerTime && Number.isFinite(data.utc_offset_seconds) && Math.abs(data.utc_offset_seconds) < 86400)
+      providerInstant = Date.parse(providerTime + 'Z') - data.utc_offset_seconds * 1000;
+    else if (providerTime && (zone === 'UTC' || zone === 'GMT')) providerInstant = Date.parse(providerTime + 'Z');
+
+    var now = Date.now();
+    var isRecent = function (timestamp) { return Number.isFinite(timestamp) && now >= timestamp && now - timestamp < forecastCacheLifetime; };
+    var stale = !isRecent(forecast.retrievedAt) || Number.isFinite(providerInstant) && !isRecent(providerInstant);
+    var offline = navigator.onLine === false;
+    var status = offline ? 'offline-cache' : stale ? 'stale' : forecast.source === 'cache' ? 'fresh-cache' : 'fresh';
+    var label = offline ? 'תחזית שמורה ללא חיבור' + (stale ? ' · לא עדכנית' : '') :
+      stale ? (forecast.source === 'provider' ? 'תחזית מהספק · לא עדכנית' : 'תחזית שמורה · לא עדכנית') :
+      forecast.source === 'cache' ? 'תחזית ממטמון עדכני' : 'תחזית עדכנית';
+    var timestamps = [];
+    if (providerTime) timestamps.push('זמן הנתון מהספק: ' + providerTime.replace('T',' '));
+    if (Number.isFinite(forecast.retrievedAt) && forecast.retrievedAt >= 0 && forecast.retrievedAt <= now) {
+      var retrieved = new Date(forecast.retrievedAt);
+      var values;
+      try { values = new Intl.DateTimeFormat('he-IL',{dateStyle:'short',timeStyle:'short',timeZone:zone}).format(retrieved); }
+      catch (_) { values = retrieved.toISOString(); }
+      timestamps.push('שעת אחזור: ' + values);
+    }
+    return {status:status,label:label,stale:stale,offline:offline,timestamps:timestamps,
+      expiresAt:Math.min(forecast.retrievedAt, Number.isFinite(providerInstant) ? providerInstant : Infinity) + forecastCacheLifetime};
+  }
+
+  async function fetchForecast(place, force, epoch) {
+    if (!owns(epoch)) throw new Error('weather-retired');
     var cacheKey = 'travelmate-weather-forecast:' + place.latitude.toFixed(3) + ',' + place.longitude.toFixed(3);
     var cached = null;
     try { cached = JSON.parse(localStorage.getItem(cacheKey) || 'null'); } catch (error) {}
-    if (!force && cached && cached.data && cached.data.hourly && Array.isArray(cached.data.hourly.time) && Date.now() - cached.savedAt < 900000) return cached.data;
+    function valid(data) { return Boolean(data && data.current && data.current.temperature_2m != null && Number.isFinite(Number(data.current.temperature_2m))); }
+    var cachedForecast = cached && valid(cached.data) && {data:cached.data,retrievedAt:cached.savedAt,source:'cache'};
+    var age = cachedForecast ? Date.now() - cachedForecast.retrievedAt : NaN;
+    if (navigator.onLine === false) {
+      if (cachedForecast) return cachedForecast;
+      throw new Error('forecast-offline-unavailable');
+    }
+    if (!force && cachedForecast && Array.isArray(cached.data.hourly?.time) &&
+        Number.isFinite(cachedForecast.retrievedAt) && age >= 0 && age < forecastCacheLifetime) return cachedForecast;
     var fields = 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,uv_index_max';
     var current = 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day';
     var hourly = 'weather_code,precipitation_probability,temperature_2m,wind_speed_10m';
     var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + encodeURIComponent(place.latitude) + '&longitude=' + encodeURIComponent(place.longitude) + '&current=' + current + '&hourly=' + hourly + '&daily=' + fields + '&timezone=auto&forecast_days=7';
     var data = null; var lastError = null;
     for (var attempt = 0; attempt < 2 && !data; attempt += 1) {
-      try { data = await fetchJson(url, 'forecast'); }
-      catch (error) { lastError = error; if (attempt === 0) await wait(1200); }
+      try {
+        data = await fetchJson(url, 'forecast', epoch);
+        if (!valid(data)) { data = null; throw new Error('forecast-missing-current'); }
+      }
+      catch (error) { lastError = error; if (!owns(epoch)) throw error; if (attempt === 0) await wait(1200, epoch); }
+      if (!owns(epoch)) throw new Error('weather-retired');
     }
-    if (!data && cached && cached.data) return cached.data;
+    if (!data && cachedForecast) return cachedForecast;
     if (!data) throw lastError || new Error('forecast');
-    try { localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), data: data })); } catch (error) {}
-    return data;
+    if (!owns(epoch)) throw new Error('weather-retired');
+    var retrievedAt = Date.now();
+    try { localStorage.setItem(cacheKey, JSON.stringify({savedAt:retrievedAt,data:data})); } catch (error) {}
+    return {data:data,retrievedAt:retrievedAt,source:'provider'};
   }
 
   function adviceFor(data) {
@@ -230,12 +392,39 @@
     return new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(date + 'T12:00:00'));
   }
 
-  function render(ui, place, data) {
+  var freshnessTimer = null;
+  function updateForecastProvenance(ui, place, data, provenance) {
+    var current = data.current;
+    var details = weatherDetails(current.weather_code,current.is_day);
+    ui.summary.textContent = details.label + ' · מרגיש כמו ' + round(current.apparent_temperature) + '°';
+    if (provenance.stale || provenance.offline) ui.summary.textContent += ' · ' + provenance.label;
+    ui.updated.dataset.weatherFreshness = provenance.status;
+    ui.updated.textContent = [provenance.label, 'אזור זמן ' + (data.timezone_abbreviation || data.timezone || place.timezone || 'מקומי')]
+      .concat(provenance.timestamps).join(' · ');
+    if (document.body.dataset.screenId === '06')
+      window.TravelMateWeather29?.setProvenance?.(ui, current, details, provenance);
+  }
+  function refreshForecastProvenance() {
+    clearTimeout(freshnessTimer);
+    if (!ui?.updated || !state.forecastSource || !state.location || !weatherContextCurrent()) return;
+    var copy = forecastProvenance(state.forecastSource,state.location);
+    updateForecastProvenance(ui,state.location,state.forecast,copy);
+    if (!copy.stale) freshnessTimer = setTimeout(refreshForecastProvenance,Math.max(0,copy.expiresAt-Date.now()));
+  }
+  window.addEventListener('online', refreshForecastProvenance);
+  window.addEventListener('offline', refreshForecastProvenance);
+
+  function render(ui, place, data, provenance) {
+    renderCompactDays(ui, data);
     var current = data.current || {}; var daily = data.daily || {}; var details = weatherDetails(current.weather_code, current.is_day); var currentAtmosphere = weatherAtmosphere(current.weather_code, current.is_day, current.temperature_2m, current.apparent_temperature);
     ui.button.dataset.weatherAtmosphere = currentAtmosphere;
     if (ui.atmosphere) ui.atmosphere.dataset.weatherAtmosphere = currentAtmosphere;
-    ui.summary.textContent = details.label + ' \u00b7 \u05de\u05e8\u05d2\u05d9\u05e9 \u05db\u05de\u05d5 ' + round(current.apparent_temperature) + '\u00b0'; ui.temperature.textContent = round(current.temperature_2m) + '\u00b0'; ui.icon.innerHTML = weatherSvg(details.icon);
-    ui.updated.textContent = '\u05e2\u05d5\u05d3\u05db\u05df \u05e2\u05db\u05e9\u05d9\u05d5 \u00b7 \u05d0\u05d6\u05d5\u05e8 \u05d6\u05de\u05df ' + (data.timezone_abbreviation || data.timezone || place.timezone || '\u05de\u05e7\u05d5\u05de\u05d9');
+    ui.temperature.textContent = round(current.temperature_2m) + '°'; ui.icon.innerHTML = weatherSvg(details.icon);
+    refreshForecastProvenance();
+    if (document.body.dataset.screenId === '06' && window.TravelMateWeather29) {
+      window.TravelMateWeather29.render(ui, place, data, {round:round,weatherSvg:weatherSvg,weatherDetails:weatherDetails,provenance:provenance});
+      return;
+    }
     function atmospherePieces(atmosphere) {
       var precipitation = atmosphere === 'rain' || atmosphere === 'storm' || atmosphere === 'snow' ? '<span class="weather-atmosphere__precip"></span>' : '';
       return '<span class="weather-atmosphere__orb"></span><span class="weather-atmosphere__stars"></span><span class="weather-atmosphere__cloud weather-atmosphere__cloud--one"></span><span class="weather-atmosphere__cloud weather-atmosphere__cloud--two"></span>' + precipitation + '<span class="weather-atmosphere__mist weather-atmosphere__mist--one"></span><span class="weather-atmosphere__mist weather-atmosphere__mist--two"></span><span class="weather-atmosphere__flash"></span>';
@@ -296,21 +485,80 @@
   }
 
   function renderError(ui) {
+    ui.button.dataset.weatherAtmosphere = 'idle';
+    if (ui.updated) ui.updated.dataset.weatherFreshness = 'unavailable';
     if (ui.atmosphere) ui.atmosphere.dataset.weatherAtmosphere = 'idle';
     ui.summary.textContent = 'לא הצלחנו לעדכן כרגע'; ui.temperature.textContent = '--°';
+    if (document.body.dataset.screenId === '06' && window.TravelMateWeather29) {
+      window.TravelMateWeather29.renderError(ui, function () { load(ui, true); });
+      return;
+    }
     ui.content.innerHTML = '<div class="weather-error"><i class="fa-solid fa-cloud-arrow-down"></i><strong>התחזית לא נטענה</strong><span>בדוק את החיבור ונסה שוב.</span><button type="button" data-weather-retry>ניסיון נוסף</button></div>';
     ui.content.querySelector('[data-weather-retry]').addEventListener('click', function () { load(ui, true); });
   }
 
-  async function load(ui, force) {
-    if (state.loading) return; state.loading = true;
-    if (force) ui.content.innerHTML = '<div class="weather-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>מרענן תחזית…</div>';
-    try { state.location = await resolveLocation(state.location); state.forecast = await fetchForecast(state.location, force); state.error=false; render(ui, state.location, state.forecast); publishContext(); }
-    catch (error) { state.error=true; console.error('TravelMate weather failed', error); renderError(ui); publishContext(); }
-    finally { state.loading = false; }
+  function setRefreshState(ui, pending, message) {
+    var control=ui.backdrop.querySelector('[data-w29-refresh]');
+    if(!control)return;
+    control.setAttribute('aria-disabled',String(pending));
+    ui.backdrop.querySelector('[data-w29-refresh-status]').textContent=message;
   }
 
-  function scheduleInitialLoad(ui) { var run = function () { load(ui, false); }; if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 1000 }); else window.setTimeout(run, 250); }
+  async function load(ui, force, fromRefreshControl) {
+    var epoch = weatherEpoch;
+    if (!owns(epoch) || state.loading) return;
+    state.loading = true;
+    var native=document.body.dataset.screenId === '06' && window.TravelMateWeather29;
+    var manual=force && native && fromRefreshControl;
+    if (force) {
+      if (manual) setRefreshState(ui,true,'מרענן תחזית…');
+      else if(native) ui.updated.textContent='מרענן תחזית…';
+      else ui.content.innerHTML = '<div class="weather-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>מרענן תחזית…</div>';
+    }
+    var outcome='';
+    try {
+      if(!await admitWeatherSession(epoch))return;
+      var place = await resolveLocation(state.location, epoch);
+      if (!owns(epoch)) return;
+      var forecast = await fetchForecast(place, force, epoch);
+      if (!owns(epoch)) return;
+      state.location = place; state.forecast = forecast.data; state.forecastSource = forecast; state.error=false;
+      render(ui, place, forecast.data, forecastProvenance(forecast,place)); publishContext();
+      if(manual) outcome=forecast.source==='provider'?'התחזית עודכנה':
+        navigator.onLine===false?'ללא חיבור · מוצגת תחזית שמורה':'לא הצלחנו לרענן · מוצגת תחזית שמורה';
+    }
+    catch (error) {
+      if (!owns(epoch)) return;
+      console.error('TravelMate weather failed', error);
+      if(manual && state.forecastSource){
+        refreshForecastProvenance();
+        outcome=navigator.onLine===false?'ללא חיבור · מוצגת התחזית האחרונה':'לא הצלחנו לרענן · מוצגת התחזית האחרונה';
+        return;
+      }
+      state.error=true; state.forecast=null; state.forecastSource=null; renderError(ui); publishContext();
+    }
+    finally {
+      if(epoch===weatherEpoch){
+        state.loading=false;
+        if(manual && owns(epoch))setRefreshState(ui,false,outcome);
+      }
+    }
+  }
+
+  function cancelInitialLoad() {
+    var pending = initialLoad;
+    initialLoad = null;
+    if (!pending) return;
+    if (pending.idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(pending.id);
+    else if (!pending.idle) window.clearTimeout(pending.id);
+  }
+  function scheduleInitialLoad(ui) {
+    cancelInitialLoad();
+    var epoch = weatherEpoch;
+    var run = function () { initialLoad = null; if (owns(epoch)) load(ui, false); };
+    if (typeof window.requestIdleCallback === 'function') initialLoad = {idle:true,id:window.requestIdleCallback(run, { timeout: 1000 })};
+    else initialLoad = {idle:false,id:window.setTimeout(run, 250)};
+  }
 
   function weatherFocusable(ui) {
     return [].slice.call(ui.backdrop.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(function (node) {
@@ -318,7 +566,11 @@
     });
   }
   function open(ui) {
+    if (!owns(weatherEpoch)) return;
+    refreshForecastProvenance();
+    ui.returnFocus = document.activeElement;
     ui.backdrop.classList.add('open');
+    if (document.body.dataset.screenId === '06' && window.TravelMateWeather29) window.TravelMateWeather29.open(ui);
     ui.button.setAttribute('aria-expanded', 'true');
     if (window.TravelMateHistory && typeof window.TravelMateHistory.pushOverlay === 'function') {
       window.TravelMateHistory.pushOverlay('weather', function () { close(ui); });
@@ -327,19 +579,148 @@
     if (closeButton) closeButton.focus();
   }
   function close(ui, restoreFocus) {
+    var wasOpen = ui.backdrop.classList.contains('open');
     ui.backdrop.classList.remove('open');
     ui.button.setAttribute('aria-expanded', 'false');
-    if (window.TravelMateHistory && typeof window.TravelMateHistory.closeOverlay === 'function') window.TravelMateHistory.closeOverlay('weather');
-    if (restoreFocus !== false) ui.button.focus();
+    try {
+      if (document.body.dataset.screenId === '06' && window.TravelMateWeather29) window.TravelMateWeather29.close(ui);
+    } catch (error) {
+      console.error('TravelMate weather dock cleanup failed', error);
+    }
+    try {
+      if (window.TravelMateHistory && typeof window.TravelMateHistory.closeOverlay === 'function') window.TravelMateHistory.closeOverlay('weather');
+    } catch (error) { console.error('TravelMate weather history cleanup failed', error); }
+    if (wasOpen && restoreFocus !== false && weatherContextCurrent()) {
+      if (ui.returnFocus && ui.returnFocus.isConnected) ui.returnFocus.focus();
+      else ui.button.focus();
+    }
+    ui.returnFocus = null;
   }
 
-  var destination = pageDestination(); if (!destination) return; state.location = destination;
-  var ui = createUi(destination); if (!ui) return;
-  ui.button.addEventListener('click', function () { open(ui); });
-  ui.backdrop.querySelector('[data-weather-close]').addEventListener('click', function () { close(ui); });
-  ui.backdrop.addEventListener('click', function (event) { if (event.target === ui.backdrop) close(ui); });
+  function clearPrivateUi(ui) {
+    close(ui, false);
+    ui.button.disabled = true;
+    ui.button.setAttribute('aria-expanded', 'false');
+    ui.button.setAttribute('aria-label', 'תחזית מזג האוויר אינה זמינה');
+    ui.button.removeAttribute('title');
+    ui.button.removeAttribute('data-weather-atmosphere');
+    ui.button.querySelectorAll('.v06-weather-title,.weather-top-copy small,[data-weather-summary],[data-v121-weather-days]').forEach(function (node) { node.replaceChildren(); });
+    if (ui.temperature) ui.temperature.textContent = '--°';
+    if (ui.icon) ui.icon.replaceChildren();
+    if (ui.atmosphere) ui.atmosphere.dataset.weatherAtmosphere = 'idle';
+    ui.backdrop.style.removeProperty('--tm-v121-weather-hero');
+    ui.backdrop.replaceChildren();
+    ui.content = null; ui.updated = null;
+  }
+  function restoreUi(ui, destination) {
+    close(ui, false);
+    if (!ui.summary || !ui.summary.isConnected || !ui.temperature || !ui.temperature.isConnected) {
+      ui.fillCompactUi(ui.button, destination);
+      ui.summary = ui.button.querySelector('[data-weather-summary]');
+      ui.temperature = ui.button.querySelector('[data-weather-temperature]');
+      ui.icon = ui.button.querySelector('.weather-top-icon');
+      ui.atmosphere = ui.button.querySelector('[data-weather-atmosphere]');
+    }
+    ui.backdrop.hidden = false; ui.backdrop.inert = false;
+    ui.button.disabled = false;
+    ui.button.setAttribute('aria-label', 'פתיחת תחזית מזג האוויר המלאה עבור ' + destination.city);
+    var title = ui.button.querySelector('.v06-weather-title,.weather-top-copy small');
+    if (title) title.textContent = 'מזג האוויר ב' + destination.city;
+    if (ui.summary) ui.summary.textContent = 'טוען תחזית…';
+    if (ui.temperature) ui.temperature.textContent = '--°';
+    if (document.body.dataset.screenId === '06' && window.TravelMateWeather29) {
+      window.TravelMateWeather29.decorate(ui, destination, function(){load(ui,true,true);});
+    } else {
+      ui.backdrop.innerHTML = '<div class="modal weather-live-modal"><header><div class="weather-live-header-copy"><span>תחזית עדכנית</span><h2 id="weather-live-title">7 ימים ב' + escapeText(destination.city) + '</h2><small data-weather-updated>הנתונים נטענים…</small></div><button class="modal-close" type="button" data-weather-close aria-label="סגירת התחזית"><span aria-hidden="true">×</span></button></header><div data-weather-content><div class="weather-loading">מביא תחזית עדכנית…</div></div></div>';
+      ui.content = ui.backdrop.querySelector('[data-weather-content]');
+      ui.updated = ui.backdrop.querySelector('[data-weather-updated]');
+    }
+  }
+  function retire() {
+    if (retirementInProgress) return;
+    retirementInProgress = true;
+    try { retireOwnedUi(); }
+    finally { retirementInProgress = false; }
+  }
+  function retireOwnedUi() {
+    if (!weatherRetired) { weatherEpoch += 1; activationRequest += 1; }
+    weatherRetired = true; weatherIdentity = null;
+    clearSessionLease();
+    clearTimeout(freshnessTimer);
+    state.location = null; state.forecast = null; state.forecastSource = null; state.loading = false; state.error = false;
+    var failures = [];
+    function attempt(action) { try { action(); } catch (error) { failures.push(error); } }
+    try {
+      attempt(cancelInitialLoad);
+      retryWaits.forEach(function (pending) {
+        attempt(function () { pending.finish(); });
+        // A failing completion must not retain the old retry or its awaiter.
+        retryWaits.delete(pending);
+        attempt(function () { pending.resolve(); });
+      });
+      controllers.forEach(function (controller) { attempt(function () { controller.abort(); }); });
+      controllers.clear();
+    } finally {
+      try { if (ui) clearPrivateUi(ui); }
+      catch (error) {
+        failures.push(error);
+        if (ui) {
+          attempt(function () { ui.backdrop.replaceChildren(); });
+          // A repeated failure of replaceChildren must still erase private DOM.
+          attempt(function () { ui.backdrop.textContent = ''; });
+          attempt(function () { ui.backdrop.removeAttribute('style'); });
+          attempt(function () { ui.backdrop.classList.remove('open'); ui.backdrop.hidden = true; ui.backdrop.inert = true; });
+          attempt(function () { ui.button.textContent = ''; });
+          attempt(function () { ui.button.disabled = true; });
+          attempt(function () { ui.button.removeAttribute('title'); ui.button.removeAttribute('aria-label'); });
+          attempt(function () { ui.button.setAttribute('aria-label', 'תחזית מזג האוויר אינה זמינה'); });
+          ui.summary = ui.temperature = ui.icon = ui.atmosphere = null;
+          ui.content = ui.updated = null;
+        }
+      }
+      finally { publishContext(); }
+    }
+    failures.forEach(function (error) { console.error('TravelMate weather retirement cleanup failed', error); });
+  }
+  function activate() {
+    var request = ++activationRequest;
+    // custom-trip invokes Overview.activate immediately before it fills the new DOM.
+    Promise.resolve().then(function () {
+      if (request !== activationRequest || !overviewCurrent()) return;
+      var next = pageDestination();
+      if (!next) return;
+      if (!weatherRetired && weatherIdentity === identity() && state.location &&
+          state.location.city === next.city && state.location.country === next.country) return;
+      weatherEpoch += 1;
+      clearSessionLease();
+      cancelInitialLoad();
+      retryWaits.forEach(function (pending) { pending.finish(); });
+      controllers.forEach(function (controller) { try { controller.abort(); } catch (error) {} });
+      state.location = next; state.forecast = null; state.loading = false; state.error = false;
+      weatherIdentity = identity(); weatherRetired = false;
+      if (ui) restoreUi(ui, next);
+      else { ui = createUi(next); if (ui) bindUi(ui); }
+      if (ui) { publishContext(); scheduleInitialLoad(ui); }
+    }).catch(function (error) {
+      console.error('TravelMate weather activation failed', error);
+      retire();
+    });
+  }
+
+  function bindUi(ui) {
+    ui.button.addEventListener('click', function () { open(ui); });
+    ui.backdrop.addEventListener('click', function (event) { if (event.target === ui.backdrop || event.target.closest('[data-weather-close]')) close(ui); });
+  }
+  var destination = overviewCurrent() ? pageDestination() : null;
+  var ui = destination ? createUi(destination) : null;
+  if (ui) { state.location = destination; weatherIdentity = identity(); bindUi(ui); }
+  else weatherRetired = true;
+  window.TravelMateWeatherWidget = Object.freeze({retire:retire, activate:activate});
+  window.addEventListener('travelmate:account-context-changed', function () { if (!weatherContextCurrent()) retire(); });
   document.addEventListener('keydown', function (event) {
+    if (!ui) return;
     if (!ui.backdrop.classList.contains('open')) return;
+    if (event.defaultPrevented || ui.backdrop.inert || (event.target && !ui.backdrop.contains(event.target))) return;
     if (event.key === 'Escape') { event.preventDefault(); close(ui); return; }
     if (event.key !== 'Tab') return;
     var focusable = weatherFocusable(ui); if (!focusable.length) { event.preventDefault(); return; }
@@ -347,5 +728,5 @@
     if (event.shiftKey && (active === first || !ui.backdrop.contains(active))) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
   });
-  scheduleInitialLoad(ui);
+  if (ui) scheduleInitialLoad(ui);
 })();

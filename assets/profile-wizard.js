@@ -24,6 +24,135 @@ var previousBodyOverflow='',wizardGeneration=0,closeTimer=0,inertSiblings=[];
 function currentWizard(generation){return modal&&!modal.hidden&&generation===wizardGeneration}
 function staleWork(){return new Error('PROFILE_STALE_WORK')}
 
+var nativeEdit=null, retiredReceipt=null, previousModalInert=false;
+function boundAccount(edit) {
+  return edit.cloud===window.TravelMateCloud && edit.cloud.currentUserId?.()===edit.account &&
+    edit.cloud.currentIdentityGeneration?.()===edit.identityGeneration;
+}
+function sessionLineage(session, account) {
+  try {
+    var token=session?.access_token?.split('.')[1];
+    var claims=token && JSON.parse(atob(token.replace(/-/g,'+').replace(/_/g,'/')));
+    var until=Math.min(Number(claims?.exp),Number(session?.expires_at ?? claims?.exp))*1000;
+    return session?.user?.id===account && claims?.sub===account && typeof claims.session_id==='string' &&
+      claims.session_id && Number.isFinite(until) && until>Date.now() ? claims.session_id : null;
+  } catch (_) { return null; }
+}
+async function boundSession(edit) {
+  if(!boundAccount(edit))return null;
+  var session=await edit.cloud.getSession();
+  var lineage=sessionLineage(session,edit.account);
+  return boundAccount(edit) && lineage && (!edit.lineage || edit.lineage===lineage) ? session : null;
+}
+function clearRetiredReceipt() {
+  retiredReceipt?.remove();
+  retiredReceipt=null;
+}
+async function reportRetiredWrite(edit, outcome) {
+  if(!edit.retiredAt || wizardGeneration!==edit.retiredAt || !boundAccount(edit))return;
+  try {
+    if(!(await boundSession(edit)) || wizardGeneration!==edit.retiredAt || !modal.hidden)return;
+    var home=document.querySelector('[data-v121-home]:not([inert])');
+    if(!home || !home.getClientRects().length)return;
+    clearRetiredReceipt();
+    var receipt=document.createElement('p');
+    receipt.className='v121-notice';
+    receipt.dataset.profileRetiredReceipt='';
+    receipt.setAttribute('role','status');
+    retiredReceipt=receipt;
+    home.prepend(receipt);
+    setTimeout(function () {
+      if(retiredReceipt!==receipt || wizardGeneration!==edit.retiredAt || !boundAccount(edit))return;
+      receipt.textContent=outcome==='SAVED'?'השינויים בפרופיל נשמרו לפני סיום העריכה.':
+        outcome==='PHOTO'?'שמירת התמונה אושרה. שמירת יתר השינויים לא אושרה.':
+        'לא התקבל אישור סופי לשמירת הפרופיל. אפשר לפתוח את הפרופיל ולבדוק.';
+    },0);
+  } catch (_) {}
+}
+function openAccountEditor(button, request) {
+  var cloud=window.TravelMateCloud;
+  if(!button?.isConnected || !request?.account || !Number.isSafeInteger(request.identityGeneration) ||
+     typeof request.current!=='function' || typeof cloud?.getSession!=='function' || (modal && !modal.hidden))return null;
+  var edit={cloud:cloud,account:request.account,identityGeneration:request.identityGeneration,current:request.current,onClose:request.onClose};
+  if(!boundAccount(edit) || !edit.current())return null;
+  clearRetiredReceipt();
+  void openWizard(button,'account',edit);
+  return Object.freeze({
+    isOpen:function () { return nativeEdit===edit && currentWizard(edit.generation); },
+    retire:function () { if(nativeEdit===edit && currentWizard(edit.generation))closeWizard(true,false); }
+  });
+}
+
+async function saveAccountProfile(edit) {
+  var generation=edit.generation, original=window.TravelMateUserProfile.fromUser(user);
+  var name=el('[name="displayName"]').value.trim().replace(/\s+/g,' ');
+  if(name.length>80){setStatus('אפשר להזין עד 80 תווים בשם לתצוגה.',true);return;}
+  var preferences=collectPreferences(), originalPreferences={...original.preferences,
+    profile2:window.TravelMateUserProfile.normalizeTraveler(original.preferences.profile2)};
+  function comparable(value) {
+    return JSON.stringify(value,function (_, field) { return Array.isArray(field)?field.slice().sort():field; });
+  }
+  var changePreferences=comparable(preferences)!==comparable(originalPreferences);
+  var changeName=name!==original.name.trim().replace(/\s+/g,' ');
+  var photo=profilePhotoBlob && fileFromBlob(profilePhotoBlob,'photo'), admitted=false, outcome='UNCONFIRMED';
+  function current() { return nativeEdit===edit && currentWizard(generation) && boundAccount(edit) && edit.current(); }
+  async function check() {
+    if(!current())throw staleWork();
+    var verified;
+    try { verified=await boundSession(edit); } catch (_) {}
+    if(!verified || !current()){
+      if(nativeEdit===edit && currentWizard(generation))closeWizard(true,false);
+      throw staleWork();
+    }
+  }
+  function requireResult(result) {
+    if(result?.error)throw result.error;
+    if(result?.data?.user?.id!==edit.account)throw new Error('AUTH_CONTEXT_CHANGED');
+    return result.data.user;
+  }
+  function publish(next) {
+    user=next;
+    window.dispatchEvent(new CustomEvent('travelmate:profile-change',{detail:{user:next}}));
+  }
+  if(!photo && !changeName && !changePreferences){closeWizard();return;}
+  saving=true;
+  busy=true;
+  var focused=document.activeElement;
+  setMutationDisabled(true);
+  if(focused?.disabled && modal.contains(focused))el('#profile-wizard-title').focus({preventScroll:true});
+  setStatus('שומר את הפרופיל בחשבון…');
+  try {
+    await check();
+    if(photo){
+      admitted=true;
+      var photoUser=requireResult(await edit.cloud.uploadAvatar(photo,{style:null,normalized:true,ownerId:edit.account}));
+      outcome=changeName||changePreferences?'PHOTO':'SAVED';
+      await check();
+      publish(photoUser);
+    }
+    if(changeName || changePreferences){
+      await check();
+      admitted=true;
+      var profileUser=requireResult(await edit.cloud.updateProfileForOwner(edit.account,name,changePreferences?preferences:undefined));
+      outcome='SAVED';
+      await check();
+      publish(profileUser);
+    }
+    outcome='SAVED';
+    if(!current())return;
+    setStatus('הפרופיל נשמר בהצלחה.');
+    closeTimer=setTimeout(function () { if(current())closeWizard(); },450);
+  } catch (error) {
+    if(current())setStatus(outcome==='PHOTO'?'שמירת התמונה אושרה. שמירת יתר השינויים לא אושרה.':errorMessage(error),true);
+  } finally {
+    if(currentWizard(generation)){
+      saving=false;
+      busy=false;
+      setMutationDisabled(false);
+    } else if(admitted) void reportRetiredWrite(edit,outcome);
+  }
+}
+
 function el(selector){return modal&&modal.querySelector(selector)}
 function all(selector){return modal?Array.prototype.slice.call(modal.querySelectorAll(selector)):[]}
 function setStatus(message,isError){var node=el('[data-profile-wizard-status]');if(!node)return;node.textContent=message||'';node.setAttribute('role',isError?'alert':'status');node.classList.toggle('error',Boolean(isError))}
@@ -229,11 +358,15 @@ function buildModal(){
   document.body.appendChild(wrapper);return wrapper
 }
 function setStep(next){
-  step=next;var direct=wizardMode==='interests';modal.dataset.profileScene=String(step);modal.dataset.profileMode=wizardMode;all('[data-profile-step]').forEach(function(section){section.hidden=Number(section.dataset.profileStep)!==step});
-  var progress=el('.profile-wizard-progress');if(progress)progress.hidden=direct;all('.profile-wizard-progress li').forEach(function(item,index){if(index+1===step)item.setAttribute('aria-current','step');else item.removeAttribute('aria-current');item.dataset.complete=index+1<step?'true':'false'});
-  var heading=el('#profile-wizard-title');if(heading)heading.textContent=direct?'העדפות ותחומי עניין':'יצירת פרופיל אישי';el('[data-profile-step-label]').textContent=direct?'עריכה ישירה':'שלב '+step+' מתוך 3';
+  step=next;var direct=wizardMode==='interests',account=wizardMode==='account';modal.dataset.profileScene=String(step);modal.dataset.profileMode=wizardMode;all('[data-profile-step]').forEach(function(section){section.hidden=Number(section.dataset.profileStep)!==step});
+  var progress=el('.profile-wizard-progress');if(progress)progress.hidden=direct;all('.profile-wizard-progress li').forEach(function(item,index){item.hidden=account&&index===1;if(index+1===step)item.setAttribute('aria-current','step');else item.removeAttribute('aria-current');item.dataset.complete=index+1<step?'true':'false'});
+  var heading=el('#profile-wizard-title');if(heading)heading.textContent=direct?'העדפות ותחומי עניין':account?'עריכת פרופיל בחשבון':'יצירת פרופיל אישי';
+  el('[data-profile-step-label]').textContent=direct?'עריכה ישירה':account?'שלב '+(step===1?1:2)+' מתוך 2':'שלב '+step+' מתוך 3';
+  el('[data-profile-step="1"] .profile-wizard-privacy').textContent=account?
+    'העיבוד מתבצע במכשיר. בשמירה, רק התמונה שבחרתם תישמר בחשבון ותהיה זמינה בכתובת ציבורית.':
+    'העיבוד והחיתוך מתבצעים במכשיר. רק אם בוחרים ליצור אווטרים, התמונה החתוכה נשלחת לשירות AI. לאחר שמירה תמונת הפרופיל שנבחרה זמינה באמצעות כתובת ציבורית.';
   el('[data-profile-back]').hidden=direct||step===1;el('[data-profile-next]').hidden=direct||step===3;el('[data-profile-save]').hidden=step!==3;el('[data-profile-save]').textContent=direct?'שמירת העדפות':'סיום';el('[data-profile-finish-helper]').hidden=step!==3;el('[data-profile-finish-helper]').textContent=direct?'אפשר לשנות את ההעדפות בכל עת':'אפשר לשנות אחר כך';
-  if(step===1){el('[data-profile-next]').textContent='יצירת אווטרים';el('[data-profile-next]').disabled=!decodedImage&&!onboarding.photo}else if(step===2){el('[data-profile-next]').textContent='המשך';el('[data-profile-next]').disabled=!selectedResult()}
+  if(step===1){el('[data-profile-next]').textContent=account?'המשך בלי להחליף תמונה':'יצירת אווטרים';el('[data-profile-next]').disabled=!account&&!decodedImage&&!onboarding.photo}else if(step===2){el('[data-profile-next]').textContent='המשך';el('[data-profile-next]').disabled=!selectedResult()}
   var details=el('.profile-extra-details');if(details)details.hidden=direct;var finalAvatar=el('.profile-final-avatar');if(direct&&finalAvatar)finalAvatar.hidden=true;syncPhotoActions();setStatus('');if(heading)heading.focus({preventScroll:true})
 }
 function renderStyles(){
@@ -273,7 +406,7 @@ async function handleFile(file){
     if(!imageWidth()||!imageHeight())throw new Error('SOURCE_DECODE');selectedStyle='';onboarding.avatarStyle='';onboarding.photo=null;
     ['[data-profile-zoom]','[data-profile-x]','[data-profile-y]'].forEach(function(selector){el(selector).value=selector.indexOf('zoom')>=0?'1':'0'});
     el('[data-profile-existing-photo]').hidden=true;el('[data-profile-empty]').hidden=true;el('[data-profile-crop-controls]').hidden=false;scheduleCropDraw();el('[data-profile-next]').disabled=false;syncPhotoActions();setStatus('התמונה מוכנה. אפשר לכוון זום ומיקום, להשתמש בתמונה האמיתית או ליצור אווטרים.')
-  }catch(error){if(generation!==sourceGeneration)return;releaseImage();clearResults();el('[data-profile-crop]').getContext('2d').clearRect(0,0,OUTPUT_SIZE,OUTPUT_SIZE);el('[data-profile-empty]').hidden=false;el('[data-profile-crop-controls]').hidden=true;el('[data-profile-next]').disabled=true;var message=/SOURCE_SIZE/.test(String(error.message))?'אפשר לבחור תמונת JPG, PNG או WebP עד 20MB.':'לא הצלחנו לקרוא את התמונה. ודאו שזה קובץ JPG, PNG או WebP תקין.';setStatus(message,true)}
+  }catch(error){if(generation!==sourceGeneration)return;releaseImage();clearResults();el('[data-profile-crop]').getContext('2d').clearRect(0,0,OUTPUT_SIZE,OUTPUT_SIZE);el('[data-profile-empty]').hidden=false;el('[data-profile-crop-controls]').hidden=true;el('[data-profile-next]').disabled=!nativeEdit;var message=/SOURCE_SIZE/.test(String(error.message))?'אפשר לבחור תמונת JPG, PNG או WebP עד 20MB.':'לא הצלחנו לקרוא את התמונה. ודאו שזה קובץ JPG, PNG או WebP תקין.';setStatus(message,true)}
 }
 function collectPreferences(){
   var interests=all('input[name="interests"]:checked').map(function(input){return input.value});onboarding.interestTags=interests.slice();
@@ -281,13 +414,14 @@ function collectPreferences(){
   Object.keys(window.TravelMateUserProfile.travelerGroups).forEach(function(key){var group=window.TravelMateUserProfile.travelerGroups[key];if(group.multi){values[key]=all('[data-traveler-field="'+key+'"]:checked').map(function(input){return input.value});if(key==='exclusions'&&modal.dataset.travelerReset!=='true')values[key]=values[key].concat(traveler.exclusions.filter(function(value){return !Object.prototype.hasOwnProperty.call(group.options,value)}));}else values[key]=el('[data-traveler-field="'+key+'"]').value});
   return window.TravelMateUserProfile.normalizePreferences({pace:el('[name="pace"]').value,activityDensity:el('[name="activityDensity"]').value,transport:el('[name="transport"]').value,tripStyle:el('[name="tripStyle"]').value,interests:interests,learningEnabled:el('[name="learningEnabled"]').checked,profile2:values})
 }
-function setMutationDisabled(disabled){all('button:not([data-profile-wizard-close]),input,select').forEach(function(control){control.disabled=disabled});var close=el('[data-profile-wizard-close]');if(close)close.disabled=saving;el('[data-profile-save]').setAttribute('aria-busy',disabled?'true':'false');if(!disabled){if(wizardMode!=='interests')el('[data-profile-next]').disabled=step===1?(!decodedImage&&!onboarding.photo):!selectedResult();all('[name="avatarStyle"]').forEach(function(input){input.disabled=!styleResults.some(function(item){return item.id===input.value&&item.status==='ready'})});syncPhotoActions();updateOnlineState()}}
+function setMutationDisabled(disabled){all('button:not([data-profile-wizard-close]),input,select').forEach(function(control){control.disabled=disabled});var close=el('[data-profile-wizard-close]');if(close)close.disabled=saving&&!nativeEdit;el('[data-profile-save]').setAttribute('aria-busy',disabled?'true':'false');if(!disabled){if(nativeEdit)el('[data-profile-next]').disabled=step!==1;else if(wizardMode!=='interests')el('[data-profile-next]').disabled=step===1?(!decodedImage&&!onboarding.photo):!selectedResult();all('[name="avatarStyle"]').forEach(function(input){input.disabled=!styleResults.some(function(item){return item.id===input.value&&item.status==='ready'})});syncPhotoActions();updateOnlineState()}}
 async function stillCurrentOwner(expectedOwner){var session=await window.TravelMateCloud.getSession();return session&&session.user&&String(session.user.id)===expectedOwner?session:null}
 async function saveProfileSafely(event){
   event.preventDefault();
   if(busy)return;
   if(navigator.onLine===false){setStatus('כדי לשמור שינויים בפרופיל יש להתחבר לרשת. השינויים לא יישמרו בתור.',true);return}
   if(step!==3)return;
+  if(nativeEdit){await saveAccountProfile(nativeEdit);return;}
   var generation=wizardGeneration,saveOwner=ownerId,displayName=el('[name="displayName"]').value,preferences=collectPreferences();
   busy=true;saving=true;var avatarSaved=false;setMutationDisabled(true);setStatus(wizardMode==='interests'?'שומר את ההעדפות…':'שומר את הפרופיל בחשבון…');
   try{
@@ -307,32 +441,63 @@ async function saveProfileSafely(event){
     session=await stillCurrentOwner(saveOwner);if(!currentWizard(generation)||!session)throw new Error('AUTH_CONTEXT_CHANGED');
     user=profileResult.data&&profileResult.data.user||user;window.dispatchEvent(new CustomEvent('travelmate:profile-change',{detail:{user:user}}));setStatus(profileImageKind==='photo'?'התמונה האמיתית נשמרה בפרופיל.':'הפרופיל נשמר בהצלחה.');closeTimer=setTimeout(function(){if(currentWizard(generation))closeWizard()},450)
   }catch(error){if(currentWizard(generation))setStatus(avatarSaved?'התמונה נשמרה בחשבון המקורי. שמירת ההעדפות לא הושלמה בוודאות; התחברו שוב ובדקו.':errorMessage(error),true)}
-  finally{saving=false;if(currentWizard(generation)){busy=false;setMutationDisabled(false)}}
+  finally{if(currentWizard(generation)){saving=false;busy=false;setMutationDisabled(false)}}
 }
-async function openWizard(button,mode){
+async function openWizard(button,mode,edit){
   if(modal&&!modal.hidden)return;
-  wizardMode=mode==='interests'?'interests':'full';if(modal)delete modal.dataset.travelerReset;
-  if(!modal)modal=buildModal();var generation=++wizardGeneration;opener=button;ownerId='';user=null;busy=true;resetFiles();onboarding={photo:null,avatarStyle:'',interestTags:[]};modal.hidden=false;setMutationDisabled(true);setStatus('טוען את הפרופיל…');var nameField=el('[name="displayName"]').closest('label');nameField.hidden=true;el('[data-profile-step="3"]').insertBefore(nameField,el('[data-profile-preference-fields]'));el('[name="displayName"]').value='';el('[data-profile-preference-fields]').replaceChildren();setStep(wizardMode==='interests'?3:1);setStatus('טוען את הפרופיל…');
+  clearRetiredReceipt();
+  nativeEdit=edit||null;
+  wizardMode=mode==='interests'?'interests':'full';
+  if(edit)wizardMode='account';
+  if(modal)delete modal.dataset.travelerReset;
+  if(!modal)modal=buildModal();var generation=++wizardGeneration;if(edit)edit.generation=generation;opener=button;ownerId='';user=null;busy=true;resetFiles();onboarding={photo:null,avatarStyle:'',interestTags:[]};modal.hidden=false;setMutationDisabled(true);setStatus('טוען את הפרופיל…');var nameField=el('[name="displayName"]').closest('label');nameField.hidden=true;el('[data-profile-step="3"]').insertBefore(nameField,el('[data-profile-preference-fields]'));el('[name="displayName"]').value='';el('[data-profile-preference-fields]').replaceChildren();setStep(wizardMode==='interests'?3:1);setStatus('טוען את הפרופיל…');
+  if(edit){previousModalInert=modal.inert;modal.inert=false;}
   inertSiblings=Array.prototype.slice.call(document.body.children).filter(function(node){return node!==modal}).map(function(node){var state={node:node,inert:node.inert};node.inert=true;return state});
   previousBodyOverflow=document.body.style.overflow;document.body.style.overflow='hidden';
   el('[data-profile-wizard-close]').disabled=false;el('[data-profile-wizard-close]').focus();
   try{
-    var session=await window.TravelMateCloud.getSession();if(!currentWizard(generation))return;if(!session||!session.user)throw new Error('AUTH_REQUIRED');ownerId=String(session.user.id);user=session.user;selectedStyle='';renderPreferences();setStep(wizardMode==='interests'?3:1);if(wizardMode!=='interests')showExistingPhoto(generation)
+    var session=await (edit?boundSession(edit):window.TravelMateCloud.getSession());
+    if(!currentWizard(generation))return;
+    if(edit && !edit.current()){closeWizard(true,false);return;}
+    if(!session?.user)throw new Error('AUTH_REQUIRED');
+    if(edit)edit.lineage=sessionLineage(session,edit.account);
+    ownerId=String(session.user.id);user=session.user;selectedStyle='';renderPreferences();
+    setStep(wizardMode==='interests'?3:1);
+    if(wizardMode==='full')showExistingPhoto(generation)
   }catch(error){if(currentWizard(generation))setStatus('יש להתחבר לחשבון כדי לערוך את הפרופיל.',true)}
   finally{if(currentWizard(generation)){busy=false;if(user)setMutationDisabled(false)}}
 }
-function closeWizard(force){if(!modal||modal.hidden||(saving&&force!==true))return;wizardGeneration+=1;if(closeTimer){clearTimeout(closeTimer);closeTimer=0}busy=false;modal.hidden=true;document.body.style.overflow=previousBodyOverflow;inertSiblings.forEach(function(state){state.node.inert=state.inert});inertSiblings=[];resetFiles();onboarding.interestTags=[];var nameField=el('[name="displayName"]').closest('label');nameField.hidden=true;el('[data-profile-step="3"]').insertBefore(nameField,el('[data-profile-preference-fields]'));el('[name="displayName"]').value='';el('[data-profile-preference-fields]').replaceChildren();ownerId='';user=null;wizardMode='full';if(opener&&document.contains(opener))opener.focus();opener=null}
+function closeWizard(force,restoreFocus){
+  if(!modal||modal.hidden||(saving&&force!==true))return;
+  wizardGeneration+=1;
+  var edit=nativeEdit;
+  if(edit && saving)edit.retiredAt=wizardGeneration;
+  nativeEdit=null;
+  if(edit)modal.inert=previousModalInert;
+  if(closeTimer){clearTimeout(closeTimer);closeTimer=0}
+  busy=false;saving=false;modal.hidden=true;document.body.style.overflow=previousBodyOverflow;
+  inertSiblings.forEach(function(state){state.node.inert=state.inert});inertSiblings=[];
+  resetFiles();onboarding.interestTags=[];
+  var nameField=el('[name="displayName"]').closest('label');
+  nameField.hidden=true;el('[data-profile-step="3"]').insertBefore(nameField,el('[data-profile-preference-fields]'));
+  el('[name="displayName"]').value='';el('[data-profile-preference-fields]').replaceChildren();
+  ownerId='';user=null;wizardMode='full';
+  var focus=opener;
+  opener=null;
+  if(restoreFocus!==false && focus?.isConnected && !focus.closest('[hidden],[inert]'))focus.focus();
+  if(restoreFocus!==false && typeof edit?.onClose==='function')edit.onClose()
+}
 function updateOnlineState(){if(!modal||modal.hidden)return;var offline=navigator.onLine===false;el('[data-profile-save]').disabled=busy||offline||!ownerId;if(offline){generationControllers.forEach(function(controller){controller.abort()});styleResults.forEach(function(item){if(item.status==='pending'){item.status='failed';item.message=generationMessage(new Error('OFFLINE'))}});if(styleResults.length)renderStyles();setStatus(step===2?generationMessage(new Error('OFFLINE')):'כדי לשמור שינויים בפרופיל יש להתחבר לרשת. השינויים לא יישמרו בתור.',false)}else if(styleResults.length)renderStyles()}
 function focusable(){return all('button:not([disabled]):not([hidden]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])').filter(function(node){return!node.closest('[hidden]')&&node.getClientRects().length>0})}
 function onKeydown(event){
-  if(!modal||modal.hidden)return;if(event.key==='Escape'){event.preventDefault();closeWizard();return}if(event.key!=='Tab')return;
+  if(!modal||modal.hidden)return;if(event.key==='Escape'){event.preventDefault();closeWizard(Boolean(nativeEdit));return}if(event.key!=='Tab')return;
   var items=focusable();if(!items.length)return;var first=items[0],last=items[items.length-1];if(items.indexOf(document.activeElement)<0){event.preventDefault();(event.shiftKey?last:first).focus();return}if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
 }
-window.TravelMateProfileWizard=Object.freeze({OUTPUT_SIZE:OUTPUT_SIZE,AVATAR_SIZE:OUTPUT_SIZE,SOURCE_MAX_BYTES:SOURCE_MAX_BYTES,UPLOAD_MAX_BYTES:UPLOAD_MAX_BYTES,STORED_MAX_BYTES:UPLOAD_MAX_BYTES,styles:STYLE_DEFINITIONS,sourceFileCheck:sourceFileCheck,validImageBytes:validImageBytes,boundedBlob:boundedBlob});
+window.TravelMateProfileWizard=Object.freeze({OUTPUT_SIZE:OUTPUT_SIZE,AVATAR_SIZE:OUTPUT_SIZE,SOURCE_MAX_BYTES:SOURCE_MAX_BYTES,UPLOAD_MAX_BYTES:UPLOAD_MAX_BYTES,STORED_MAX_BYTES:UPLOAD_MAX_BYTES,styles:STYLE_DEFINITIONS,openAccountEditor:openAccountEditor,sourceFileCheck:sourceFileCheck,validImageBytes:validImageBytes,boundedBlob:boundedBlob});
 if(typeof document==='undefined')return;
 document.addEventListener('click',function(event){
   var interestsOpen=event.target.closest&&event.target.closest('[data-profile-interests-open]'),open=event.target.closest&&event.target.closest('[data-profile-wizard-open]');if(interestsOpen||open){event.preventDefault();if(window.TravelMateCloud&&window.TravelMateUserProfile)openWizard(interestsOpen||open,interestsOpen?'interests':'full');return}
-  if(!modal||modal.hidden)return;if(event.target===modal||event.target.closest('[data-profile-wizard-close]')){event.preventDefault();closeWizard()}
+  if(!modal||modal.hidden)return;if(event.target===modal||event.target.closest('[data-profile-wizard-close]')){event.preventDefault();closeWizard(Boolean(nativeEdit))}
 });
 document.addEventListener('change',function(event){
   if(!modal||modal.hidden)return;if(event.target.matches('[data-profile-camera],[data-profile-gallery]')){handleFile(event.target.files&&event.target.files[0]);return}
@@ -345,16 +510,30 @@ document.addEventListener('submit',function(event){if(modal&&!modal.hidden&&even
 document.addEventListener('click',async function(event){
   if(!modal||modal.hidden||busy||!ownerId)return;
   if(event.target.closest('[data-traveler-reset]')){all('[data-traveler-field]').forEach(function(input){if(input.type==='checkbox')input.checked=false;else input.value=''});el('[name="pace"]').value='';modal.dataset.travelerReset='true';setStatus('העדפות הנסיעה אופסו בטיוטה בלבד. לחצו סיום לשמירה.');return}
-  var retry=event.target.closest('[data-profile-retry]');if(retry){retryStyles(retry.dataset.profileRetry);return}if(event.target.closest('[data-profile-retry-all]')){retryStyles();return}
+  var retry=event.target.closest('[data-profile-retry]');if(retry){if(!nativeEdit)retryStyles(retry.dataset.profileRetry);return}if(event.target.closest('[data-profile-retry-all]')){if(!nativeEdit)retryStyles();return}
   if(event.target.closest('[data-profile-use-photo]')){await useRealPhoto();return}
-  if(event.target.closest('[data-profile-back]')){if(step===3&&profileImageKind==='photo'){clearPhotoChoice();setStep(1)}else setStep(Math.max(1,step-1));return}
+  if(event.target.closest('[data-profile-back]')){if(nativeEdit){clearPhotoChoice();setStep(1);return}if(step===3&&profileImageKind==='photo'){clearPhotoChoice();setStep(1)}else setStep(Math.max(1,step-1));return}
   if(!event.target.closest('[data-profile-next]'))return;
+  if(nativeEdit){if(step===1){clearPhotoChoice();setStep(3)}return;}
   if(step===1){if(!decodedImage&&!onboarding.photo)return;var generation=wizardGeneration;busy=true;setMutationDisabled(true);setStatus('מכין את התמונה ואת אפשרויות האווטר…');try{await prepareStyles();if(currentWizard(generation)){renderStyles();setStep(2)}}catch(error){if(currentWizard(generation))setStatus(errorMessage(error),true)}finally{if(currentWizard(generation)){busy=false;setMutationDisabled(false)}}}
   else if(step===2&&selectedResult()){profileImageKind='avatar';setStep(3)}
 });
 window.addEventListener('online',updateOnlineState);window.addEventListener('offline',updateOnlineState);
+window.addEventListener('travelmate:account-context-changed',function(event){
+  clearRetiredReceipt();
+  if(nativeEdit && (event.detail?.storageReady===false || !boundAccount(nativeEdit)))closeWizard(true,false);
+});
+window.addEventListener('pagehide',function(){clearRetiredReceipt();if(nativeEdit)closeWizard(true,false)});
 window.addEventListener('travelmate:home-auth',async function(event){
   if(!modal||modal.hidden)return;var generation=wizardGeneration;
+  if(nativeEdit){
+    var edit=nativeEdit;
+    try {
+      if(event.detail?.authenticated && await boundSession(edit))return;
+    } catch (_) {}
+    if(nativeEdit===edit && currentWizard(generation))closeWizard(true,false);
+    return;
+  }
   if(!event.detail||!event.detail.authenticated){closeWizard(true);return}
   try{var session=await stillCurrentOwner(ownerId);if(currentWizard(generation)&&!session)closeWizard(true)}catch(error){if(currentWizard(generation))closeWizard(true)}
 });

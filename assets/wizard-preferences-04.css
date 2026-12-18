@@ -1,0 +1,176 @@
+/* Wizard MATE reuses its existing stylesheet; no second overlay implementation. */
+@import url("trip-intelligence.css");
+/* Screen 04 within the existing Wizard dialog. */
+#modal-destination[data-wizard-stage="preferences"][data-wizard-hero="japan"] .wizard-destination-header{padding:18px;border-radius:20px;background-image:linear-gradient(180deg,#ffffffc9,#ffffffd9),url("wizard-03-japan.webp");background-size:cover;background-position:center 38%}
+#modal-destination .wizard-preferences-04[hidden]{display:none}
+#modal-destination .wizard-preferences-04{display:grid;gap:18px;direction:rtl;color:#102342}
+#modal-destination .wizard-preferences-stage{margin:0;text-align:center;color:#3273b2;font-weight:700;font-size:13px}
+#modal-destination .wizard-preferences-intro{margin:0;text-align:center;color:#697c96}
+#modal-destination .wizard-preferences-context{display:flex;align-items:center;gap:14px;width:100%;min-height:74px;padding:10px 14px;border:1px solid #e0eaf3;border-radius:20px;background:#fff;color:#102342;text-align:right;font:inherit;cursor:pointer}
+#modal-destination .wizard-preferences-context>i{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:#e9f5ff;color:#1682e4;font-size:22px}
+#modal-destination .wizard-preferences-context>span{display:grid;gap:4px}
+#modal-destination .wizard-preferences-context small{color:#71829a}
+#modal-destination .wizard-preferences-thumbnail{display:none}
+#modal-destination[data-wizard-stage="preferences"][data-wizard-hero="japan"] .wizard-preferences-thumbnail{display:block;width:118px;height:62px;margin-inline-start:auto;border-radius:13px;background:url("wizard-03-japan.webp") center/cover}
+#modal-destination .wizard-preferences-04 section{display:grid;gap:9px;padding:14px;border:1px solid #e0eaf3;border-radius:20px;background:#fff}
+#modal-destination .wizard-preferences-04 h3{display:flex;justify-content:space-between;align-items:center;margin:0;font-size:19px}
+#modal-destination .wizard-preferences-04 h3 small,#modal-destination .wizard-preferences-04 section p{font-size:12px;color:#697c96;font-weight:400;margin:0}
+#modal-destination .wizard-preferences-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+#modal-destination .wizard-preferences-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#modal-destination .wizard-preferences-04 :is(.wizard-preferences-grid,.wizard-preferences-options) button{display:grid;place-items:center;gap:7px;min-height:62px;padding:9px 5px;border:1px solid #dbe5f0;border-radius:15px;background:#fafdff;color:#183355;font:inherit;cursor:pointer}
+#modal-destination .wizard-preferences-04 button[aria-pressed="true"]{border-color:#197cf0;background:#e8f3ff;color:#095bb8;box-shadow:inset 0 0 0 1px #197cf0}
+#modal-destination .wizard-preferences-04 button i{font-size:19px;color:#1682e4}
+#modal-destination .wizard-preferences-more summary{min-height:44px;color:#1768bc;cursor:pointer}
+#modal-destination [data-wizard-budget-details] summary{min-height:44px;color:#1768bc;cursor:pointer}
+#modal-destination .wizard-preferences-budget{display:grid;grid-template-columns:minmax(0,2fr) minmax(100px,1fr);gap:10px}
+#modal-destination .wizard-preferences-budget label{display:grid;gap:5px;font-weight:700}
+#modal-destination .wizard-preferences-budget :is(input,select){box-sizing:border-box;width:100%;min-height:46px;padding:6px 10px;border:1px solid #cbdceb;border-radius:11px;background:#fff;color:#173254;font:inherit}
+#modal-destination .wizard-preferences-toggle{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 14px;border:1px solid #e0eaf3;border-radius:16px;background:#fff}
+#modal-destination .wizard-preferences-toggle input{width:23px;height:23px;accent-color:#167bea}
+#modal-destination .wizard-preferences-toggle small{display:block;color:#74849b;font-size:12px}
+#modal-destination [data-wizard-preferences-status]{min-height:1.4em;margin:0;color:#9d3d35}
+#modal-destination .wizard-preferences-actions{display:grid;grid-template-columns:1fr;gap:10px}
+#modal-destination .wizard-preferences-actions button{min-height:54px;border:1px solid #bcd4ed;border-radius:16px;background:#fff;color:#1264c0;font:inherit;font-weight:700;cursor:pointer}
+#modal-destination .wizard-preferences-actions [data-wizard-preferences-continue]{background:#126ced;color:#fff;border-color:#126ced}
+#modal-destination .wizard-preferences-actions button:disabled{opacity:.5;cursor:not-allowed}
+#modal-destination .wizard-preferences-04 :is(button,input,select,summary):focus-visible{outline:3px solid #147bf0;outline-offset:3px}
+@media(max-width:430px){#modal-destination .wizard-preferences-04{gap:11px}#modal-destination .wizard-preferences-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#modal-destination .wizard-preferences-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* C5: approved 3 / 4 / 3 choice rows and theme-safe existing controls. */
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-context,.wizard-preferences-04 section,.wizard-preferences-toggle) {background:var(--tm-w-card);border-color:var(--tm-w-line);color:var(--tm-w-ink)}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-options {grid-template-columns:repeat(3,minmax(0,1fr))}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] [aria-labelledby="wizard-04-companions"] .wizard-preferences-options {grid-template-columns:repeat(4,minmax(0,1fr))}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-grid,.wizard-preferences-options) button {position:relative;min-height:68px;background:var(--tm-w-card);border-color:var(--tm-w-line);color:var(--tm-w-ink);-webkit-text-fill-color:currentColor}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] button[aria-pressed="true"] {background:var(--tm-w-soft);border-color:#087bff;box-shadow:inset 0 0 0 1px #087bff}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(small,.wizard-preferences-intro,.wizard-preferences-stage,section p) {color:var(--tm-w-muted);-webkit-text-fill-color:currentColor}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-budget :is(input,select) {background:var(--tm-w-card);color:var(--tm-w-ink);border-color:var(--tm-w-line);-webkit-text-fill-color:currentColor}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-actions {background:var(--tm-w-bg);padding-top:6px}
+
+html[data-theme="dark"] body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-more,[data-wizard-budget-details]) > summary {color:#8bc4ff;-webkit-text-fill-color:currentColor}
+/* Full-height native preferences retain one internal scroll owner. */
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="preferences"] .destination-modal{height:calc(var(--tm-shell-height) - 16px);max-height:calc(var(--tm-shell-height) - 16px)}
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="preferences"] .wizard-preferences-04{grid-auto-rows:max-content;align-content:start}
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="preferences"] .wizard-preferences-actions{position:static;margin-top:8px;padding-block-end:4px}
+
+/* Approved compact choices, with the existing selection and details owners. */
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-grid,.wizard-preferences-options) button{min-height:60px;gap:5px;padding:8px 4px}
+#modal-destination [data-wizard-interest="nature"],#modal-destination [data-wizard-companion="solo"],#modal-destination [data-wizard-style="economy"],#modal-destination [data-wizard-pace="relaxed"]{--choice-icon:#14865a}
+#modal-destination [data-wizard-interest="food"],#modal-destination [data-wizard-companion="family"]{--choice-icon:#cf7800}
+#modal-destination [data-wizard-interest="culture"],#modal-destination [data-wizard-interest="restful-stay"],#modal-destination [data-wizard-companion="friends"]{--choice-icon:#9850ce}
+#modal-destination [data-wizard-interest="shopping"],#modal-destination [data-wizard-style="luxury"],#modal-destination [data-wizard-pace="active"]{--choice-icon:#db487e}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-grid,.wizard-preferences-options) button i{color:var(--choice-icon,#1682e4);-webkit-text-fill-color:currentColor;line-height:1}
+html[data-theme="dark"] #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-grid,.wizard-preferences-options) button i{filter:brightness(1.35)}
+
+/* Compact choice groups without dropping options or changing the selection owner. */
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 {gap:8px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 section {padding:10px;gap:6px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-context {min-height:62px;padding-block:6px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-grid,.wizard-preferences-options) {gap:6px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] :is(.wizard-preferences-grid,.wizard-preferences-options) button {min-height:52px;gap:3px;padding-block:4px;line-height:1.25}
+
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-stage{display:none}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-destination-header .modal-close span{font-size:18px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 section{padding-block:8px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 :is(.wizard-preferences-grid,.wizard-preferences-options) button{min-height:46px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 :is(.wizard-preferences-grid,.wizard-preferences-options) button[aria-pressed="true"]{box-shadow:inset 0 0 0 1px #1886e8}
+
+/* Compact this step while keeping every choice reachable and the dock in view. */
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="preferences"] .destination-modal {
+  padding: 6px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .destination-modal > .wizard-destination-header {
+  padding: 4px;
+  row-gap: 3px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-destination-header h2 {
+  margin-block-start: 2px;
+  font-size: 24px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-destination-header p {
+  font-size: 13px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-draft-notice {
+  margin-block: 2px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 {
+  gap: 5px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 section {
+  padding: 6px;
+  gap: 4px;
+}
+#modal-destination .wizard-preferences-04 h3 {
+  justify-content: flex-start;
+  gap: 6px;
+  font-size: 17px;
+}
+#modal-destination .wizard-preferences-04 h3 small {
+  margin-inline-start: auto;
+}
+#modal-destination .wizard-preferences-heading-icon {
+  color: #1679dc;
+  font-size: 16px;
+}
+html[data-theme="dark"] #modal-destination .wizard-preferences-heading-icon {
+  color: #86bcff;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-context {
+  min-height: 50px;
+  padding-block: 4px;
+}
+#modal-destination .wizard-preferences-context>i {
+  width: 38px;
+  height: 38px;
+}
+#modal-destination[data-wizard-stage="preferences"][data-wizard-hero="japan"] .wizard-preferences-thumbnail {
+  height: 42px;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-04 :is(.wizard-preferences-grid,.wizard-preferences-options) button {
+  min-height: 44px;
+  padding-block: 3px;
+}
+#modal-destination .wizard-preferences-toggle {
+  min-height: 44px;
+  padding-block: 4px;
+}
+#modal-destination [data-wizard-preferences-status]:empty {
+  display: none;
+}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .destination-modal[data-v12-pilot="destination"] .tm121-dock {
+  margin-block-start: 4px;
+  padding-block: 3px;
+}
+
+/* Night V2 G04: approved switch presentation; native checkbox and draft owner retained. */
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]{appearance:none;position:relative;box-sizing:border-box;flex:0 0 40px;inline-size:40px;block-size:24px;min-block-size:24px;min-inline-size:40px;padding:0;margin:0;border:0;border-radius:999px;background:#b5c3d1;cursor:pointer;order:2}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]::before{content:"";position:absolute;inline-size:18px;block-size:18px;inset-block-start:3px;inset-inline-end:3px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #102d4d35}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]:checked{background:#0879ef}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]:checked::before{inset-inline-end:19px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]:focus-visible{outline:2px solid #1478dd;outline-offset:3px}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]:disabled{cursor:default;opacity:.55}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>span{order:1;flex:1;min-inline-size:0}
+html body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>i{order:0;margin-inline-start:0}
+html[data-theme="dark"] body.home-page #modal-destination[data-wizard-stage="preferences"] .wizard-preferences-toggle>input[type="checkbox"]:not(:checked){background:#647d94}
+
+/* Keep the approved selection mark paired with the native pressed state. */
+#modal-destination .wizard-preferences-04 :is(.wizard-preferences-grid,.wizard-preferences-options) button {
+  position: relative;
+}
+#modal-destination .wizard-preferences-04 :is(.wizard-preferences-grid,.wizard-preferences-options) button[aria-pressed="true"]::after {
+  content: "✓" / "";
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 50%;
+  color: #fff;
+  background: #096fd0;
+  -webkit-text-fill-color: currentColor;
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
+}

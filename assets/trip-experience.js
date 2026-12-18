@@ -1,24 +1,117 @@
 (function () {
   'use strict';
-  if (window.__travelMateTripExperienceLoaded || !/\/trip\//.test(location.pathname.replace(/\\/g, '/'))) return;
+  if (!/\/trip\//.test(location.pathname.replace(/\\/g, '/'))) return;
+  if (!window.TravelMateLocalTextMemories) {
+    window.TravelMateLocalTextMemories = Object.freeze({
+      read: readLocalTextMemories, add: addLocalTextMemory, remove: removeLocalTextMemory
+    });
+  }
+  if (document.currentScript?.dataset?.travelmateMemoryOnly === 'true') return;
+  var fxOnly = document.currentScript?.dataset?.travelmateFxOnly === 'true';
+  if (!window.TravelMateFx) {
+    var budgetFlights = new Map(), budgetRetrievals = new Map(), budgetFailures = new Map(), budgetLease = 0;
+    window.TravelMateFx = Object.freeze({
+      refreshBudget: refreshBudgetRate,
+      retireBudget: function () { budgetLease++; }
+    });
+  }
+  if (fxOnly || window.__travelMateTripExperienceLoaded) return;
   window.__travelMateTripExperienceLoaded = true;
 
   var cloud = window.TravelMateCloud;
+  var legacyBudget = !document.querySelector('#budget[data-v121-budget-route]');
   var lifecycleGeneration = 0;
   var experienceBaseline = null;
-  var experienceAccountId = String(localStorage.getItem('travelmate-active-user') || '');
+  var experienceAccountId = String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '');
   var experienceAvailable = true;
   var state = { trip: null, rate: null, rates: {}, ilsRates: { ILS: 1 }, rateDate: '', rateSource: '', rateSourceUrl: '', rateStale: false, fee: 2.5, expenses: [], budgetCategories: [], memories: [], albumUrl: '', localCurrency: 'EUR', secondaryCurrency: 'ILS', budgetUnlimited: false };
   function escapeHtml(value) { return String(value || '').replace(/[&<>"']/g, function (character) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]; }); }
+  function memoryKey(ownerId, tripId) {
+    return 'travelmate-experience:' + ownerId + ':' + tripId + ':memories';
+  }
+  function memoryRows(key) {
+    const rows = JSON.parse(localStorage.getItem(key) ?? '[]');
+    if (!Array.isArray(rows)) throw new Error('LOCAL_MEMORY_STATE_INVALID');
+    return rows;
+  }
+  function localTextRow(row) {
+    return row?.localTextOnly === true;
+  }
+  function textMemoryScope(scope) {
+    const owner = window.TravelMateNext25Source?.snapshot();
+    const cloud = window.TravelMateCloud;
+    if (!scope || !owner?.userId || owner.userId !== owner.ownerId || owner.userId !== scope.userId || scope.userId.includes(':') ||
+        String(owner.tripId) !== scope.tripId || owner.epoch !== scope.epoch ||
+        new URLSearchParams(location.search).get('id') !== scope.tripId ||
+        cloud?.currentUserId?.() !== scope.userId || !Number.isSafeInteger(scope.generation) ||
+        cloud.currentIdentityGeneration?.() !== scope.generation) return null;
+    const trip = window.TravelMateTripStore?.getTrip(scope.tripId,scope.userId);
+    return trip && String(trip.id) === scope.tripId && trip.ownerId === scope.userId
+      ? memoryKey(scope.userId,scope.tripId) : null;
+  }
+  function readLocalTextMemories(scope) {
+    const key = textMemoryScope(scope);
+    if (!key) throw new Error('LOCAL_MEMORY_UNAVAILABLE');
+    return memoryRows(key).filter(localTextRow);
+  }
+  async function changeLocalTextMemory(scope, isCurrent, change) {
+    const key = textMemoryScope(scope);
+    if (!key || !navigator.locks?.request || !isCurrent()) throw new Error('LOCAL_MEMORY_UNAVAILABLE');
+    // This is the existing per-owner memory mirror. Local text never enters TripStore or its sync queue.
+    return navigator.locks.request(key, () => {
+      if (textMemoryScope(scope) !== key || !isCurrent()) throw new Error('MEMORY_CONTEXT_CHANGED');
+      const bytes = JSON.stringify(change(memoryRows(key)));
+      localStorage.setItem(key, bytes);
+      if (localStorage.getItem(key) !== bytes) throw new Error('LOCAL_MEMORY_SAVE_UNCONFIRMED');
+    });
+  }
+  function addLocalTextMemory(scope, value, isCurrent) {
+    const note = typeof value === 'string' ? value.trim() : '';
+    if (!note || note.length > 500) return Promise.reject(new Error('INVALID_MEMORY_NOTE'));
+    const now = new Date();
+    const memory = {id:crypto.randomUUID(), note, date:now.toISOString(), localDate:localDateValue(now),
+      attachments:[], localTextOnly:true};
+    return changeLocalTextMemory(scope, isCurrent, rows => rows.concat(memory));
+  }
+  function removeLocalTextMemory(scope, id, isCurrent) {
+    return changeLocalTextMemory(scope, isCurrent, rows => {
+      const index = rows.findIndex(row => localTextRow(row) && row.id === id);
+      if (index < 0 || rows.filter(row => row?.id === id).length !== 1 || !Array.isArray(rows[index].attachments) ||
+          rows[index].attachments.length) throw new Error('LOCAL_MEMORY_DELETE_DENIED');
+      return rows.filter((row, at) => at !== index);
+    });
+  }
   function readJson(key, fallback) { try { return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback)); } catch (error) { return fallback; } }
-  function writeJson(key, value) { if (!experienceAvailable || experienceAccountId !== String(localStorage.getItem('travelmate-active-user') || '')) return; try { localStorage.setItem(key, JSON.stringify(value)); } catch (error) {} }
-  function experienceContext() { return { generation: lifecycleGeneration, userId: String(localStorage.getItem('travelmate-active-user') || ''), trip: state.trip }; }
-  function experienceIsCurrent(context) { return experienceAvailable && context.generation === lifecycleGeneration && state.trip && context.trip && String(context.trip.id) === String(state.trip.id) && String(context.trip.ownerId || '') === String(state.trip.ownerId || '') && context.userId === String(localStorage.getItem('travelmate-active-user') || ''); }
+  function writeJson(key, value) {
+    if (!experienceAvailable || experienceAccountId !== experienceContext().userId) return false;
+    try {
+      if (key === storageKey('memories') && Array.isArray(value)) {
+        // Use the same lock as Screen 46 so a concurrent mirror refresh cannot overwrite a note.
+        const context = experienceContext();
+        const canonical = JSON.stringify(value.filter(row => !localTextRow(row)));
+        const merge = () => {
+          if (!experienceIsCurrent(context) || key !== storageKey('memories')) return;
+          const rows = JSON.parse(canonical).concat(memoryRows(key).filter(localTextRow));
+          localStorage.setItem(key, JSON.stringify(rows));
+        };
+        if (navigator.locks?.request) {
+          navigator.locks.request(key, merge).catch(() => {});
+          return true;
+        }
+        merge();
+        return true;
+      }
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (error) { return false; }
+  }
+  function experienceContext() { return { generation: lifecycleGeneration, userId: String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || ''), trip: state.trip }; }
+  function experienceIsCurrent(context) { return experienceAvailable && context.generation === lifecycleGeneration && state.trip && context.trip && String(context.trip.id) === String(state.trip.id) && String(context.trip.ownerId || '') === String(state.trip.ownerId || '') && context.userId === String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || ''); }
   function assertExperienceCurrent(context) { if (!experienceIsCurrent(context)) throw new Error('AUTH_CONTEXT_CHANGED'); }
   function tripId() { return String(state.trip && state.trip.id || new URLSearchParams(location.search).get('id') || location.pathname); }
-  function activeOwnerId() { return String(state.trip && state.trip.ownerId || localStorage.getItem('travelmate-active-user') || ''); }
+  function activeOwnerId() { return String(state.trip && state.trip.ownerId || (window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || ''); }
   function legacyStorageKey(name) { return 'travelmate-experience:' + tripId() + ':' + name; }
-  function storageKey(name) { var owner = activeOwnerId(); return 'travelmate-experience:' + (owner || 'guest') + ':' + tripId() + ':' + name; }
+  function storageKey(name) { var owner = activeOwnerId() || 'guest'; return name === 'memories' ? memoryKey(owner, tripId()) : 'travelmate-experience:' + owner + ':' + tripId() + ':' + name; }
   function legacyMatchesCanonical(name, value) {
     var fields = { 'budget-unlimited': 'budgetUnlimited', 'secondary-currency': 'secondaryCurrency', expenses: 'expenses', 'budget-categories': 'budgetCategories', memories: 'memories', 'album-url': 'photoAlbumUrl', 'currency-fee': 'currencyFee' };
     var field = fields[name];
@@ -27,7 +120,10 @@
   }
   function readExperienceJson(name, fallback) {
     var ownedKey = storageKey(name);
-    if (localStorage.getItem(ownedKey) !== null) return readJson(ownedKey, fallback);
+    if (localStorage.getItem(ownedKey) !== null) {
+      const value = readJson(ownedKey, fallback);
+      return name === 'memories' && Array.isArray(value) ? value.filter(row => !localTextRow(row)) : value;
+    }
     var owner = activeOwnerId();
     var tripOwner = String(state.trip && state.trip.ownerId || '');
     if (!owner || !tripOwner || owner !== tripOwner) return fallback;
@@ -40,158 +136,131 @@
     if (localStorage.getItem(legacyKey) === null) return fallback;
     var value = readJson(legacyKey, fallback);
     if (!legacyMatchesCanonical(name, value)) return fallback;
-    try { localStorage.setItem(ownedKey, JSON.stringify(value)); localStorage.setItem(migrationKey, '1'); } catch (error) {}
+    try {
+      const bytes = JSON.stringify(value);
+      const setMigrated = () => {
+        localStorage.setItem(ownedKey, bytes);
+        localStorage.setItem(migrationKey, '1');
+      };
+      if (name === 'memories' && navigator.locks?.request) {
+        const context = experienceContext();
+        navigator.locks.request(ownedKey, () => {
+          if (experienceIsCurrent(context) && localStorage.getItem(ownedKey) === null) setMigrated();
+        }).catch(() => {});
+      } else setMigrated();
+    } catch (error) {}
     return value;
   }
   function localDateValue(date) { var value = date || new Date(); return value.getFullYear() + '-' + String(value.getMonth() + 1).padStart(2, '0') + '-' + String(value.getDate()).padStart(2, '0'); }
   function selectedReceiptFile(form) { return form.receiptCamera && form.receiptCamera.files[0] || form.receiptFile && form.receiptFile.files[0] || null; }
-  function money(value, currency) { return new Intl.NumberFormat('he-IL', { style: 'currency', currency: currency, maximumFractionDigits: 2 }).format(Number(value || 0)); }
+  function money(value, currency) { return new Intl.NumberFormat('he-IL', { style: 'currency', currency: currency }).format(Number(value || 0)); }
   function currencySymbol(currency) { var part = new Intl.NumberFormat('he-IL', { style: 'currency', currency: currency }).formatToParts(0).find(function (item) { return item.type === 'currency'; }); return part ? part.value : currency; }
   function clean(value) { return String(value || '').replace(/[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}]/gu, '').trim(); }
   function countryCurrency(country) {
-    var value = clean(country).toLowerCase();
-    var groups = {
-      ILS: ['ישראל', 'israel'],
-      CZK: ['צכיה', "צ'כיה", 'הרפובליקה הצכית', 'czechia', 'czech republic'],
-      JPY: ['יפן', 'japan'],
-      GBP: ['בריטניה', 'אנגליה', 'סקוטלנד', 'וויילס', 'united kingdom', 'uk', 'england', 'scotland', 'wales'],
-      CHF: ['שווייץ', 'שוויץ', 'switzerland'],
-      PLN: ['פולין', 'poland'],
-      HUF: ['הונגריה', 'hungary'],
-      TRY: ['טורקיה', 'turkey', 'türkiye'],
-      USD: ['ארצות הברית', 'ארה"ב', 'usa', 'united states'],
-      CAD: ['קנדה', 'canada'],
-      DKK: ['דנמרק', 'denmark'],
-      SEK: ['שוודיה', 'sweden'],
-      NOK: ['נורווגיה', 'norway'],
-      RON: ['רומניה', 'romania'],
-      ISK: ['איסלנד', 'iceland'],
-      AUD: ['אוסטרליה', 'australia'],
-      NZD: ['ניו זילנד', 'new zealand'],
-      CNY: ['סין', 'china'],
-      KRW: ['קוריאה הדרומית', 'דרום קוריאה', 'south korea'],
-      INR: ['הודו', 'india'],
-      THB: ['תאילנד', 'thailand'],
-      MXN: ['מקסיקו', 'mexico'],
-      BRL: ['ברזיל', 'brazil'],
-      ZAR: ['דרום אפריקה', 'south africa']
-    };
-    var code = Object.keys(groups).find(function (currency) { return groups[currency].some(function (name) { return value === name || value.indexOf(name) >= 0; }); });
-    return code || 'EUR';
+    return window.TravelMateCurrencyMetadata.legacyLookup(country) || 'EUR';
   }
   function localFromEuros(euros) { return Number(euros || 0) * Number(state.localCurrency === 'EUR' ? 1 : state.rates[state.localCurrency] || 0); }
   function localRateInIls() { var localRate = state.localCurrency === 'EUR' ? 1 : Number(state.rates[state.localCurrency] || 0); return localRate && state.rate ? state.rate / localRate : 0; }
-  function inferBudget() { var explicit = Number(state.trip && state.trip.budget || String(document.querySelector('[data-budget]') && document.querySelector('[data-budget]').textContent || '').replace(/[^0-9.]/g, '') || 0); if (explicit) return explicit; var text = document.querySelector('.budget-card') && document.querySelector('.budget-card').textContent || document.getElementById('budget') && document.getElementById('budget').textContent || ''; var match = text.match(/מתוך\s*([\d,.]+)\s*€/i) || text.match(/([\d,.]+)\s*€/); return match ? Number(match[1].replace(/,/g, '')) : 0; }
+  function experienceBudgetDeclared(trip) {
+ if(!trip||trip.budgetUnlimited===true||trip.budgetSpecified===false)return false;
+ if(trip.budgetSpecified===true)return typeof trip.budget==='number'&&Number.isFinite(trip.budget)&&trip.budget>=0;
+ return Number(trip.budget||0)>0;
+}
+  function inferBudget() { if (state.trip && state.trip.budgetUnlimited === true) return 0; if (experienceBudgetDeclared(state.trip)) return Number(state.trip.budget); if (state.trip && state.trip.budgetSpecified != null) return 0; var explicit = Number(state.trip && state.trip.budget || String(document.querySelector('[data-budget]') && document.querySelector('[data-budget]').textContent || '').replace(/[^0-9.]/g, '') || 0); if (explicit) return explicit; var text = document.querySelector('.budget-card') && document.querySelector('.budget-card').textContent || document.getElementById('budget') && document.getElementById('budget').textContent || ''; var match = text.match(/מתוך\s*([\d,.]+)\s*€/i) || text.match(/([\d,.]+)\s*€/); return match ? Number(match[1].replace(/,/g, '')) : 0; }
   function toast(message) { var old = document.querySelector('.trip-experience-toast'); if (old) old.remove(); var node = document.createElement('div'); node.className = 'trip-experience-toast'; node.textContent = message; document.body.appendChild(node); setTimeout(function () { node.remove(); }, 2800); }
   function safeExpenses() { return state.expenses.map(function (expense) { var copy = Object.assign({}, expense); delete copy.receiptData; return copy; }); }
-  function saveTripData() {
-    if (!experienceAvailable || !state.trip || experienceAccountId !== String(localStorage.getItem('travelmate-active-user') || '')) return;
-    var draft = Object.assign({}, state.trip, { expenses: safeExpenses(), budgetCategories: state.budgetCategories, memories: state.memories, photoAlbumUrl: state.albumUrl, currencyFee: state.fee, secondaryCurrency: state.secondaryCurrency, budgetUnlimited: state.budgetUnlimited });
-    var store = window.TravelMateTripStore;
-    if (new URLSearchParams(location.search).get('id')) {
-      if (!store || !store.saveTripFields || !experienceBaseline) return;
-      var saved = store.saveTripFields(draft, experienceBaseline, ['expenses', 'budgetCategories', 'memories', 'photoAlbumUrl', 'currencyFee', 'secondaryCurrency', 'budgetUnlimited', 'budget', 'budgetFx'], { userId: experienceAccountId });
-      if (!saved) return;
+  // Inline bytes belong only to the existing owner-scoped local mirror.
+  // Canonical metadata and every cloud save continue to use safeExpenses().
+  function saveTripData(admitCompletion, receiptOnly, albumUrl) {
+    if (!experienceAvailable || !state.trip || experienceAccountId !== String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '')) return;
+    var context = experienceContext(), store = window.TravelMateTripStore;
+    function editedTrip() {
+      if (albumUrl !== undefined) return Object.assign({}, state.trip, { photoAlbumUrl: albumUrl });
+      return Object.assign({}, state.trip, { expenses: safeExpenses(), budgetCategories: state.budgetCategories,
+        memories: state.memories.filter(row => !localTextRow(row)), photoAlbumUrl: state.albumUrl, currencyFee: state.fee,
+        secondaryCurrency: state.secondaryCurrency, budgetUnlimited: state.budgetUnlimited });
+    }
+    var draft = editedTrip(), submitted = JSON.stringify(draft);
+    if (!new URLSearchParams(location.search).get('id')) {
+      state.trip = draft;
+      if (albumUrl !== undefined) { state.albumUrl = albumUrl; return state.trip; }
+      writeJson(storageKey('budget-unlimited'), state.budgetUnlimited);
+      return state.trip;
+    }
+    if (!store || !store.saveTripFields || !experienceBaseline) return;
+    var binding = store.captureEditScope?.(state.trip);
+    var baselineAtSubmit = experienceBaseline;
+    function adopt(saved) {
+      if (!experienceIsCurrent(context) || experienceBaseline !== baselineAtSubmit || JSON.stringify(editedTrip()) !== submitted ||
+          admitCompletion && !admitCompletion() || !saved || String(saved.id) !== String(draft.id) ||
+          String(saved.ownerId || '') !== String(draft.ownerId || '') || binding && !binding.admitted(saved)) {
+        // Falsy means known refusal to the synchronous receipt owner. A write with
+        // an unverified outcome must keep its cleanup intent protected instead.
+        if (receiptOnly) throw new Error('RECEIPT_CANONICAL_SAVE_UNCONFIRMED');
+        return;
+      }
       state.trip = JSON.parse(JSON.stringify(saved));
       experienceBaseline = JSON.parse(JSON.stringify(saved));
-      state.expenses = saved.expenses || []; state.budgetCategories = saved.budgetCategories || state.budgetCategories;
+      if (albumUrl !== undefined) { state.albumUrl = saved.photoAlbumUrl || ''; return state.trip; }
+      state.expenses = state.expenses.some(function (expense) { return expense.receiptData; }) ? localReceiptExpenses(saved.expenses || [], state.expenses) : saved.expenses || [];
+      state.budgetCategories = saved.budgetCategories || state.budgetCategories;
       state.memories = saved.memories || []; state.albumUrl = saved.photoAlbumUrl || '';
       state.fee = saved.currencyFee == null ? state.fee : saved.currencyFee; state.secondaryCurrency = saved.secondaryCurrency || state.secondaryCurrency; state.budgetUnlimited = saved.budgetUnlimited === true;
-    } else { state.trip = draft; }
-    writeJson(storageKey('budget-unlimited'), state.budgetUnlimited);
+      writeJson(storageKey('budget-unlimited'), state.budgetUnlimited);
+      return state.trip;
+    }
+    if (receiptOnly && window.TravelMateCloud?.editTripFields) {
+      if (!binding) throw new Error('RECEIPT_AUTHORITY_UNAVAILABLE');
+      // The owned Budget service stays owner-only. The legacy shared editor may
+      // change expense metadata through the existing verified member-write API.
+      var committed = draft.ownerId === binding.options.userId
+        ? store.commitOwnedExpenses(draft, baselineAtSubmit, binding.options)
+        : store.saveTripFields(draft, baselineAtSubmit, ['expenses'], binding.options);
+      return committed && typeof committed.then === 'function' ? committed.then(adopt) : adopt(committed);
+    }
+    var fields = albumUrl !== undefined ? ['photoAlbumUrl'] : ['expenses', 'budgetCategories', 'memories', 'photoAlbumUrl', 'currencyFee', 'secondaryCurrency', 'budgetUnlimited', 'budgetSpecified', 'budget', 'budgetFx'];
+    var saved = store.saveTripFields(draft, experienceBaseline, fields, binding?.options || {userId:experienceAccountId});
+    return saved && typeof saved.then === 'function' ? saved.then(adopt) : adopt(saved);
   }
 
-  function receiptPath(expenseId, fileName, userId) {
-    var extension = String(fileName || '').split('.').pop().replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 8) || 'bin';
-    return userId + '/receipts/' + encodeURIComponent(tripId()).replace(/%/g, '_') + '/' + String(expenseId) + '-' + Date.now() + '.' + extension;
-  }
-  function receiptDatabase() { return new Promise(function (resolve, reject) { var request = indexedDB.open('travelmate-private-receipts', 1); request.onupgradeneeded = function () { if (!request.result.objectStoreNames.contains('files')) request.result.createObjectStore('files'); }; request.onsuccess = function () { resolve(request.result); }; request.onerror = function () { reject(request.error); }; }); }
-  function receiptLocalKey(expenseId) { return (activeOwnerId() || 'guest') + ':' + tripId() + ':' + String(expenseId); }
-  async function putLocalReceipt(file, expenseId) { var key = receiptLocalKey(expenseId); var database = await receiptDatabase(); await new Promise(function (resolve, reject) { var transaction = database.transaction('files', 'readwrite'); transaction.objectStore('files').put({ blob: file, name: file.name || ('receipt-' + expenseId), type: file.type || 'application/octet-stream', size: file.size || 0, savedAt: Date.now() }, key); transaction.oncomplete = resolve; transaction.onerror = function () { reject(transaction.error); }; }); database.close(); return key; }
-  async function getLocalReceipt(key) { if (!key) return null; var database = await receiptDatabase(); var value = await new Promise(function (resolve, reject) { var request = database.transaction('files').objectStore('files').get(key); request.onsuccess = function () { resolve(request.result || null); }; request.onerror = function () { reject(request.error); }; }); database.close(); return value; }
-  async function deleteLocalReceipt(key) { if (!key) return; var database = await receiptDatabase(); await new Promise(function (resolve) { var transaction = database.transaction('files', 'readwrite'); transaction.objectStore('files').delete(key); transaction.oncomplete = resolve; transaction.onerror = resolve; }); database.close(); }
-  function waitReceiptRetry(delay) { return new Promise(function (resolve) { setTimeout(resolve, delay); }); }
-  async function privateStorageAccess() {
-    var context = experienceContext(); assertExperienceCurrent(context);
-    if (!cloud) throw new Error('STORAGE_CLOUD_UNAVAILABLE');
-    if (cloud.getPrivateStorageSession) { var access = await cloud.getPrivateStorageSession(); assertExperienceCurrent(context); return access; }
-    var client = await cloud.getClient();
-    var session = await cloud.getSession();
-    assertExperienceCurrent(context);
-    if (!session || !session.user) throw new Error('STORAGE_SIGN_IN_REQUIRED');
-    return { client: client, session: session };
-  }
-  async function storePrivateReceipt(file, expenseId, context) {
-    context = context || experienceContext(); assertExperienceCurrent(context);
-    if (!file) throw new Error('RECEIPT_FILE_REQUIRED');
-    var access = await privateStorageAccess();
-    assertExperienceCurrent(context);
-    if (context.userId !== String(access.session.user.id)) throw new Error('AUTH_CONTEXT_CHANGED');
-    var path = receiptPath(expenseId, file.name, access.session.user.id);
-    var result = await access.client.storage.from((window.TRAVELMATE_SUPABASE || {}).documentBucket || 'travel-documents').upload(path, file, { cacheControl: '3600', upsert: false, contentType: 'application/octet-stream' });
-    assertExperienceCurrent(context);
-    if (result.error) throw result.error;
-    return path;
-  }
-  async function storePrivateReceiptWithRetry(file, expenseId) { var context = experienceContext(); var error = null; for (var attempt = 0; attempt < 3; attempt += 1) { assertExperienceCurrent(context); try { return await storePrivateReceipt(file, expenseId, context); } catch (caught) { error = caught; if (/AUTH_CONTEXT_CHANGED|SIGN_IN_REQUIRED|MFA_REQUIRED|CLOUD_UNAVAILABLE/.test(String(caught && (caught.code || caught.message) || ''))) throw caught; if (attempt < 2) await waitReceiptRetry(350 * (attempt + 1)); } } throw error || new Error('RECEIPT_UPLOAD_FAILED'); }
-  async function receiptBlob(expense) {
-    var context = experienceContext(); assertExperienceCurrent(context);
-    if (expense && expense.receiptLocalKey) { var local = await getLocalReceipt(expense.receiptLocalKey); assertExperienceCurrent(context); if (local && local.blob) return local.blob; }
-    if (expense && expense.receiptPath && cloud) {
-      var access = await privateStorageAccess();
-      assertExperienceCurrent(context);
-      var result = await access.client.storage.from((window.TRAVELMATE_SUPABASE || {}).documentBucket || 'travel-documents').download(expense.receiptPath);
-      if (result.error) throw result.error;
-      return result.data;
-    }
-    if (expense && expense.receiptData) return fetch(expense.receiptData).then(function (response) { return response.blob(); });
-    return null;
-  }
-  async function removePrivateReceipt(expense) {
-    var context = experienceContext(); assertExperienceCurrent(context);
-    if (!expense) return;
-    if (expense.receiptPath && cloud) { var access = await privateStorageAccess(); assertExperienceCurrent(context); var result = await access.client.storage.from((window.TRAVELMATE_SUPABASE || {}).documentBucket || 'travel-documents').remove([expense.receiptPath]); assertExperienceCurrent(context); if (result.error) throw result.error; }
-    if (expense.receiptLocalKey) await deleteLocalReceipt(expense.receiptLocalKey);
-  }
-  async function migrateInlineReceipts() {
+  async function admitExperienceEdit(albumUrl) {
     var context = experienceContext();
-    var changed = false;
-    for (var index = 0; index < state.expenses.length; index += 1) {
-      var expense = state.expenses[index];
-      if (!expense.receiptData || expense.receiptPath) continue;
-      try {
-        var blob = await fetch(expense.receiptData).then(function (response) { return response.blob(); });
-        if (!experienceIsCurrent(context)) return;
-        var file = new File([blob], expense.receiptName || ('receipt-' + expense.id), { type: expense.receiptType || blob.type || 'application/octet-stream' });
-        expense.receiptPath = await storePrivateReceiptWithRetry(file, expense.id);
-        if (!experienceIsCurrent(context)) return;
-        delete expense.receiptData;
-        changed = true;
-      } catch (error) { if (!experienceIsCurrent(context)) return; console.warn('TravelMate receipt migration deferred', error); }
+    try {
+      if (await saveTripData(null, false, albumUrl)) return experienceIsCurrent(context);
+    } catch (error) {
+      if (!experienceIsCurrent(context)) return false;
     }
-    if (changed) { writeJson(storageKey('expenses'), state.expenses); saveTripData(); renderExpenseList(); }
+    if (experienceIsCurrent(context)) toast('השמירה לא אושרה. אפשר לבדוק את העריכה לפני ניסיון נוסף.');
+    return false;
   }
-  async function syncPendingReceipts() {
+
+  var pendingAlbumEdit = null;
+  async function saveAlbumLink(url) {
     var context = experienceContext();
-    var changed = false;
-    for (var index = 0; index < state.expenses.length; index += 1) {
-      var expense = state.expenses[index];
-      if (!expense.receiptPending || !expense.receiptLocalKey) continue;
-      try {
-        var local = await getLocalReceipt(expense.receiptLocalKey); if (!local || !local.blob) continue;
-        if (!experienceIsCurrent(context)) return;
-        var file = new File([local.blob], local.name || expense.receiptName || ('receipt-' + expense.id), { type: local.type || expense.receiptType || 'application/octet-stream' });
-        var previousPath = expense.receiptPath || '';
-        expense.receiptPath = await storePrivateReceiptWithRetry(file, expense.id);
-        if (!experienceIsCurrent(context)) return;
-        expense.receiptPending = false;
-        await deleteLocalReceipt(expense.receiptLocalKey); delete expense.receiptLocalKey;
-        if (!experienceIsCurrent(context)) return;
-        if (previousPath && previousPath !== expense.receiptPath) removePrivateReceipt({ receiptPath: previousPath }).catch(function () {});
-        changed = true;
-      } catch (error) { if (!experienceIsCurrent(context)) return; console.warn('TravelMate receipt sync deferred', error && error.message || error); }
+    if (!experienceIsCurrent(context) || (pendingAlbumEdit && experienceIsCurrent(pendingAlbumEdit))) return false;
+    pendingAlbumEdit = context;
+    try {
+      if (!await admitExperienceEdit(url) || !experienceIsCurrent(context)) return false;
+      writeJson(storageKey('album-url'), state.albumUrl);
+      renderAlbumActions();
+      renderSummary();
+      return true;
+    } finally {
+      if (pendingAlbumEdit === context) pendingAlbumEdit = null;
     }
-    if (changed) { writeJson(storageKey('expenses'), state.expenses); saveTripData(); renderExpenseList(); }
+  }
+
+  // The receipt service owns construction of expense-scoped storage paths.
+  var receiptService = window.TravelMateExpenseService?.create({
+    state: state, cloud: cloud, experienceContext: experienceContext, experienceIsCurrent: experienceIsCurrent,
+    tripId: tripId, activeOwnerId: activeOwnerId, storageKey: storageKey, saveTripData: function () { return saveTripData(null, true); },
+    adoptTrip: function (trip) { experienceBaseline = JSON.parse(JSON.stringify(trip)); },
+    writeJson: writeJson, renderExpenseList: renderExpenseList
+  });
+  var { privateStorageAccess, receiptBlob, persistReceiptRemoval,
+    migrateInlineReceipts, syncPendingReceipts, flushReceiptCleanup } = receiptService || {};
+  function localReceiptExpenses(expenses, previous) {
+    return receiptService ? receiptService.localReceiptExpenses(expenses, previous) : expenses;
   }
 
   function setupCollapsibleSections() {
@@ -225,55 +294,170 @@
     } finally { if (timer) clearTimeout(timer); }
   }
   function applyCachedRates(cached, stale) {
-    state.rates = cached.rates || { ILS: Number(cached.rate) };
-    state.ilsRates = cached.ilsRates || state.ilsRates;
-    state.rate = Number(cached.rate || state.rates.ILS);
-    state.rateDate = cached.date || '';
-    state.rateSource = cached.source || 'ECB דרך Frankfurter';
-    state.rateSourceUrl = cached.sourceUrl || 'https://frankfurter.dev/';
-    state.rateStale = Boolean(stale);
+    state.rates = cached?.rates || {};
+    state.ilsRates = { ILS: 1 };
+    state.rate = cached?.rates.ILS ?? null;
+    state.rateDate = cached?.date || '';
+    state.rateSource = cached?.source || '';
+    var trustedLinks = ['https://www.exchangerate-api.com/docs/free','https://www.exchangerate-api.com/','https://frankfurter.dev/'];
+    state.rateSourceUrl = trustedLinks.includes(cached?.sourceUrl) ? cached.sourceUrl : '';
+    state.rateRetrievedAt = cached?.savedAt ?? null;
+    state.rateStale = Boolean(cached && stale);
+    state.rateEstimated = Boolean(cached && (stale || Date.now() - cached.savedAt >= 43200000 ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)));
+    state.rateUnavailable = !cached;
   }
   async function loadRate() {
-    state.rateUnavailable = false;
-    var cacheKey = 'travelmate-eur-rates:' + state.localCurrency;
+    if (typeof legacyBudget !== 'undefined' && !legacyBudget && document.body?.dataset.tripView === 'budget') {
+      return window.TravelMateFx.refreshBudget();
+    }
+    return loadCanonicalRate(null);
+  }
+  async function loadCanonicalRate(consumer) {
+    var scope = consumer ? consumer.scope : state.trip, code = consumer ? consumer.code : state.localCurrency;
+    var route = typeof location === 'undefined' ? null : location.href;
+    var running = consumer ? budgetFlights.get(code) : state.rateRequest;
+    if (running && running.scope === scope) return running.promise;
+    if (consumer && running) {
+      // Retired requests cannot publish. Wait for their transport before using the same currency again.
+      await running.promise;
+      if (consumer.current()) return loadCanonicalRate(consumer);
+      return;
+    }
+    function stillCurrent() {
+      if (consumer) return consumer.current();
+      return state.trip === scope && state.localCurrency === code && (route === null || location.href === route) &&
+        (typeof experienceAvailable === 'undefined' || (experienceAvailable && experienceAccountId === experienceContext().userId));
+    }
+    function present(q, estimated) {
+      if (!stillCurrent()) return;
+      if (consumer) return;
+      applyCachedRates(q, q && rateIsStale(ratePublishedAt(q.date), Date.now()));
+      if (q && estimated) state.rateEstimated = true;
+      renderCurrency(!q);
+      renderCurrencyConverter();
+    }
+    var cacheKey = 'travelmate-eur-rates:' + code;
     var cached = readJson(cacheKey, null);
-    if (cached && Number(cached.rate) > 0 && Date.now() - Number(cached.savedAt || 0) < 43200000) { applyCachedRates(cached, false); renderCurrency(); renderCurrencyConverter(); return; }
-    try {
-      var symbols = ['ILS','USD','GBP','JPY','CHF','CZK','PLN','HUF','RON','CAD','AUD','NZD','DKK','SEK','NOK','TRY','CNY','KRW','INR','THB','MXN','BRL','ZAR',state.localCurrency].filter(function (item, index, list) { return item !== 'EUR' && list.indexOf(item) === index; }).join(',');
-      var data;
-      try {
-        var fallback = await fetchRateJson('https://open.er-api.com/v6/latest/EUR', 6500);
-        if (!fallback.rates || !Number(fallback.rates.ILS)) throw new Error('invalid-exchangerate-rate');
-        data = { rates: fallback.rates, date: fallback.time_last_update_utc || '' };
-        state.rateSource = 'ExchangeRate-API'; state.rateSourceUrl = 'https://www.exchangerate-api.com/docs/free';
-      } catch (primaryError) {
+    if (!validQuote(cached, Date.now(), code)) cached = null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return present(cached, true);
+    if (cached && Date.now() - cached.savedAt < 43200000 && !rateIsStale(ratePublishedAt(cached.date), Date.now())) {
+      return present(cached, false);
+    }
+    // A recent retrieval can contain an old publication. Keep request throttling and freshness separate.
+    var previousRetrieval = consumer ? budgetRetrievals.get(code) : state.rateRetrievedAt;
+    if (cached && Date.now() - cached.savedAt < 43200000 && previousRetrieval === cached.savedAt && !consumer?.reconnected) {
+      return present(cached, true);
+    }
+    var failed = consumer && budgetFailures.get(code);
+    if (failed && failed.scope === scope && !consumer.reconnected && Date.now() < failed.retryAt) return;
+    var request = { scope:scope, promise:refresh() };
+    if (consumer) budgetFlights.set(code, request);
+    else state.rateRequest = request;
+    try { await request.promise; }
+    finally {
+      if (consumer) budgetFlights.delete(code);
+      else if (state.rateRequest === request) state.rateRequest = null;
+    }
+    async function refresh() {
+      var symbols = ['ILS','USD','GBP','JPY','CHF','CZK','PLN','HUF','RON','CAD','AUD','NZD','DKK','SEK','NOK','TRY','CNY','KRW','INR','THB','MXN','BRL','ZAR',code].filter(function (item, index, list) { return item !== 'EUR' && list.indexOf(item) === index; }).join(',');
+      var providers = [
+        ['https://open.er-api.com/v6/latest/EUR','ExchangeRate-API','https://www.exchangerate-api.com/docs/free'],
+        ['https://api.exchangerate-api.com/v4/latest/EUR','ExchangeRate-API','https://www.exchangerate-api.com/'],
+        ['https://api.frankfurter.dev/v1/latest?base=EUR&symbols=' + encodeURIComponent(symbols),'ECB דרך Frankfurter','https://frankfurter.dev/']
+      ];
+      var best = cached, fetched = false;
+      for (var [url, source, sourceUrl] of providers) {
+        if (!stillCurrent()) return;
+        if (consumer && typeof navigator !== 'undefined' && navigator.onLine === false) break;
         try {
-          var lastFallback = await fetchRateJson('https://api.exchangerate-api.com/v4/latest/EUR', 6500);
-          if (!lastFallback.rates || !Number(lastFallback.rates.ILS)) throw primaryError;
-          data = { rates: lastFallback.rates, date: lastFallback.date || '' };
-          state.rateSource = 'ExchangeRate-API'; state.rateSourceUrl = 'https://www.exchangerate-api.com/';
-        } catch (fallbackError) {
-          data = await fetchRateJson('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=' + encodeURIComponent(symbols), 6500);
-          if (!data.rates || !Number(data.rates.ILS)) throw fallbackError;
-          state.rateSource = 'ECB דרך Frankfurter'; state.rateSourceUrl = 'https://frankfurter.dev/';
+          var data = await fetchRateJson(url, 6500);
+          var openEndpoint = url.includes('open.er-api.com');
+          if (openEndpoint && data.result !== 'success') continue;
+          var base = openEndpoint ? data.base_code : data.base;
+          var publication = openEndpoint ? data.time_last_update_utc : data.date;
+          var q = { base:base, rate:data.rates?.ILS, rates:data.rates, date:publication, source:source, sourceUrl:sourceUrl, savedAt:Date.now() };
+          if (base !== 'EUR' || !validQuote(q, q.savedAt, code) ||
+              (openEndpoint && data.time_last_update_unix != null &&
+                data.time_last_update_unix * 1000 !== ratePublishedAt(publication))) continue;
+          if (!best || ratePublishedAt(q.date) >= ratePublishedAt(best.date)) { best = q; fetched = true; }
+          if (!rateIsStale(ratePublishedAt(best.date), q.savedAt)) break;
+        } catch (error) { /* Try the next existing provider. */ }
+      }
+      if (!stillCurrent()) return;
+      if (consumer) {
+        if (fetched) budgetFailures.delete(code);
+        else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          budgetFailures.set(code, {scope:scope, retryAt:Date.now()+30000});
+        }
+        if (best && (fetched || typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          budgetRetrievals.set(code, best.savedAt);
         }
       }
-      state.rates = data.rates; state.rate = Number(data.rates.ILS); state.rateDate = data.date || ''; state.rateStale = false;
-      Object.keys(data.rates).forEach(function (code) { if (Number(data.rates[code])) state.ilsRates[code] = state.rate / Number(data.rates[code]); });
-      writeJson(cacheKey, { rate: state.rate, rates: state.rates, ilsRates: state.ilsRates, source: state.rateSource, sourceUrl: state.rateSourceUrl, date: state.rateDate, savedAt: Date.now() }); renderCurrency(); renderCurrencyConverter();
-    } catch (error) {
-      if (cached && Number(cached.rate) > 0) {
-        applyCachedRates(cached, true);
-        renderCurrency();
-        renderCurrencyConverter();
-      } else if (!state.rate) {
-        state.rateUnavailable = true;
-        renderCurrency(true);
-        renderCurrencyConverter();
+      if (fetched && (consumer ? consumer.save(cacheKey, best) : writeJson(cacheKey, best))) {
+        window.dispatchEvent(new Event('travelmate:currency-rates-updated'));
       }
+      present(best, !fetched);
     }
   }
-  function currencyRateInIls(code) { if (code === 'ILS') return 1; if (state.ilsRates[code]) return Number(state.ilsRates[code]); if (code === 'EUR') return Number(state.rate || 0); return state.rate && state.rates[code] ? Number(state.rate) / Number(state.rates[code]) : 0; }
+  function ratePublishedAt(date) {
+    if (typeof date !== 'string') return NaN;
+    var ms = Date.parse(date);
+    if (!Number.isFinite(ms)) return NaN;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return new Date(ms).toISOString().slice(0, 10) === date ? ms : NaN;
+    var utc = new Date(ms).toUTCString();
+    return date === utc || date === utc.replace(/ GMT$/, ' +0000') || date === new Date(ms).toISOString() ? ms : NaN;
+  }
+  function rateIsStale(publishedAt, now) {
+    return Math.floor(now / 86400000) - Math.floor(publishedAt / 86400000) > 7;
+  }
+  function validQuote(q, now, code) {
+    var published = ratePublishedAt(q?.date);
+    return q && (q.base == null || q.base === 'EUR') && Number.isFinite(q.savedAt) && q.savedAt <= now &&
+      Number.isFinite(published) && published <= q.savedAt && typeof q.source === 'string' && q.source.trim() &&
+      q.rates && typeof q.rates === 'object' && !Array.isArray(q.rates) && Object.hasOwn(q.rates, 'ILS') &&
+      (!Object.hasOwn(q.rates, 'EUR') || q.rates.EUR === 1) &&
+      (code === 'EUR' || Object.hasOwn(q.rates, code)) &&
+      Object.entries(q.rates).every(([code, value]) => /^[A-Z]{3}$/.test(code) && Number.isFinite(value) && value > 0);
+  }
+  function refreshBudgetRate(reconnected) {
+    var reader = window.TravelMateBudgetRead;
+    var scope = reader?.context();
+    if (document.body?.dataset.tripView !== 'budget' || !scope) { budgetLease++; return; }
+    var snapshot = reader.snapshot();
+    var code = snapshot?.localCurrency || snapshot?.currency;
+    if (!/^[A-Z]{3}$/.test(code || '')) return;
+    var route = location.pathname + location.search, lease = budgetLease;
+    function current() {
+      return lease === budgetLease && document.body?.dataset.tripView === 'budget' &&
+        route === location.pathname + location.search && reader.same(scope, reader.context());
+    }
+    return loadCanonicalRate({
+      scope: JSON.stringify([lease, scope.ownerId, scope.userId, scope.tripId, scope.epoch, scope.generation, route, code]),
+      code: code,
+      reconnected: reconnected === true,
+      current: current,
+      save: function (key, quote) {
+        if (!current()) return false;
+        try { localStorage.setItem(key, JSON.stringify(quote)); return true; }
+        catch (error) { return false; }
+      }
+    });
+  }
+
+  function positiveFxRate(value) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return 0;
+    var rate = Number(value);
+    return Number.isFinite(rate) && rate > 0 ? rate : 0;
+  }
+  function currencyRateInIls(code) {
+    if (code === 'ILS') return 1;
+    if (Object.hasOwn(state.ilsRates, code)) return positiveFxRate(state.ilsRates[code]);
+    var base = positiveFxRate(state.rate);
+    if (code === 'EUR') return base;
+    var currencyRate = positiveFxRate(state.rates[code]);
+    return currencyRate ? positiveFxRate(base / currencyRate) : 0;
+  }
   function convertCurrency(amount, from, to) { if (from === to) return Number(amount || 0); var fromRate = currencyRateInIls(from); var toRate = currencyRateInIls(to); return fromRate && toRate ? Number(amount || 0) * fromRate / toRate : 0; }
   function currencyConversionReady(from, to) { return from === to || Boolean(currencyRateInIls(from) && currencyRateInIls(to)); }
   function secondaryMoneyFromEuros(euros) {
@@ -302,6 +486,7 @@
     });
   }
   function renderLocalBudgetTotals() {
+    if (!legacyBudget) return;
     document.querySelectorAll('[data-budget]').forEach(function (node) {
       if (!node.dataset.euroAmount) {
         var raw = Number(String(node.textContent || '').replace(/[^0-9.]/g, ''));
@@ -331,31 +516,39 @@
     catch (error) { return new Date(parsed).toISOString().slice(0, 10); }
   }
   function renderCurrency(failed) {
+    if (!legacyBudget) return;
     document.querySelectorAll('[data-currency-insight]').forEach(function (host) {
       var amount = Number(host.dataset.euros || 0);
       var unlimitedBudget = state.budgetUnlimited && Boolean(host.closest('#budget, .budget-card'));
       if (unlimitedBudget) amount = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
       var localAmount = state.localCurrency === 'EUR' ? amount : localFromEuros(amount);
       var localRate = localRateInIls();
-      host.innerHTML = state.rate && (state.localCurrency === 'EUR' || localAmount) ? '<div><span><b>' + money(localAmount, state.localCurrency) + '</b> · כ־' + money(shekels(amount), 'ILS') + ' כולל עמלת המרה של ' + state.fee.toLocaleString('he-IL') + '%</span><small>המטבע המקומי: ' + state.localCurrency + ' · ' + (localRate ? money(1, state.localCurrency) + ' = ₪' + localRate.toFixed(4) + ' · ' : '') + (state.rateStale ? 'שער שמור מהמכשיר · ' : '') + escapeHtml(formatRateDate(state.rateDate)) + ' · <a href="' + escapeHtml(state.rateSourceUrl || 'https://frankfurter.dev/') + '" target="_blank" rel="noopener">' + escapeHtml(state.rateSource || 'מקור שערי המטבע') + '</a></small></div><button type="button" data-fee-edit>שינוי עמלה</button>' : '<div><span>' + (failed ? 'לא ניתן לעדכן את שער המטבע כרגע' : 'מעדכן את שער המטבע המקומי…') + '</span><small>התקציב המקורי נשמר בבטחה עד לעדכון השער</small></div>';
+      host.innerHTML = state.rate && (state.localCurrency === 'EUR' || localAmount) ? '<div><span><b>' + money(localAmount, state.localCurrency) + '</b> · כ־' + money(shekels(amount), 'ILS') + ' כולל עמלת המרה של ' + state.fee.toLocaleString('he-IL') + '%</span><small>המטבע המקומי: ' + state.localCurrency + ' · ' + (localRate ? money(1, state.localCurrency) + ' = ₪' + localRate.toFixed(4) + ' · ' : '') + (state.rateStale ? 'אומדן ישן מ־7 ימים · ' : state.rateEstimated ? 'אומדן משער שמור · ' : '') + escapeHtml(formatRateDate(state.rateDate)) + ' · <a href="' + escapeHtml(state.rateSourceUrl || 'https://frankfurter.dev/') + '" target="_blank" rel="noopener">' + escapeHtml(state.rateSource || 'מקור שערי המטבע') + '</a></small></div><button type="button" data-fee-edit>שינוי עמלה</button>' : '<div><span>' + (failed ? 'לא ניתן לעדכן את שער המטבע כרגע' : 'מעדכן את שער המטבע המקומי…') + '</span><small>התקציב המקורי נשמר בבטחה עד לעדכון השער</small></div>';
       if (unlimitedBudget && host.querySelector('div>span')) host.querySelector('div>span').innerHTML = '<b>ללא הגבלה</b> · מעקב הוצאות פעיל';
       var button = host.querySelector('[data-fee-edit]'); if (button) button.onclick = editFee;
     }); renderLocalBudgetTotals(); updateTotalBudgetEditor(); renderBudgetCategoryIls(); renderExpenseList();
   }
-  function editFee() { var value = prompt('מה עמלת ההמרה של הכרטיס שלך באחוזים?', String(state.fee)); if (value === null) return; var fee = Number(String(value).replace(',', '.')); if (!Number.isFinite(fee) || fee < 0 || fee > 20) return toast('יש להזין עמלה בין 0% ל־20%.'); state.fee = fee; writeJson(storageKey('currency-fee'), fee); saveTripData(); renderCurrency(); }
+  async function editFee() { var value = prompt('מה עמלת ההמרה של הכרטיס שלך באחוזים?', String(state.fee)); if (value === null) return; var fee = Number(String(value).replace(',', '.')); if (!Number.isFinite(fee) || fee < 0 || fee > 20) return toast('יש להזין עמלה בין 0% ל־20%.'); state.fee = fee; if (!await admitExperienceEdit()) return; writeJson(storageKey('currency-fee'), fee); renderCurrency(); }
   function injectCurrencyCards() {
-    var budget = inferBudget(); if (state.trip.budget == null) state.trip.budget = budget;
+    var budget = inferBudget(); if (state.trip.budget == null && state.trip.budgetSpecified == null && state.trip.budgetUnlimited !== true) state.trip.budget = budget;
     document.querySelectorAll('.budget-card:not(.overview-status-card)').forEach(function (card) { if (card.querySelector('[data-currency-insight]')) return; var cardText = card.textContent || ''; var amountMatch = cardText.match(/€\s*([\d,.]+)/) || cardText.match(/([\d,.]+)\s*€/); var cardAmount = amountMatch ? Number(amountMatch[1].replace(/,/g, '')) : budget; var host = document.createElement('div'); host.className = 'currency-insight compact'; host.dataset.currencyInsight = ''; host.dataset.euros = String(cardAmount); card.appendChild(host); });
     var section = document.getElementById('budget'); if (section && !section.querySelector(':scope > [data-currency-insight]')) { var host = document.createElement('div'); host.className = 'currency-insight'; host.dataset.currencyInsight = ''; host.dataset.euros = String(budget); var head = section.querySelector('.section-head'); if (head) head.insertAdjacentElement('afterend', host); else section.prepend(host); } renderCurrency(); createTotalBudgetEditor();
   }
 
   function budgetEditorEuros(localValue) {
-    if (String(localValue).trim() === '') return null;
+    if (typeof localValue !== 'number' && (typeof localValue !== 'string' || !localValue.trim())) return null;
     var amount = Number(localValue);
     if (!Number.isFinite(amount) || amount < 0) return null;
-    if (state.localCurrency === 'EUR') return amount;
-    var rate = Number(state.rates[state.localCurrency]);
-    if (!Number.isFinite(rate) || rate <= 0 || !String(state.rateDate || '').trim() || !Number.isFinite(Date.parse(state.rateDate)) || !String(state.rateSource || '').trim()) return null;
+    if (state.localCurrency === 'EUR' || amount === 0) return amount;
+    var rawRate = state.rates?.[state.localCurrency];
+    if (typeof rawRate !== 'number' && (typeof rawRate !== 'string' || !rawRate.trim())) return null;
+    var rate = Number(rawRate);
+    var quotedAt = typeof state.rateDate === 'string' ? Date.parse(state.rateDate) : NaN;
+    if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(quotedAt) || quotedAt > Date.now() ||
+        Math.floor(Date.now() / 86400000) - Math.floor(quotedAt / 86400000) > 7 ||
+        !Number.isFinite(state.rateRetrievedAt) || state.rateRetrievedAt > Date.now() || Date.now() - state.rateRetrievedAt >= 43200000 ||
+        state.rateEstimated || (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        typeof state.rateSource !== 'string' || !state.rateSource.trim()) return null;
     var euros = amount / rate;
     return Number.isFinite(euros) ? euros : null;
   }
@@ -367,7 +560,7 @@
     var modePicker = document.createElement('fieldset'); modePicker.className = 'budget-limit-mode';
     modePicker.innerHTML = '<legend>\u05e1\u05d5\u05d2 \u05d4\u05ea\u05e7\u05e6\u05d9\u05d1</legend><label><input type="radio" name="budgetMode" value="limited"><span><i class="fa-solid fa-wallet"></i><b>\u05ea\u05e7\u05e6\u05d9\u05d1 \u05de\u05d5\u05d2\u05d3\u05e8</b><small>\u05de\u05e2\u05e7\u05d1 \u05d0\u05d7\u05e8 \u05d1\u05d9\u05e6\u05d5\u05e2 \u05de\u05d5\u05dc \u05e1\u05db\u05d5\u05dd \u05d9\u05e2\u05d3</small></span></label><label><input type="radio" name="budgetMode" value="unlimited"><span><i class="fa-solid fa-infinity"></i><b>\u05dc\u05dc\u05d0 \u05d4\u05d2\u05d1\u05dc\u05d4</b><small>\u05d4\u05e1\u05db\u05d5\u05dd \u05d4\u05de\u05e6\u05d8\u05d1\u05e8 \u05e2\u05d5\u05dc\u05d4 \u05e2\u05dd \u05db\u05dc \u05d4\u05d5\u05e6\u05d0\u05d4</small></span></label>';
     form.prepend(modePicker);
-    var euros = Number(state.trip.budget || inferBudget()); form.total.value = Math.round(state.localCurrency === 'EUR' ? euros : localFromEuros(euros));
+    var euros = experienceBudgetDeclared(state.trip) ? Number(state.trip.budget) : Number(state.trip.budget || inferBudget()); form.total.value = Math.round(state.localCurrency === 'EUR' ? euros : localFromEuros(euros));
     var settingsToggle = document.createElement('button'); settingsToggle.type = 'button'; settingsToggle.className = 'budget-settings-toggle'; settingsToggle.innerHTML = '<i class="fa-solid fa-sliders"></i><span>הגדרות תקציב</span><i class="fa-solid fa-chevron-down"></i>';
     var compactBudget = Boolean(window.matchMedia && window.matchMedia('(max-width:620px)').matches); form.hidden = compactBudget; settingsToggle.hidden = !compactBudget; settingsToggle.setAttribute('aria-expanded', String(!compactBudget)); settingsToggle.onclick = function () { form.hidden = !form.hidden; settingsToggle.setAttribute('aria-expanded', String(!form.hidden)); settingsToggle.classList.toggle('open', !form.hidden); if (!form.hidden) form.querySelector('input:not([type="radio"])').focus(); };
     hero.append(settingsToggle, form);
@@ -376,7 +569,30 @@
     form.addEventListener('change', function (event) { if (event.target.name === 'budgetMode') applyBudgetMode(); });
     form.onsubmit = function (event) {
       event.preventDefault();
-      if (!experienceAvailable || !state.trip || experienceAccountId !== String(localStorage.getItem('travelmate-active-user') || '')) return;
+      if (form.budgetPending || !experienceAvailable || !state.trip || experienceAccountId !== String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '')) return;
+      var saveIdentity = JSON.stringify([experienceAccountId, state.trip.ownerId || '', String(state.trip.id || '')]);
+      var uncertainMessage = 'לא ניתן לאשר שהתקציב נשמר. השליחה החוזרת נעצרה כדי לא לשנות שמירה שתוצאתה אינה ודאית.';
+      if (form.budgetUncertainSaves && form.budgetUncertainSaves.has(saveIdentity)) { toast(uncertainMessage); return; }
+      var editingTrip = state.trip, editingAccount = experienceAccountId, priorUnlimited = state.budgetUnlimited;
+      var editingGeneration = lifecycleGeneration, editingRoute = location.pathname + location.search;
+      function currentBudgetContext() {
+        return experienceAvailable && lifecycleGeneration === editingGeneration && experienceAccountId === editingAccount &&
+          location.pathname + location.search === editingRoute && state.trip &&
+          String(state.trip.id) === String(editingTrip.id) && String(state.trip.ownerId || '') === String(editingTrip.ownerId || '') &&
+          editingAccount === String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '');
+      }
+      var priorBudget = {};
+      ['budget', 'budgetSpecified', 'budgetFx'].forEach(function (key) {
+        if (Object.prototype.hasOwnProperty.call(editingTrip, key)) priorBudget[key] = editingTrip[key];
+      });
+      function restoreUnconfirmedBudget() {
+        if (!currentBudgetContext() || state.trip !== editingTrip) return;
+        ['budget', 'budgetSpecified', 'budgetFx'].forEach(function (key) {
+          if (Object.prototype.hasOwnProperty.call(priorBudget, key)) editingTrip[key] = priorBudget[key];
+          else delete editingTrip[key];
+        });
+        state.budgetUnlimited = priorUnlimited;
+      }
       var unlimited = form.elements.budgetMode.value === 'unlimited';
       var euroValue = unlimited ? null : budgetEditorEuros(form.total.value);
       if (!unlimited && euroValue === null) {
@@ -384,30 +600,54 @@
         return;
       }
       state.budgetUnlimited = unlimited;
+      state.trip.budgetSpecified = !unlimited;
       if (!unlimited) {
         state.trip.budget = euroValue;
         state.trip.budgetFx = {
           enteredAmount: Number(form.total.value),
           enteredCurrency: state.localCurrency,
           storedCurrency: 'EUR',
-          eurToEnteredCurrencyRate: state.localCurrency === 'EUR' ? 1 : Number(state.rates[state.localCurrency]),
+          eurToEnteredCurrencyRate: state.localCurrency === 'EUR' ? 1 : euroValue === 0 ? null : Number(state.rates[state.localCurrency]),
           rateDate: state.localCurrency === 'EUR' ? null : state.rateDate,
-          source: state.localCurrency === 'EUR' ? 'identity' : state.rateSource,
-          sourceUrl: state.localCurrency === 'EUR' ? null : state.rateSourceUrl || null,
-          stale: state.localCurrency !== 'EUR' && Boolean(state.rateStale),
+          source: state.localCurrency === 'EUR' ? 'identity' : euroValue === 0 ? 'zero-amount' : state.rateSource,
+          retrievedAt: state.localCurrency === 'EUR' || euroValue === 0 ? null : state.rateRetrievedAt,
+          sourceUrl: state.localCurrency === 'EUR' || euroValue === 0 ? null : state.rateSourceUrl || null,
+          stale: false,
           rounding: 'entered numeric local amount; stored EUR unrounded'
         };
-        document.querySelectorAll('[data-budget]').forEach(function (node) { node.dataset.euroAmount = String(euroValue); });
-        document.querySelectorAll('[data-currency-insight]').forEach(function (node) { node.dataset.euros = String(euroValue); });
+        if (state.localCurrency !== 'EUR' && euroValue === 0) state.trip.budgetFx.rateDate = null;
       }
-      saveTripData();
-      renderLocalBudgetTotals();
-      renderCurrency();
-      renderBudgetCharts();
-      toast(unlimited ? 'התקציב הוגדר ללא הגבלה.' : 'התקציב הכולל נשמר.');
+      function finish(savedBudget) {
+        form.budgetPending = false;
+        if (!currentBudgetContext() || savedBudget && state.trip !== savedBudget) return;
+        if (!savedBudget) { restoreUnconfirmedBudget(); toast('התקציב לא נשמר. יש לבדוק שהטיול והחשבון עדיין זמינים.'); return; }
+        if (!unlimited) {
+          document.querySelectorAll('[data-budget]').forEach(function (node) { node.dataset.euroAmount = String(state.trip.budget); });
+          document.querySelectorAll('[data-currency-insight]').forEach(function (node) { node.dataset.euros = String(state.trip.budget); });
+        }
+        renderLocalBudgetTotals(); renderCurrency(); renderBudgetCharts();
+        toast(unlimited ? 'התקציב הוגדר ללא הגבלה.' : 'התקציב הכולל נשמר.');
+      }
+      function reject(error) {
+        form.budgetPending = false;
+        var uncertain = !error || error.localWriteOutcome !== 'NOT_WRITTEN';
+        if (uncertain) {
+          if (!form.budgetUncertainSaves) form.budgetUncertainSaves = new Set();
+          form.budgetUncertainSaves.add(saveIdentity);
+        }
+        if (!currentBudgetContext()) return;
+        restoreUnconfirmedBudget();
+        toast(uncertain ? uncertainMessage : 'התקציב לא נשמר. ניתן לנסות שוב לאחר שהאחסון יהיה זמין.');
+      }
+      form.budgetPending = true;
+      try {
+        var result = saveTripData(function () { return currentBudgetContext() && state.trip === editingTrip; });
+        if (result && typeof result.then === 'function') return result.then(finish, reject);
+        finish(result);
+      } catch (error) { reject(error); }
     };
   }
-  function updateTotalBudgetEditor() { var form = document.querySelector('[data-total-budget-form]'); if (!form || document.activeElement === form.total) return; if (form.elements.budgetMode) form.elements.budgetMode.value = state.budgetUnlimited ? 'unlimited' : 'limited'; form.classList.toggle('is-unlimited', state.budgetUnlimited); form.total.disabled = state.budgetUnlimited; form.total.required = !state.budgetUnlimited; var euros = Number(state.trip && state.trip.budget || 0); var value = state.localCurrency === 'EUR' ? euros : localFromEuros(euros); if (value || !form.total.value) form.total.value = Math.round(value || euros); }
+  function updateTotalBudgetEditor() { var form = document.querySelector('[data-total-budget-form]'); if (!form || document.activeElement === form.total) return; if (form.elements.budgetMode) form.elements.budgetMode.value = state.budgetUnlimited ? 'unlimited' : 'limited'; form.classList.toggle('is-unlimited', state.budgetUnlimited); form.total.disabled = state.budgetUnlimited; form.total.required = !state.budgetUnlimited; var euros = Number(state.trip && state.trip.budget || 0); var value = state.localCurrency === 'EUR' ? euros : localFromEuros(euros); if (experienceBudgetDeclared(state.trip) || value || !form.total.value) form.total.value = Math.round(value || euros); }
 
   function createCurrencyConverter() {
     var section = document.getElementById('budget'); if (!section || section.querySelector('[data-currency-converter]')) return;
@@ -426,10 +666,32 @@
   }
   function renderCurrencyConverter() {
     var card = document.querySelector('[data-currency-converter]'); if (!card) return;
-    var amount = Number(card.querySelector('[data-converter-amount]').value || 0); var from = card.querySelector('[data-converter-from]').value; var to = card.querySelector('[data-converter-to]').value; var converted = convertCurrency(amount, from, to); var result = card.querySelector('[data-converter-result]');
-    result.innerHTML = currencyConversionReady(from, to) ? '<small>' + money(amount, from) + ' שווה בקירוב</small><strong>' + money(converted, to) + '</strong><span>לפי שער יציג, לפני עמלת חברת האשראי</span>' : '<span>' + (state.rateUnavailable || state.rate ? 'אין שער זמין להמרה הזאת כרגע. אפשר לנסות שוב עם חיבור לרשת.' : 'מעדכן את שערי המטבע…') + '</span>';
-    var source = card.querySelector('[data-converter-source]'); if (source) source.textContent = (state.rateStale ? 'שער שמור מהמכשיר · ' : '') + 'מקור: ' + (state.rateSource || (state.rateUnavailable ? 'שערים אינם זמינים' : 'מעדכן מקור שערים…')) + (state.rateDate ? ' · ' + formatRateDate(state.rateDate) : '');
-    var sourceLink = card.querySelector('footer a'); if (sourceLink) { sourceLink.hidden = !state.rateSourceUrl; sourceLink.href = state.rateSourceUrl || 'https://frankfurter.dev/'; sourceLink.textContent = 'מידע על מקור השערים'; }
+    var input = card.querySelector('[data-converter-amount]'), raw = input.value.trim(), amount = Number(raw);
+    var from = card.querySelector('[data-converter-from]').value, to = card.querySelector('[data-converter-to]').value;
+    var result = card.querySelector('[data-converter-result]'), source = card.querySelector('[data-converter-source]');
+    var sourceLink = card.querySelector('footer a'), identity = from === to;
+    var date = Date.parse(state.rateDate), provenance = typeof state.rateSource === 'string' &&
+      state.rateSource.trim() && Number.isFinite(date) && date <= Date.now();
+    var status = input.validity?.badInput || !Number.isFinite(amount) || amount < 0 ? 'invalid' : raw ? 'ready' : 'blank';
+    if (status === 'ready' && (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to) ||
+        !identity && (!provenance || !currencyConversionReady(from, to)))) status = 'unavailable';
+    var converted = status === 'ready' ? convertCurrency(amount, from, to) : null;
+    if (status === 'ready' && !Number.isFinite(converted)) status = 'unavailable';
+
+    if (status === 'ready') {
+      result.innerHTML = '<small>' + money(amount, from) + ' שווה בקירוב</small><strong>' + money(converted, to) + '</strong><span>לפי שער יציג, לפני עמלת חברת האשראי</span>';
+    } else {
+      result.innerHTML = '<span>' + {blank:'יש להזין סכום להמרה.',invalid:'יש להזין סכום תקין שאינו שלילי.',
+        unavailable:'אין שער מאומת להמרה. לא מוצג סכום משוער.'}[status] + '</span>';
+    }
+    if (source) source.textContent = status !== 'ready' ? '' : identity ? 'המרה באותו מטבע · שער 1' :
+      (state.rateStale ? 'שער שמור מהמכשיר, ישן מ־7 ימים · ' : state.rateEstimated ? 'אומדן משער שמור · ' : '') +
+      'מקור: ' + state.rateSource + ' · ' + formatRateDate(state.rateDate);
+    if (sourceLink) {
+      sourceLink.hidden = status !== 'ready' || identity || !state.rateSourceUrl;
+      sourceLink.href = state.rateSourceUrl || 'https://frankfurter.dev/';
+      sourceLink.textContent = 'מידע על מקור השערים';
+    }
   }
 
   function createBudgetTools() {
@@ -474,58 +736,77 @@
       currencySelect.prepend(localOption);
     }
     currencySelect.value = state.localCurrency; renderBudgetColumns();
-    function toggleForm() { if (expenseSavePending) return; var opening = form.hidden; form.hidden = !form.hidden; if (opening) { form.reset(); delete form.dataset.editingId; form.date.value = localDateValue(); form.currency.value = state.localCurrency; var status = panel.querySelector('[data-receipt-status]'); if (status) status.textContent = ''; panel.querySelector('[data-receipt-preview]').hidden = true; form.amount.focus(); } }
+    var receiptScan = { sequence: 0, revisions: { amount: 0, currency: 0, category: 0, date: 0, note: 0 } };
+    function trackReceiptEdit(event) {
+      Object.keys(receiptScan.revisions).forEach(function (field) {
+        if (event.target === form[field]) receiptScan.revisions[field] += 1;
+      });
+    }
+    form.addEventListener('input', trackReceiptEdit);
+    form.addEventListener('change', trackReceiptEdit);
+    form.addEventListener('reset', function () {
+      receiptScan.sequence += 1;
+      retryAttempt = null;
+      delete form.dataset.editingId;
+      delete form.dataset.receiptDraftId;
+      panel.querySelector('[data-receipt-status]').textContent = '';
+      previewReceipt(null, panel);
+    });
+    function toggleForm() {
+      if (expenseSavePending) return;
+      var opening = form.hidden;
+      form.reset();
+      form.hidden = !opening;
+      if (opening) {
+        form.date.value = localDateValue();
+        form.currency.value = state.localCurrency;
+        form.amount.focus();
+      }
+    }
     panel.querySelector('[data-expense-toggle]').onclick = toggleForm; var legacyButton = section.querySelector('.section-head .pill-btn'); if (legacyButton) legacyButton.onclick = toggleForm; form.date.value = localDateValue();
-    form.receiptCamera.onchange = function () { if (form.receiptCamera.files[0]) { form.receiptFile.value = ''; } previewReceipt(form.receiptCamera.files[0], panel); };
-    form.receiptFile.onchange = function () { if (form.receiptFile.files[0]) { form.receiptCamera.value = ''; } previewReceipt(form.receiptFile.files[0], panel); };
-    panel.querySelector('[data-receipt-scan]').onclick = function () { scanReceipt(form, panel); };
+    function changeReceiptFile(input, otherInput) {
+      receiptScan.sequence += 1;
+      if (input.files[0]) otherInput.value = '';
+      previewReceipt(selectedReceiptFile(form), panel);
+    }
+    form.receiptCamera.onchange = function () { changeReceiptFile(form.receiptCamera, form.receiptFile); };
+    form.receiptFile.onchange = function () { changeReceiptFile(form.receiptFile, form.receiptCamera); };
+    panel.querySelector('[data-receipt-scan]').onclick = function () {
+      if (!expenseSavePending) return scanReceipt(form, panel, receiptScan);
+    };
     panel.querySelector('[data-budget-column-add]').onclick = function () { state.budgetCategories.push({ id: Date.now(), name: 'קטגוריה חדשה', amount: 0 }); persistBudgetColumns(); };
     var expenseSavePending = false;
+    var retryAttempt = null;
     form.onsubmit = async function (event) {
       event.preventDefault();
       if (expenseSavePending || form.hidden || !form.reportValidity()) return;
+      if (!receiptService) { toast('שמירת הוצאות אינה זמינה כעת.'); return; }
       var amount = Number(form.amount.value);
       if (!Number.isFinite(amount) || amount <= 0 || !form.note.value.trim()) return;
       var context = experienceContext(); if (!experienceIsCurrent(context)) return;
-      var file = selectedReceiptFile(form); var status = panel.querySelector('[data-receipt-status]'); var editing = expenseById(form.dataset.editingId);
+      var file = selectedReceiptFile(form); var status = panel.querySelector('[data-receipt-status]'); var editing = expenseById(form.dataset.editingId || form.dataset.receiptDraftId);
+      editing = editing && JSON.parse(JSON.stringify(editing));
       if (file && file.size > 5 * 1024 * 1024) { status.textContent = 'כדי לשמור את הקבלה בענן יש לבחור קובץ עד 5MB.'; return; }
       var expenseInput = { amount: amount, currency: form.currency.value, category: form.category.value, date: form.date.value, note: form.note.value.trim() };
+      receiptScan.sequence += 1;
       expenseSavePending = true;
       var submitButton = form.querySelector('button[type="submit"]');
       submitButton.disabled = true; form.setAttribute('aria-busy', 'true');
       try {
       status.textContent = file ? 'שומר את הקבלה…' : '';
-      var expenseId = editing ? editing.id : Date.now();
-      var receiptPathValue = editing && editing.receiptPath || '';
-      var receiptLocalKeyValue = editing && editing.receiptLocalKey || '';
-      var receiptPendingValue = Boolean(editing && editing.receiptPending);
-      var legacyReceiptData = editing && editing.receiptData || '';
-      if (file) {
-        try {
-          var oldReceipt = editing && editing.receiptPath ? { receiptPath: editing.receiptPath } : null;
-          receiptPathValue = await storePrivateReceiptWithRetry(file, expenseId);
-          if (receiptLocalKeyValue) await deleteLocalReceipt(receiptLocalKeyValue);
-          receiptLocalKeyValue = ''; receiptPendingValue = false;
-          legacyReceiptData = '';
-          if (oldReceipt) removePrivateReceipt(oldReceipt).catch(function () {});
-        } catch (receiptError) {
-          if (!experienceIsCurrent(context)) return;
-          try {
-            receiptLocalKeyValue = await putLocalReceipt(file, expenseId); receiptPendingValue = true; legacyReceiptData = '';
-            status.textContent = 'הקבלה נשמרה במכשיר ותסונכרן אוטומטית עם האחסון הפרטי כשהחיבור יהיה זמין.';
-          } catch (localError) {
-            console.warn('TravelMate receipt save failed', receiptError && receiptError.message || receiptError, localError && localError.message || localError);
-            status.textContent = 'לא הצלחנו לשמור את קובץ הקבלה. פרטי ההוצאה לא נשמרו — נסה שוב או בחר קובץ קטן יותר.';
-            return;
-          }
-        }
+      var draftId = editing ? editing.id : Number(form.dataset.receiptDraftId) || Date.now();
+      var inputSignature = JSON.stringify(expenseInput);
+      if (!retryAttempt || !experienceIsCurrent(retryAttempt.context) || retryAttempt.id !== draftId ||
+          retryAttempt.file !== file || retryAttempt.inputSignature !== inputSignature) {
+        retryAttempt = { id: draftId, context: context, inputSignature: inputSignature, file: file };
       }
+      var attempt = retryAttempt;
+      form.dataset.receiptDraftId = String(attempt.id);
+      var saved = await receiptService.saveExpense(context, attempt, expenseInput, editing, file);
       if (!experienceIsCurrent(context)) return;
-      var saved = { id: expenseId, amount: expenseInput.amount, currency: expenseInput.currency, category: expenseInput.category, date: expenseInput.date, note: expenseInput.note, receiptName: file ? file.name : editing && editing.receiptName || '', receiptType: file ? file.type : editing && editing.receiptType || '', receiptSize: file ? file.size : editing && editing.receiptSize || 0, receiptPath: receiptPathValue, receiptPending: receiptPendingValue };
-      if (receiptLocalKeyValue) saved.receiptLocalKey = receiptLocalKeyValue;
-      if (legacyReceiptData && !receiptPathValue) saved.receiptData = legacyReceiptData;
-      if (editing) state.expenses[state.expenses.indexOf(editing)] = saved; else state.expenses.push(saved);
-      writeJson(storageKey('expenses'), state.expenses); saveTripData(); form.reset(); delete form.dataset.editingId; form.date.value = localDateValue(); form.hidden = true; panel.querySelector('[data-receipt-preview]').hidden = true; status.textContent = ''; renderExpenseList(); renderBudgetColumns(); renderSummary(); toast(saved.receiptPending ? 'ההוצאה נשמרה. הקבלה שמורה במכשיר וממתינה לסנכרון פרטי.' : editing ? 'ההוצאה עודכנה.' : 'ההוצאה והקבלה נוספו לקטגוריית ' + saved.category + '.');
+      form.reset(); form.date.value = localDateValue(); form.hidden = true; renderExpenseList(); renderBudgetColumns(); renderSummary(); toast(saved.receiptPending ? 'ההוצאה נשמרה. הקבלה שמורה במכשיר וממתינה לסנכרון פרטי.' : editing ? 'ההוצאה עודכנה.' : 'ההוצאה והקבלה נוספו לקטגוריית ' + saved.category + '.');
+      } catch (saveError) {
+        if (experienceIsCurrent(context)) status.textContent = 'פרטי ההוצאה לא נשמרו. הטיוטה נשארה פתוחה; נסה שוב.';
       } finally {
         expenseSavePending = false; submitButton.disabled = false; form.removeAttribute('aria-busy');
       }
@@ -546,7 +827,7 @@
       return { id: 'default-' + index, name: item.name, amount: total, subcategories: item.children.map(function (name, childIndex) { return { id: 'sub-' + index + '-' + childIndex, name: name, amount: Math.round(total / item.children.length) }; }) };
     });
   }
-  function persistBudgetColumns() { writeJson(storageKey('budget-categories'), state.budgetCategories); writeJson(storageKey('expenses'), state.expenses); saveTripData(); renderBudgetColumns(); renderExpenseList(); renderBudgetCharts(); }
+  async function persistBudgetColumns() { if (!await admitExperienceEdit()) return; writeJson(storageKey('budget-categories'), state.budgetCategories); writeJson(storageKey('expenses'), state.expenses); renderBudgetColumns(); renderExpenseList(); renderBudgetCharts(); }
   function expenseCategoryParts(value) {
     var parts = String(value || '').split('/').map(function (part) { return part.trim(); }).filter(Boolean);
     return { category: parts[0] || '\u05d0\u05d7\u05e8', subcategory: parts[1] || '' };
@@ -714,7 +995,7 @@
     if (chartHeader && !chartHeader.querySelector('[data-budget-secondary-picker]')) {
       chartHeader.insertAdjacentHTML('beforeend', '<label class="budget-secondary-picker"><span>מטבע משני</span><select data-budget-secondary-picker><option value="ILS">ILS</option><option value="EUR">EUR</option><option value="USD">USD</option><option value="GBP">GBP</option></select></label>');
       chartHeader.querySelector('[data-budget-secondary-picker]').value = state.secondaryCurrency;
-      chartHeader.querySelector('[data-budget-secondary-picker]').onchange = function (event) { state.secondaryCurrency = event.target.value; writeJson(storageKey('secondary-currency'), state.secondaryCurrency); saveTripData(); renderExpenseList(); renderBudgetColumns(); };
+      chartHeader.querySelector('[data-budget-secondary-picker]').onchange = async function (event) { state.secondaryCurrency = event.target.value; if (!await admitExperienceEdit()) return; writeJson(storageKey('secondary-currency'), state.secondaryCurrency); renderExpenseList(); renderBudgetColumns(); };
     }
     var compactMeter = document.querySelector('[data-budget-chart-meter]');
     if (compactMeter) {
@@ -790,7 +1071,20 @@
   }
   function compressedReceipt(file) { return new Promise(function (resolve) { var reader = new FileReader(); reader.onload = function () { var image = new Image(); image.onload = function () { var scale = Math.min(1, 1200 / Math.max(image.width, image.height)); var canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(image.width * scale)); canvas.height = Math.max(1, Math.round(image.height * scale)); canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height); resolve(canvas.toDataURL('image/jpeg', .72)); }; image.onerror = function () { resolve(''); }; image.src = reader.result; }; reader.onerror = function () { resolve(''); }; reader.readAsDataURL(file); }); }
   function storedReceipt(file) { if (file.type.indexOf('image/') === 0) return compressedReceipt(file); return new Promise(function (resolve) { var reader = new FileReader(); reader.onload = function () { resolve(String(reader.result || '')); }; reader.onerror = function () { resolve(''); }; reader.readAsDataURL(file); }); }
-  function previewReceipt(file, panel) { var preview = panel.querySelector('[data-receipt-preview]'); if (!file) { preview.hidden = true; return; } if (preview.dataset.objectUrl) URL.revokeObjectURL(preview.dataset.objectUrl); var url = URL.createObjectURL(file); preview.dataset.objectUrl = url; preview.hidden = false; preview.innerHTML = '<img src="' + url + '" alt="תצוגה מקדימה של הקבלה"><span dir="auto" title="' + escapeHtml(file.name) + '">' + escapeHtml(file.name) + '</span>'; }
+  function previewReceipt(file, panel) {
+    var preview = panel.querySelector('[data-receipt-preview]');
+    if (!preview) return;
+    var oldUrl = preview.dataset.objectUrl;
+    delete preview.dataset.objectUrl;
+    preview.hidden = true;
+    preview.innerHTML = '';
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+    if (!file) return;
+    var url = URL.createObjectURL(file);
+    preview.dataset.objectUrl = url;
+    preview.hidden = false;
+    preview.innerHTML = '<img src="' + url + '" alt="תצוגה מקדימה של הקבלה"><span dir="auto" title="' + escapeHtml(file.name) + '">' + escapeHtml(file.name) + '</span>';
+  }
   function fileToBase64(file) { return new Promise(function (resolve, reject) { var reader = new FileReader(); reader.onload = function () { resolve(String(reader.result).split(',')[1]); }; reader.onerror = reject; reader.readAsDataURL(file); }); }
   function loadTesseract() { if (window.Tesseract) return Promise.resolve(window.Tesseract); if (window.__travelMateTesseract) return window.__travelMateTesseract; window.__travelMateTesseract = new Promise(function (resolve, reject) { var script = document.createElement('script'); script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'; script.onload = function () { resolve(window.Tesseract); }; script.onerror = reject; document.head.appendChild(script); }); return window.__travelMateTesseract; }
   function receiptFromText(text) {
@@ -798,26 +1092,55 @@
     var currency = /₪|ILS|NIS|ש.?ח/i.test(normalized) ? 'ILS' : /€|EUR/i.test(normalized) ? 'EUR' : /£|GBP/i.test(normalized) ? 'GBP' : /\$|USD/i.test(normalized) ? 'USD' : 'EUR'; var dateMatch = normalized.match(/\b(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4})\b/); var date = ''; if (dateMatch) { var year = Number(dateMatch[3]); if (year < 100) year += 2000; date = String(year).padStart(4, '0') + '-' + dateMatch[2].padStart(2, '0') + '-' + dateMatch[1].padStart(2, '0'); }
     var merchant = lines.find(function (line) { return line.length > 2 && !/^\d|invoice|receipt|קבלה|חשבונית/i.test(line); }) || ''; var category = /hotel|hostel|מלון|לינה/i.test(normalized) ? 'לינה' : /taxi|uber|train|bus|metro|מונית|רכבת|אוטובוס/i.test(normalized) ? 'תחבורה' : /restaurant|cafe|food|מסעד|קפה|אוכל/i.test(normalized) ? 'אוכל' : /museum|ticket|כרטיס|מוזיאון|אטרקציה/i.test(normalized) ? 'אטרקציות' : /shop|store|קניות|חנות/i.test(normalized) ? 'קניות' : 'אחר'; return { amount: amount, currency: currency, merchant: merchant.slice(0, 160), date: date, category: category };
   }
-  function applyReceipt(form, receipt) { if (receipt.amount) form.amount.value = Number(receipt.amount).toFixed(2); if (receipt.currency && form.currency.querySelector('option[value="' + receipt.currency + '"]')) form.currency.value = receipt.currency; if (receipt.category && [].slice.call(form.category.options).some(function (option) { return option.value === receipt.category; })) form.category.value = receipt.category; if (receipt.date) form.date.value = receipt.date; if (receipt.merchant) form.note.value = receipt.merchant; }
-  async function localReceiptScan(file, status) { status.textContent = 'הענן לא זמין — מבצע סריקה מקומית במכשיר…'; var tesseract = await loadTesseract(); var result = await tesseract.recognize(file, 'heb+eng', { logger: function (progress) { if (progress.status === 'recognizing text') status.textContent = 'סורק במכשיר… ' + Math.round(progress.progress * 100) + '%'; } }); return receiptFromText(result.data && result.data.text); }
-  async function scanReceipt(form, panel) {
-    var context = experienceContext(); if (!experienceIsCurrent(context)) return;
-    var file = selectedReceiptFile(form); var status = panel.querySelector('[data-receipt-status]'); if (!file) { status.textContent = 'צלם קבלה או העלה קובץ לפני הסריקה.'; return; } if (file.size > 5 * 1024 * 1024) { status.textContent = 'לסריקה חכמה יש לבחור תמונה עד 5MB.'; return; } status.textContent = 'סורק את הקבלה…';
+  function applyReceipt(form, receipt, untouched) {
+    // Amount and currency describe one value. Preserve both if either was edited during the scan.
+    if (untouched('amount') && untouched('currency')) {
+      if (receipt.amount) form.amount.value = Number(receipt.amount).toFixed(2);
+      if (receipt.currency && form.currency.querySelector('option[value="' + receipt.currency + '"]')) form.currency.value = receipt.currency;
+    }
+    if (untouched('category') && receipt.category && [].slice.call(form.category.options).some(function (option) { return option.value === receipt.category; })) form.category.value = receipt.category;
+    if (untouched('date') && receipt.date) form.date.value = receipt.date;
+    if (untouched('note') && receipt.merchant) form.note.value = receipt.merchant;
+  }
+  async function localReceiptScan(file, status, current) {
+    status.textContent = 'הענן לא זמין — מבצע סריקה מקומית במכשיר…';
+    var tesseract = await loadTesseract();
+    if (!current()) return null;
+    var result = await tesseract.recognize(file, 'heb+eng', { logger: function (progress) {
+      if (current() && progress.status === 'recognizing text') status.textContent = 'סורק במכשיר… ' + Math.round(progress.progress * 100) + '%';
+    } });
+    return receiptFromText(result.data && result.data.text);
+  }
+  async function scanReceipt(form, panel, receiptScan) {
+    var context = experienceContext(), file = selectedReceiptFile(form), editingId = form.dataset.editingId;
+    var sequence = ++receiptScan.sequence;
+    var revisions = Object.assign({}, receiptScan.revisions);
+    var route = location.pathname + location.search;
+    function untouched(field) { return receiptScan.revisions[field] === revisions[field]; }
+    function current() {
+      return sequence === receiptScan.sequence && experienceIsCurrent(context) && !form.hidden &&
+        location.pathname + location.search === route && form.dataset.editingId === editingId &&
+        selectedReceiptFile(form) === file;
+    }
+    if (!current()) return;
+    var status = panel.querySelector('[data-receipt-status]'); if (!file) { status.textContent = 'צלם קבלה או העלה קובץ לפני הסריקה.'; return; } if (file.size > 5 * 1024 * 1024) { status.textContent = 'לסריקה חכמה יש לבחור תמונה עד 5MB.'; return; } status.textContent = 'סורק את הקבלה…';
     try {
       if (!cloud) throw new Error('cloud-unavailable');
-      var client = await cloud.getClient(); var data = await fileToBase64(file);
-      if (!experienceIsCurrent(context)) return;
+      var client = await cloud.getClient();
+      if (!current()) return;
+      var data = await fileToBase64(file);
+      if (!current()) return;
       var result = await client.functions.invoke('travel-assistant', { body: { receipt: { mimeType: file.type || 'image/jpeg', data: data } } });
-      if (!experienceIsCurrent(context)) return;
+      if (!current()) return;
       if (result.error || !result.data || !result.data.receipt) throw result.error || new Error('scan-failed');
-      applyReceipt(form, result.data.receipt); status.textContent = 'הסריקה הושלמה. בדוק את הסכום והפרטים לפני השמירה.';
+      applyReceipt(form, result.data.receipt, untouched); status.textContent = 'הסריקה הושלמה. בדוק את הסכום והפרטים לפני השמירה.';
     } catch (error) {
-      if (!experienceIsCurrent(context)) return;
+      if (!current()) return;
       try {
-        var localReceipt = await localReceiptScan(file, status);
-        if (!experienceIsCurrent(context)) return;
-        applyReceipt(form, localReceipt); status.textContent = localReceipt.amount ? 'הסריקה המקומית הושלמה. בדוק את הפרטים לפני השמירה.' : 'הטקסט זוהה, אך הסכום לא היה ברור. הזן אותו ידנית.';
-      } catch (localError) { if (experienceIsCurrent(context)) status.textContent = 'הסריקה החכמה לא זמינה כרגע. אפשר לראות את הקבלה ולהקליד את הפרטים ידנית.'; }
+        var localReceipt = await localReceiptScan(file, status, current);
+        if (!localReceipt || !current()) return;
+        applyReceipt(form, localReceipt, untouched); status.textContent = localReceipt.amount ? 'הסריקה המקומית הושלמה. בדוק את הפרטים לפני השמירה.' : 'הטקסט זוהה, אך הסכום לא היה ברור. הזן אותו ידנית.';
+      } catch (localError) { if (current()) status.textContent = 'הסריקה החכמה לא זמינה כרגע. אפשר לראות את הקבלה ולהקליד את הפרטים ידנית.'; }
     }
   }
   function pendingExpenseConversions(expenses) { return (expenses || state.expenses).some(function (expense) { return Number(expense.amount || 0) !== 0 && expense.currency && expense.currency !== 'EUR' && !(Number(state.rates[expense.currency]) > 0); }); }
@@ -828,7 +1151,7 @@
     summary.innerHTML = '<div><small>נרשם עד עכשיו</small><strong>' + money(localTotal, state.localCurrency) + '</strong><span>' + (state.rate ? 'כ־' + money(shekels(total), 'ILS') + ' כולל עמלה' : 'ההמרה לשקלים מתעדכנת') + '</span></div><b>' + state.expenses.length + ' הוצאות</b>';
     var summaryConversion = summary.querySelector('span');
     var secondaryTotal = convertCurrency(total, 'EUR', state.secondaryCurrency);
-    if (summaryConversion) summaryConversion.textContent = currencyConversionReady('EUR', state.secondaryCurrency) ? 'כ־' + money(secondaryTotal, state.secondaryCurrency) + ' לפי שער עדכני' : 'שערי המטבע מתעדכנים…';
+    if (summaryConversion) summaryConversion.textContent = currencyConversionReady('EUR', state.secondaryCurrency) ? 'כ־' + money(secondaryTotal, state.secondaryCurrency) + (state.rateEstimated ? ' · אומדן מתאריך ' + formatRateDate(state.rateDate) : ' לפי שער עדכני') : 'שערי המטבע מתעדכנים…';
     if (pendingExpenseConversions()) { summary.querySelector('strong').textContent = 'ממתין לשער'; if (summaryConversion) summaryConversion.textContent = 'ההוצאות נשמרו במטבע המקורי; הסכום הכולל עדיין אינו זמין.'; }
     var records = document.querySelector('[data-expense-records]');
     if (records) {
@@ -844,7 +1167,7 @@
         return '<details class="expense-category-group"><summary><span><i class="fa-solid fa-chevron-down"></i><strong>' + escapeHtml(category) + '</strong><small>' + items.length + ' הוצאות</small></span><b>' + (pendingExpenseConversions(items) ? 'ממתין לשער' : money(categoryLocal, state.localCurrency)) + '</b></summary><div class="expense-category-items">' + rows + '</div></details>';
       }).join('');
       records.innerHTML = state.expenses.length ? '<header><div><small>מתחת לתכנון מול ביצוע</small><strong>הוצאות וקבלות לפי קטגוריה</strong></div><label class="expense-secondary-picker"><span>מטבע משני</span><select data-expense-secondary-currency>' + codes.map(function (code) { return '<option value="' + code + '"' + (code === state.secondaryCurrency ? ' selected' : '') + '>' + code + '</option>'; }).join('') + '</select></label></header>' + categoryHtml : '<div class="expense-record-empty"><i class="fa-solid fa-receipt"></i><strong>עדיין אין קבלות</strong><span>קבלה שתסרוק ותשמור תופיע כאן לפי הקטגוריה שלה.</span></div>';
-      var secondarySelect = records.querySelector('[data-expense-secondary-currency]'); if (secondarySelect) secondarySelect.onchange = function () { state.secondaryCurrency = secondarySelect.value; writeJson(storageKey('secondary-currency'), state.secondaryCurrency); saveTripData(); renderExpenseList(); };
+      var secondarySelect = records.querySelector('[data-expense-secondary-currency]'); if (secondarySelect) secondarySelect.onchange = async function () { state.secondaryCurrency = secondarySelect.value; if (!await admitExperienceEdit()) return; writeJson(storageKey('secondary-currency'), state.secondaryCurrency); renderExpenseList(); };
       records.querySelectorAll('[data-expense-view]').forEach(function (button) { button.onclick = function () { openExpenseReceipt(button.dataset.expenseView); }; });
       records.querySelectorAll('[data-expense-download]').forEach(function (button) { button.onclick = function () { downloadExpenseReceipt(button.dataset.expenseDownload); }; });
       records.querySelectorAll('[data-expense-edit]').forEach(function (button) { button.onclick = function () { editExpense(button.dataset.expenseEdit); }; });
@@ -853,23 +1176,29 @@
     renderBudgetCharts();
   }
   function expenseById(id) { return state.expenses.find(function (expense) { return String(expense.id) === String(id); }); }
-  function closeReceiptPreview() {
-    var modal = document.querySelector('[data-receipt-modal]');
+  var activeReceiptModal = null;
+  var receiptPreviewRequest = 0;
+  function releaseReceiptModal(modal) {
     if (!modal) return;
     var url = modal.dataset.objectUrl;
     modal.remove();
-    document.body.classList.remove('receipt-preview-open');
+    delete modal.dataset.objectUrl;
     if (url) URL.revokeObjectURL(url);
+    if (modal === activeReceiptModal) {
+      activeReceiptModal = null;
+      document.body.classList.remove('receipt-preview-open');
+    }
   }
-  function showReceiptPreview(expense, blob) {
-    closeReceiptPreview();
-    var url = URL.createObjectURL(blob);
-    var modal = document.createElement('section');
+  function closeReceiptPreview() {
+    receiptPreviewRequest += 1;
+    releaseReceiptModal(activeReceiptModal);
+  }
+  function renderReceiptModal(modal, expense, blob) {
+    var url = modal.dataset.objectUrl;
     var type = String(expense.receiptType || blob.type || '').toLowerCase();
     var name = expense.receiptName || ('receipt-' + expense.id + (type.indexOf('pdf') >= 0 ? '.pdf' : '.jpg'));
     modal.className = 'receipt-preview-backdrop';
     modal.dataset.receiptModal = '';
-    modal.dataset.objectUrl = url;
     modal.innerHTML = '<article class="receipt-preview" role="dialog" aria-modal="true" aria-labelledby="receipt-preview-title"><header><div><small>קבלה שמורה ומוגנת</small><h3 id="receipt-preview-title">' + escapeHtml(name) + '</h3></div><button type="button" data-receipt-preview-close aria-label="סגירה"><i class="fa-solid fa-xmark"></i></button></header><div class="receipt-preview-stage" data-receipt-preview-stage></div><footer><button type="button" data-receipt-preview-download><i class="fa-solid fa-download"></i> הורדה למכשיר</button><a href="' + url + '" target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square"></i> פתיחה חיצונית</a></footer></article>';
     var stage = modal.querySelector('[data-receipt-preview-stage]');
     if (type.indexOf('pdf') >= 0 || /\.pdf$/i.test(name)) {
@@ -886,22 +1215,102 @@
       stage.innerHTML = '<div class="receipt-preview-fallback"><i class="fa-solid fa-file-shield"></i><strong>לא ניתן להציג סוג קובץ זה בתוך האפליקציה</strong><span>אפשר להוריד אותו או לפתוח אותו ביישום מתאים.</span></div>';
     }
     modal.addEventListener('click', function (event) {
+      if (modal !== activeReceiptModal) return;
       if (event.target === modal || event.target.closest('[data-receipt-preview-close]')) closeReceiptPreview();
       if (event.target.closest('[data-receipt-preview-download]')) downloadExpenseReceipt(expense.id);
     });
-    document.body.appendChild(modal);
-    document.body.classList.add('receipt-preview-open');
   }
-  async function openExpenseReceipt(id) { var context = experienceContext(); if (!experienceIsCurrent(context)) return; var expense = expenseById(id); if (!expense || (!expense.receiptPath && !expense.receiptData && !expense.receiptLocalKey)) return toast('קובץ הקבלה אינו זמין.'); try { var blob = await receiptBlob(expense); if (!experienceIsCurrent(context)) return; if (!blob) throw new Error('RECEIPT_NOT_FOUND'); showReceiptPreview(expense, blob); } catch (error) { toast('לא הצלחנו לפתוח את הקבלה. ודא שהחשבון מחובר או נסה מהמכשיר שבו היא נשמרה.'); } }
-  async function downloadExpenseReceipt(id) { var context = experienceContext(); if (!experienceIsCurrent(context)) return; var expense = expenseById(id); if (!expense || (!expense.receiptPath && !expense.receiptData && !expense.receiptLocalKey)) return toast('קובץ הקבלה אינו זמין.'); try { var blob = await receiptBlob(expense); if (!experienceIsCurrent(context)) return; if (!blob) throw new Error('RECEIPT_NOT_FOUND'); var url = URL.createObjectURL(blob); var link = document.createElement('a'); link.href = url; link.download = expense.receiptName || ('receipt-' + expense.id + (String(expense.receiptType).indexOf('pdf') >= 0 ? '.pdf' : '.jpg')); document.body.appendChild(link); link.click(); link.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 60000); } catch (error) { toast('לא הצלחנו להוריד את הקבלה. נסה מהמכשיר שבו היא נשמרה.'); } }
-  function editExpense(id) { var expense = expenseById(id); var form = document.querySelector('[data-receipt-form]'); if (!expense || !form) return; form.dataset.editingId = String(expense.id); form.amount.value = expense.amount || ''; form.currency.value = expense.currency || state.localCurrency; form.category.value = expense.category || 'אחר'; form.date.value = expense.date || localDateValue(); form.note.value = expense.note || ''; form.hidden = false; var status = document.querySelector('[data-receipt-status]'); if (status) status.textContent = expense.receiptName ? 'הקבלה הקיימת תישמר, אלא אם תצלם או תעלה קובץ חדש.' : 'ערוך את הפרטים ושמור את ההוצאה.'; form.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-  async function deleteExpense(id) { var context = experienceContext(); if (!experienceIsCurrent(context)) return; var expense = expenseById(id); if (!expense || !window.confirm('למחוק את ההוצאה ואת הקבלה המצורפת?')) return; try { await removePrivateReceipt(expense); } catch (error) { return toast('מחיקת הקבלה מהאחסון הפרטי נכשלה. נסה שוב.'); } if (!experienceIsCurrent(context)) return; state.expenses = state.expenses.filter(function (item) { return String(item.id) !== String(id); }); writeJson(storageKey('expenses'), state.expenses); saveTripData(); renderExpenseList(); renderBudgetColumns(); renderSummary(); toast('ההוצאה והקבלה נמחקו.'); }
+  function showReceiptPreview(expense, blob) {
+    var previous = activeReceiptModal;
+    var modal = document.createElement('section');
+    modal.dataset.objectUrl = URL.createObjectURL(blob);
+    try {
+      renderReceiptModal(modal, expense, blob);
+      document.body.appendChild(modal);
+      document.body.classList.add('receipt-preview-open');
+      activeReceiptModal = modal;
+    } catch (error) {
+      releaseReceiptModal(modal);
+      throw error;
+    }
+    releaseReceiptModal(previous);
+  }
+  function receiptReadIsCurrent(context, request, route, expense) {
+    if (request !== receiptPreviewRequest || route !== location.pathname + location.search || !experienceIsCurrent(context)) return false;
+    var current = expenseById(expense.id);
+    return Boolean(current && current.receiptPath === expense.receiptPath &&
+      current.receiptData === expense.receiptData && current.receiptLocalKey === expense.receiptLocalKey);
+  }
+  async function openExpenseReceipt(id) {
+    var context = experienceContext(), route = location.pathname + location.search;
+    if (!experienceIsCurrent(context)) return;
+    var request = ++receiptPreviewRequest;
+    var expense = expenseById(id);
+    if (!expense || (!expense.receiptPath && !expense.receiptData && !expense.receiptLocalKey)) return toast('קובץ הקבלה אינו זמין.');
+    expense = Object.assign({}, expense);
+    try {
+      var blob = await receiptBlob(expense);
+      if (!receiptReadIsCurrent(context, request, route, expense)) return;
+      if (!blob) throw new Error('RECEIPT_NOT_FOUND');
+      showReceiptPreview(expense, blob);
+    } catch (error) {
+      if (receiptReadIsCurrent(context, request, route, expense))
+        toast('לא הצלחנו לפתוח את הקבלה. ודא שהחשבון מחובר או נסה מהמכשיר שבו היא נשמרה.');
+    }
+  }
+  async function downloadExpenseReceipt(id) {
+    var context = experienceContext(), route = location.pathname + location.search, request = receiptPreviewRequest;
+    if (!experienceIsCurrent(context)) return;
+    var expense = expenseById(id);
+    if (!expense || (!expense.receiptPath && !expense.receiptData && !expense.receiptLocalKey)) return toast('קובץ הקבלה אינו זמין.');
+    expense = Object.assign({}, expense);
+    try {
+      var blob = await receiptBlob(expense);
+      if (!receiptReadIsCurrent(context, request, route, expense)) return;
+      if (!blob) throw new Error('RECEIPT_NOT_FOUND');
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = expense.receiptName || ('receipt-' + expense.id + (String(expense.receiptType).indexOf('pdf') >= 0 ? '.pdf' : '.jpg'));
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    } catch (error) {
+      if (receiptReadIsCurrent(context, request, route, expense))
+        toast('לא הצלחנו להוריד את הקבלה. נסה מהמכשיר שבו היא נשמרה.');
+    }
+  }
+  function editExpense(id) {
+    var expense = expenseById(id), form = document.querySelector('[data-receipt-form]');
+    if (!expense || !form || form.getAttribute('aria-busy') === 'true') return;
+    var expenseId = String(expense.id);
+    if (form.hidden || form.dataset.editingId !== expenseId) form.reset();
+    form.dataset.editingId = expenseId;
+    form.amount.value = expense.amount || '';
+    form.currency.value = expense.currency || state.localCurrency;
+    form.category.value = expense.category || 'אחר';
+    form.date.value = expense.date || localDateValue();
+    form.note.value = expense.note || '';
+    form.hidden = false;
+    var status = document.querySelector('[data-receipt-status]');
+    if (status) status.textContent = expense.receiptName ? 'הקבלה הקיימת תישמר, אלא אם תצלם או תעלה קובץ חדש.' : 'ערוך את הפרטים ושמור את ההוצאה.';
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  async function deleteExpense(id) { var context = experienceContext(); if (!experienceIsCurrent(context)) return; var expense = expenseById(id); if (!expense || !window.confirm('למחוק את ההוצאה ואת הקבלה המצורפת?')) return; try { await persistReceiptRemoval(context, expense); } catch (error) { return toast('מחיקת הקבלה מהאחסון הפרטי נכשלה. נסה שוב.'); } if (!experienceIsCurrent(context)) return; renderExpenseList(); renderBudgetColumns(); renderSummary(); toast('ההוצאה הוסרה במכשיר. ניקוי הקבלה ממתין לאימות.'); }
 
   function createMemoriesSection() {
     var content = document.querySelector('.content'); if (!content || document.getElementById('memories')) return; var section = document.createElement('section'); section.id = 'memories'; section.className = 'section trip-memories';
     section.innerHTML = '<div class="section-head"><div><p>תמונות, רגעים וסיפור המסע</p><h1>אלבום וסיכום הטיול</h1></div></div><div class="memory-layout"><article class="album-card"><span class="memory-icon"><i class="fa-brands fa-google"></i></span><h2>אלבום Google Photos</h2><p>הדבק קישור לאלבום משותף של הטיול. הקישור נשמר עם הטיול, והתמונות נשארות ב־Google Photos.</p><form data-album-form><input name="url" type="url" inputmode="url" placeholder="https://photos.app.goo.gl/…"><button type="submit">שמירת קישור</button></form><div class="album-actions" data-album-actions></div><small>חיבור מלא לבחירת תמונות דורש הרשאת Google Photos Picker; קישור משותף הוא החיבור הפשוט והפרטי ביותר כעת.</small></article><article class="memory-card"><span class="memory-icon"><i class="fa-solid fa-pen-fancy"></i></span><h2>רגע מהטיול</h2><form data-memory-form><textarea name="note" maxlength="500" placeholder="מה תרצה לזכור מהיום?"></textarea><label class="memory-file-picker"><input name="attachments" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"><i class="fa-solid fa-paperclip"></i><span><strong>הוספת תמונות או מסמכים</strong><small>עד 5 קבצים, 25MB לכל קובץ · נשמר ישירות עם הרגע, ללא הכספת</small></span></label><div class="memory-file-selection" data-memory-file-selection hidden></div><p class="memory-upload-status" data-memory-upload-status></p><button type="submit">שמירת רגע</button></form><div class="memory-list" data-memory-list></div></article></div><article class="trip-summary-card"><div><small>יומן מסע אוטומטי</small><h2>סיכום הטיול</h2><p>נבנה מהיעד, הזיכרונות וההוצאות ששמרת.</p></div><div class="trip-summary-text" data-trip-summary></div><div class="trip-summary-actions"><button type="button" data-summary-refresh><i class="fa-solid fa-rotate"></i> רענון</button><button type="button" data-summary-ai><i class="fa-solid fa-wand-magic-sparkles"></i> שדרוג עם Mate</button><button type="button" data-summary-copy><i class="fa-regular fa-copy"></i> העתקה</button></div></article>';
     var external = content.querySelector('.external-resources'); if (external) content.insertBefore(section, external); else content.appendChild(section);
-    var albumForm = section.querySelector('[data-album-form]'); albumForm.url.value = state.albumUrl; albumForm.onsubmit = function (event) { event.preventDefault(); var url = event.target.url.value.trim(); if (url && !/^https:\/\/(photos\.app\.goo\.gl|photos\.google\.com)\//i.test(url)) return toast('יש להזין קישור תקין של Google Photos.'); state.albumUrl = url; writeJson(storageKey('album-url'), url); saveTripData(); renderAlbumActions(); renderSummary(); toast('קישור האלבום נשמר עם הטיול.'); };
+    var albumForm = section.querySelector('[data-album-form]');
+    albumForm.url.value = state.albumUrl;
+    albumForm.onsubmit = async function (event) {
+      event.preventDefault();
+      var url = event.target.url.value.trim();
+      if (url && !/^https:\/\/(photos\.app\.goo\.gl|photos\.google\.com)\//i.test(url)) return toast('יש להזין קישור תקין של Google Photos.');
+      if (await saveAlbumLink(url)) toast('קישור האלבום נשמר עם הטיול.');
+    };
     var memoryForm = section.querySelector('[data-memory-form]');
     memoryForm.attachments.onchange = function () { renderSelectedMemoryFiles(memoryForm); };
     memoryForm.onsubmit = async function (event) {
@@ -921,19 +1330,48 @@
         for (var index = 0; index < files.length; index += 1) { attachments.push(await storeMemoryAttachment(files[index], memoryId)); if (!experienceIsCurrent(context)) return; }
         var memoryNow = new Date();
         state.memories.push({ id: memoryId, note: note || 'קובץ מצורף', date: memoryNow.toISOString(), localDate: localDateValue(memoryNow), attachments: attachments });
-        writeJson(storageKey('memories'), state.memories); saveTripData(); memoryForm.reset(); renderSelectedMemoryFiles(memoryForm); status.textContent = ''; renderMemories(); renderSummary(); toast('הרגע והקבצים נשמרו.');
+        if (!await admitExperienceEdit()) return; writeJson(storageKey('memories'), state.memories); memoryForm.reset(); renderSelectedMemoryFiles(memoryForm); status.textContent = ''; renderMemories(); renderSummary(); toast('הרגע והקבצים נשמרו.');
       } catch (error) { if (experienceIsCurrent(context)) status.textContent = 'לא הצלחנו לשמור את הקובץ. בדוק את החיבור ונסה שוב.'; }
       finally { if (experienceIsCurrent(context)) submit.disabled = false; }
     };
-    section.querySelector('[data-summary-refresh]').onclick = renderSummary; section.querySelector('[data-summary-ai]').onclick = function () { window.TravelMateEvents.emit(window.TravelMateEvents.names.askAi, { prompt: buildSummaryPrompt(), source: 'trip-summary' }); }; section.querySelector('[data-summary-copy]').onclick = function () { var text = section.querySelector('[data-trip-summary]').innerText; navigator.clipboard && navigator.clipboard.writeText(text).then(function () { toast('סיכום הטיול הועתק.'); }); };
+    section.querySelector('[data-summary-refresh]').onclick = renderSummary; section.querySelector('[data-summary-ai]').onclick = function () { var prompt = buildSummaryPrompt(); if (prompt) window.TravelMateEvents.emit(window.TravelMateEvents.names.askAi, { prompt: prompt, source: 'trip-summary' }); }; section.querySelector('[data-summary-copy]').onclick = function () { var text = section.querySelector('[data-trip-summary]').innerText; navigator.clipboard && navigator.clipboard.writeText(text).then(function () { toast('סיכום הטיול הועתק.'); }); };
     renderAlbumActions(); renderMemories(); renderSummary(); setupCollapsibleSections();
   }
-  function renderAlbumActions() { var host = document.querySelector('[data-album-actions]'); if (!host) return; host.innerHTML = state.albumUrl ? '<a href="' + escapeHtml(state.albumUrl) + '" target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square"></i> פתיחת האלבום</a><button type="button" data-album-remove>הסרת קישור</button>' : '<a href="https://photos.google.com/" target="_blank" rel="noopener"><i class="fa-solid fa-plus"></i> יצירת אלבום ב־Google Photos</a>'; var remove = host.querySelector('[data-album-remove]'); if (remove) remove.onclick = function () { state.albumUrl = ''; writeJson(storageKey('album-url'), ''); saveTripData(); document.querySelector('[data-album-form]').url.value = ''; renderAlbumActions(); renderSummary(); }; }
+  function renderAlbumActions() {
+    var host = document.querySelector('[data-album-actions]');
+    if (!host) return;
+    host.innerHTML = state.albumUrl ? '<a href="' + escapeHtml(state.albumUrl) + '" target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square"></i> פתיחת האלבום</a><button type="button" data-album-remove>הסרת קישור</button>' : '<a href="https://photos.google.com/" target="_blank" rel="noopener"><i class="fa-solid fa-plus"></i> יצירת אלבום ב־Google Photos</a>';
+    var remove = host.querySelector('[data-album-remove]');
+    if (remove) remove.onclick = async function () {
+      if (!remove.isConnected || !await saveAlbumLink('')) return;
+      var form = document.querySelector('[data-album-form]');
+      if (form) form.url.value = state.albumUrl;
+    };
+  }
   function renderSelectedMemoryFiles(form) { var host = document.querySelector('[data-memory-file-selection]'); if (!host) return; var files = Array.prototype.slice.call(form.attachments.files || []); host.hidden = !files.length; host.innerHTML = files.map(function (file) { return '<span><i class="fa-solid ' + (file.type.indexOf('image/') === 0 ? 'fa-image' : 'fa-file') + '"></i>' + escapeHtml(file.name) + ' <small>' + Math.max(1, Math.round(file.size / 1024)) + 'KB</small></span>'; }).join(''); }
   function safeFileName(name) { return String(name || 'file').normalize('NFKD').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(-120) || 'file'; }
   function memoryDatabase() { return new Promise(function (resolve, reject) { var request = indexedDB.open('travelmate-memory-files', 1); request.onupgradeneeded = function () { if (!request.result.objectStoreNames.contains('files')) request.result.createObjectStore('files'); }; request.onsuccess = function () { resolve(request.result); }; request.onerror = function () { reject(request.error); }; }); }
-  async function putLocalMemoryFile(key, file) { var database = await memoryDatabase(); return new Promise(function (resolve, reject) { var transaction = database.transaction('files', 'readwrite'); transaction.objectStore('files').put(file, key); transaction.oncomplete = function () { database.close(); resolve(); }; transaction.onerror = function () { database.close(); reject(transaction.error); }; }); }
-  async function getLocalMemoryFile(key) { var database = await memoryDatabase(); return new Promise(function (resolve, reject) { var request = database.transaction('files').objectStore('files').get(key); request.onsuccess = function () { database.close(); resolve(request.result); }; request.onerror = function () { database.close(); reject(request.error); }; }); }
+  async function putLocalMemoryFile(key, file) {
+    var database = await memoryDatabase();
+    try {
+      await new Promise(function (resolve, reject) {
+        var transaction = database.transaction('files', 'readwrite');
+        transaction.oncomplete = function () { resolve(); };
+        transaction.onerror = transaction.onabort = function () { reject(transaction.error || new Error('MEMORY_SAVE_FAILED')); };
+        transaction.objectStore('files').put(file, key);
+      });
+    } finally { database.close(); }
+  }
+  async function getLocalMemoryFile(key) {
+    var database = await memoryDatabase();
+    try {
+      return await new Promise(function (resolve, reject) {
+        var request = database.transaction('files').objectStore('files').get(key);
+        request.onsuccess = function () { resolve(request.result); };
+        request.onerror = function () { reject(request.error); };
+      });
+    } finally { database.close(); }
+  }
   async function deleteLocalMemoryFile(key) { var database = await memoryDatabase(); return new Promise(function (resolve, reject) { var transaction = database.transaction('files', 'readwrite'); transaction.objectStore('files').delete(key); transaction.oncomplete = function () { database.close(); resolve(); }; transaction.onerror = transaction.onabort = function () { database.close(); reject(transaction.error || new Error('MEMORY_DELETE_FAILED')); }; }); }
   async function storeMemoryAttachment(file, memoryId) {
     var context = experienceContext(); assertExperienceCurrent(context);
@@ -959,35 +1397,44 @@
     try {
       var url = '';
       if (attachment.cloud) {
-        var access = await privateStorageAccess(); var signed = await access.client.storage.from('travel-documents').createSignedUrl(attachment.storagePath, 300);
+        var access = await privateStorageAccess();
+        if (!experienceIsCurrent(context)) return;
+        var signed = await access.client.storage.from('travel-documents').createSignedUrl(attachment.storagePath, 300);
         if (signed.error || !signed.data) throw signed.error || new Error('missing-url'); url = signed.data.signedUrl;
       } else {
-        var blob = await getLocalMemoryFile(attachment.localKey); if (!blob) throw new Error('missing-file'); url = URL.createObjectURL(blob); setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+        var blob = await getLocalMemoryFile(attachment.localKey);
+        if (!experienceIsCurrent(context)) return;
+        if (!blob) throw new Error('missing-file');
+        url = URL.createObjectURL(blob);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
       }
       if (!experienceIsCurrent(context)) return;
       var link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click();
-    } catch (error) { toast('הקובץ אינו זמין במכשיר הזה כרגע.'); }
+    } catch (error) { if (experienceIsCurrent(context)) toast('הקובץ אינו זמין במכשיר הזה כרגע.'); }
   }
   async function removeMemory(memoryId) {
     var context = experienceContext(); if (!experienceIsCurrent(context)) return;
     var memory = state.memories.find(function (item) { return String(item.id) === String(memoryId); }); if (!memory) return;
-    var attachments = Array.isArray(memory.attachments) ? memory.attachments : [];
+    // Storage has no conditional retirement of a file's last durable reference.
+    // Keep attached files and their metadata together until that can be verified.
+    if (memory.attachments != null && (!Array.isArray(memory.attachments) || memory.attachments.length)) {
+      toast('הרגע והקבצים נשמרו. מחיקת רגע עם קבצים מצורפים ממתינה לאימות בטוח של הסרת ההפניות.');
+      return;
+    }
+    var prior = state.memories;
+    var retained = prior.filter(function (item) { return String(item.id) !== String(memoryId); });
+    state.memories = retained;
     try {
-      var cloudPaths = attachments.filter(function (item) { return item.cloud && item.storagePath; }).map(function (item) { return item.storagePath; });
-      if (cloudPaths.length) {
-        if (!cloud) throw new Error('STORAGE_CLOUD_UNAVAILABLE');
-        var access = await privateStorageAccess(); if (!experienceIsCurrent(context)) return;
-        var result = await access.client.storage.from('travel-documents').remove(cloudPaths);
-        if (!experienceIsCurrent(context)) return;
-        if (!result || result.error) throw result && result.error || new Error('MEMORY_DELETE_FAILED');
-      }
-      await Promise.all(attachments.filter(function (item) { return item.localKey; }).map(function (item) { return deleteLocalMemoryFile(item.localKey); }));
+      if (!await saveTripData()) throw new Error('MEMORY_SAVE_UNCONFIRMED');
     } catch (error) {
-      if (experienceIsCurrent(context)) toast('המחיקה לא הושלמה. הרגע וההפניות לקבצים נשמרו כדי שתוכלו לנסות שוב לאחר חידוש החיבור.');
+      if (experienceIsCurrent(context) && state.memories === retained) {
+        state.memories = prior;
+        toast('לא התקבל אישור לשמירת השינוי ברשימת הרגעים.');
+      }
       return;
     }
     if (!experienceIsCurrent(context)) return;
-    state.memories = state.memories.filter(function (item) { return String(item.id) !== String(memoryId); }); writeJson(storageKey('memories'), state.memories); saveTripData(); renderMemories(); renderSummary();
+    writeJson(storageKey('memories'), state.memories); renderMemories(); renderSummary();
   }
   function memoryDateLabel(memory) {
     var local = String(memory && memory.localDate || '');
@@ -1003,9 +1450,12 @@
     host.querySelectorAll('[data-memory-attachment]').forEach(function (button) { button.onclick = function () { var memory = state.memories.find(function (item) { return String(item.id) === String(button.dataset.memoryId); }); if (memory && memory.attachments[Number(button.dataset.memoryAttachment)]) openMemoryAttachment(memory.attachments[Number(button.dataset.memoryAttachment)]); }; });
     host.querySelectorAll('[data-memory-delete]').forEach(function (button) { button.onclick = function () { if (confirm('למחוק את הרגע ואת הקבצים שצורפו אליו?')) removeMemory(button.dataset.memoryDelete); }; });
   }
-  function summaryText() { var trip = state.trip || {}; var total = state.expenses.reduce(function (sum, item) { return sum + expenseInEuros(item); }, 0); var localTotal = state.localCurrency === 'EUR' ? total : localFromEuros(total); var lines = ['הטיול ל' + [trip.city, trip.country].filter(Boolean).join(', ') + (trip.start && trip.end ? ' התקיים בין ' + trip.start + ' ל־' + trip.end + '.' : '.')]; if (state.memories.length) lines.push('הרגעים שנשמרו: ' + state.memories.slice(-5).map(function (item) { return item.note; }).join(' · ') + '.'); if (state.expenses.length) lines.push('נרשמו ' + state.expenses.length + ' הוצאות בסכום משוער של ' + money(localTotal, state.localCurrency) + (state.rate ? ' — כ־' + money(shekels(total), 'ILS') + ' כולל עמלת ההמרה שהוגדרה.' : '.')); if (state.albumUrl) lines.push('אלבום התמונות מחובר וזמין לפתיחה מהאפליקציה.'); if (!state.memories.length && !state.expenses.length) lines.push('ככל שתשמור זיכרונות והוצאות, הסיכום יהפוך עשיר ומדויק יותר.'); return lines.join('\n\n'); }
+  function canUseExperienceSummary(context) {
+    return experienceIsCurrent(context) && String(context.trip?.ownerId || '') === context.userId;
+  }
+  function summaryText() { var context = experienceContext(); if (!experienceIsCurrent(context)) return ''; var trip = context.trip; if (!canUseExperienceSummary(context)) return [trip.city, trip.country].filter(Boolean).join(', '); var total = state.expenses.reduce(function (sum, item) { return sum + expenseInEuros(item); }, 0); var localTotal = state.localCurrency === 'EUR' ? total : localFromEuros(total); var lines = ['הטיול ל' + [trip.city, trip.country].filter(Boolean).join(', ') + (trip.start && trip.end ? ' התקיים בין ' + trip.start + ' ל־' + trip.end + '.' : '.')]; if (state.memories.length) lines.push('הרגעים שנשמרו: ' + state.memories.slice(-5).map(function (item) { return item.note; }).join(' · ') + '.'); if (state.expenses.length) lines.push('נרשמו ' + state.expenses.length + ' הוצאות בסכום משוער של ' + money(localTotal, state.localCurrency) + (state.rate ? ' — כ־' + money(shekels(total), 'ILS') + ' כולל עמלת ההמרה שהוגדרה.' : '.')); if (state.albumUrl) lines.push('אלבום התמונות מחובר וזמין לפתיחה מהאפליקציה.'); if (!state.memories.length && !state.expenses.length) lines.push('ככל שתשמור זיכרונות והוצאות, הסיכום יהפוך עשיר ומדויק יותר.'); return lines.join('\n\n'); }
   function renderSummary() { var host = document.querySelector('[data-trip-summary]'); if (host) host.textContent = summaryText(); }
-  function buildSummaryPrompt() { return 'כתוב סיכום מסע מרגש אך אמיתי לטיול ב' + [state.trip.city, state.trip.country].filter(Boolean).join(', ') + '. השתמש רק בפרטים הבאים. זיכרונות: ' + state.memories.map(function (item) { return item.note; }).join(' | ') + '. הוצאות: ' + state.expenses.map(function (item) { return item.category + ' ' + item.amount + ' ' + (item.currency || 'EUR'); }).join(' | ') + '. כלול פתיחה קצרה, רגעים בולטים, נתון תקציבי וסיום אישי. אל תמציא מקומות או אירועים שלא סופקו.'; }
+  function buildSummaryPrompt() { if (!canUseExperienceSummary(experienceContext())) return ''; return 'כתוב סיכום מסע מרגש אך אמיתי לטיול ב' + [state.trip.city, state.trip.country].filter(Boolean).join(', ') + '. השתמש רק בפרטים הבאים. זיכרונות: ' + state.memories.map(function (item) { return item.note; }).join(' | ') + '. הוצאות: ' + state.expenses.map(function (item) { return item.category + ' ' + item.amount + ' ' + (item.currency || 'EUR'); }).join(' | ') + '. כלול פתיחה קצרה, רגעים בולטים, נתון תקציבי וסיום אישי. אל תמציא מקומות או אירועים שלא סופקו.'; }
 
   async function init() {
     var generation = lifecycleGeneration;
@@ -1025,23 +1475,88 @@
         return Number(euros || 0) === 0 || value ? money(value, state.localCurrency) : money(euros, 'EUR');
       }
     };
-    state.expenses = Array.isArray(state.trip.expenses) ? state.trip.expenses : readExperienceJson('expenses', []); state.budgetCategories = Array.isArray(state.trip.budgetCategories) ? state.trip.budgetCategories : readExperienceJson('budget-categories', null) || defaultBudgetCategories(); state.memories = Array.isArray(state.trip.memories) ? state.trip.memories : readExperienceJson('memories', []); state.albumUrl = typeof state.trip.photoAlbumUrl === 'string' ? state.trip.photoAlbumUrl : readExperienceJson('album-url', ''); state.fee = Number(state.trip.currencyFee != null ? state.trip.currencyFee : readExperienceJson('currency-fee', 2.5));
-    injectCurrencyCards(); createBudgetTools(); createCurrencyConverter(); createMemoriesSection(); setupCollapsibleSections();
+    state.expenses = localReceiptExpenses(Array.isArray(state.trip.expenses) ? state.trip.expenses : readExperienceJson('expenses', []), []); state.budgetCategories = Array.isArray(state.trip.budgetCategories) ? state.trip.budgetCategories : readExperienceJson('budget-categories', null) || defaultBudgetCategories(); state.memories = Array.isArray(state.trip.memories) ? state.trip.memories : readExperienceJson('memories', []); state.albumUrl = typeof state.trip.photoAlbumUrl === 'string' ? state.trip.photoAlbumUrl : readExperienceJson('album-url', ''); state.fee = Number(state.trip.currencyFee != null ? state.trip.currencyFee : readExperienceJson('currency-fee', 2.5));
+    if (legacyBudget) {
+      injectCurrencyCards();
+      createBudgetTools();
+      createCurrencyConverter();
+    }
+    createMemoriesSection();
+    setupCollapsibleSections();
     loadRate();
-    migrateInlineReceipts();
-    syncPendingReceipts();
-    window.addEventListener('online', syncPendingReceipts);
+    if (legacyBudget) {
+      if (receiptService) {
+        migrateInlineReceipts();
+        // An ACK can arrive before the first recovery finishes. Serialize these
+        // wakeups so a busy receipt worker never drops the matching retry.
+        var receiptTail = Promise.resolve(), lastAck = null;
+        function resumeReceipts(event) {
+          var scope = experienceContext(), generation = cloud?.currentIdentityGeneration?.();
+          var ack = event?.type === 'travelmate:trip-synced' ? event.detail : null;
+          if (!experienceIsCurrent(scope)) return;
+          function matched() {
+            if (!ack || String(ack.id) !== String(scope.trip.id) || ack.ownerId !== scope.trip.ownerId ||
+                !ack.mutationId || !Number.isSafeInteger(ack.revision) || ack.revision < 1 || !ack.timestamp ||
+                !Number.isSafeInteger(generation) || cloud.currentIdentityGeneration() !== generation) return false;
+            var row = window.TravelMateTripStore?.getTrip(scope.trip.id, scope.trip.ownerId);
+            return row && row.syncStatus === 'synced' && !row.syncMutationId &&
+              row.cloudRevision === ack.revision && row.cloudUpdatedAt === ack.timestamp &&
+              (row.expenses || []).some(expense => expense.receiptPending && expense.receiptLocalKey);
+          }
+          if (event?.type === 'travelmate:trip-synced') {
+            if (!matched()) return;
+            var key = JSON.stringify([scope.userId,scope.generation,generation,ack.ownerId,ack.id,ack.revision,ack.timestamp]);
+            if (lastAck === key) return;
+            lastAck = key;
+          }
+          receiptTail = receiptTail.then(async function () {
+            if (!experienceIsCurrent(scope)) return;
+            if (ack) {
+              if (!matched() || !cloud.assertTripWriteAuthority) return;
+              await cloud.assertTripWriteAuthority(scope.userId, scope.trip.ownerId, scope.trip.id, generation);
+              if (!experienceIsCurrent(scope) || !matched()) return;
+            }
+            await syncPendingReceipts();
+          }).catch(function () { /* Original bytes and retry intent remain available. */ });
+        }
+        resumeReceipts();
+        window.addEventListener('online', resumeReceipts);
+        window.addEventListener('online', flushReceiptCleanup);
+        window.addEventListener('travelmate:trip-synced', resumeReceipts);
+        window.addEventListener('travelmate:trip-synced', flushReceiptCleanup);
+        flushReceiptCleanup();
+      }
+    }
   }
+  window.addEventListener('online', function () { if (experienceAvailable && state.trip) loadRate(); });
+  window.addEventListener('offline', function () { if (experienceAvailable && state.trip) loadRate(); });
+
   function refreshFromCanonicalTrip(detail) {
-    var tripIdValue = new URLSearchParams(location.search).get('id');
-    if (!tripIdValue || !detail) return;
-    var incoming = detail.trip || (Array.isArray(detail.trips) ? detail.trips.find(function (item) { return item && String(item.id) === String(tripIdValue); }) : null);
-    if (!incoming || String(incoming.id) !== String(tripIdValue)) return;
-    var activeOwner = String(localStorage.getItem('travelmate-active-user') || '');
-    if (detail.userId && String(detail.userId) !== activeOwner || !activeOwner && incoming.ownerId) return;
-    var store = window.TravelMateTripStore, canonical = store && store.getTrip(tripIdValue, incoming.ownerId);
-    if (!canonical || String(canonical.ownerId || '') !== String(incoming.ownerId || '')) return;
-    incoming = canonical;
+    var route = new URLSearchParams(location.search), tripIdValue = route.get('id');
+    if (!tripIdValue || !detail || route.has('invite') || route.getAll('id').length!==1 || route.getAll('owner').length>1) return;
+    var activeOwner = String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '');
+    var expectedOwner = route.get('owner') ?? (String(state.trip?.id) === tripIdValue ? String(state.trip.ownerId || '') : activeOwner);
+    if (detail.userId && String(detail.userId) !== activeOwner || !activeOwner && expectedOwner) return;
+    function matches(item) {
+      return item && !item.deletedAt && !item.deletePending &&
+        String(item.id) === tripIdValue && String(item.ownerId || '') === expectedOwner;
+    }
+    var candidates = detail.trip ? [detail.trip] : Array.isArray(detail.trips) ? detail.trips : [];
+    if (candidates.filter(matches).length !== 1) {
+      if (detail.trip && String(detail.trip.id) === tripIdValue) closeReceiptPreview();
+      return;
+    }
+    var store = window.TravelMateTripStore, canonical = store?.getTrip?.(tripIdValue, expectedOwner);
+    if (!matches(canonical)) return;
+    var incoming = canonical;
+    if (state.trip && (String(state.trip.id) !== String(incoming.id) || String(state.trip.ownerId || '') !== String(incoming.ownerId || ''))) {
+      closeReceiptPreview();
+      var form = document.querySelector('[data-receipt-form]');
+      if (form) {
+        form.reset();
+        form.hidden = true;
+      }
+    }
     lifecycleGeneration += 1;
     state.trip = JSON.parse(JSON.stringify(incoming));
     experienceBaseline = JSON.parse(JSON.stringify(incoming));
@@ -1049,16 +1564,18 @@
     state.localCurrency = countryCurrency(state.trip.country);
     state.budgetUnlimited = typeof state.trip.budgetUnlimited === 'boolean' ? state.trip.budgetUnlimited : false;
     state.secondaryCurrency = state.trip.secondaryCurrency || (state.localCurrency === 'ILS' ? 'EUR' : 'ILS');
-    state.expenses = Array.isArray(state.trip.expenses) ? state.trip.expenses : [];
+    state.expenses = localReceiptExpenses(Array.isArray(state.trip.expenses) ? state.trip.expenses : [], []);
     state.budgetCategories = Array.isArray(state.trip.budgetCategories) ? state.trip.budgetCategories : defaultBudgetCategories();
     state.memories = Array.isArray(state.trip.memories) ? state.trip.memories : [];
     state.albumUrl = typeof state.trip.photoAlbumUrl === 'string' ? state.trip.photoAlbumUrl : '';
     state.fee = Number(state.trip.currencyFee != null ? state.trip.currencyFee : 2.5);
     experienceAvailable = true;
+    loadRate();
     // A canonical replacement is authoritative, including removed optional fields.
     var mirrors = { expenses: state.expenses, memories: state.memories, 'budget-categories': state.budgetCategories, 'album-url': state.albumUrl, 'currency-fee': state.fee, 'secondary-currency': state.secondaryCurrency, 'budget-unlimited': state.budgetUnlimited };
-    Object.keys(mirrors).forEach(function (name) { writeJson(storageKey(name), mirrors[name]); });
-    document.querySelectorAll('[data-budget]').forEach(function (node) { node.dataset.euroAmount = String(Number(incoming.budget || 0)); });
+    var mirrorNames = legacyBudget ? Object.keys(mirrors) : ['memories', 'album-url'];
+    mirrorNames.forEach(function (name) { writeJson(storageKey(name), mirrors[name]); });
+    if (legacyBudget) document.querySelectorAll('[data-budget]').forEach(function (node) { node.dataset.euroAmount = String(Number(incoming.budget || 0)); });
     document.querySelectorAll('[data-currency-insight]').forEach(function (node) { node.dataset.euros = String(Number(incoming.budget || 0)); });
     var budgetForm = document.querySelector('[data-total-budget-form]'); if (budgetForm) budgetForm.total.value = Math.round(state.localCurrency === 'EUR' ? Number(incoming.budget || 0) : localFromEuros(incoming.budget));
     renderLocalBudgetTotals();
@@ -1067,16 +1584,32 @@
     window.dispatchEvent(new CustomEvent('travelmate:experience-canonical-refreshed', { detail: { tripId: tripIdValue, ownerId: incoming.ownerId || activeOwner || null, source: detail.source || 'canonical' } }));
   }
   window.addEventListener('travelmate:account-context-changed', function (event) {
+    closeReceiptPreview();
     lifecycleGeneration += 1;
     state.trip = null; state.expenses = []; state.memories = []; state.budgetCategories = []; state.albumUrl = ''; state.budgetUnlimited = false;
     experienceAvailable = false;
-    document.querySelectorAll('[data-memory-form], [data-album-form], [data-receipt-form]').forEach(function (form) { form.reset(); });
+    document.querySelectorAll('[data-memory-form], [data-album-form], [data-receipt-form]').forEach(function (form) { form.reset(); if (form.dataset) { delete form.dataset.editingId; delete form.dataset.receiptDraftId; } });
+    var receiptForm = document.querySelector('[data-receipt-form]');
+    if (receiptForm) receiptForm.hidden = true;
     document.querySelectorAll('[data-memory-upload-status], [data-receipt-status], [data-memory-file-selection]').forEach(function (node) { node.textContent = ''; });
     document.querySelectorAll('[data-memory-form] button[type="submit"]').forEach(function (button) { button.disabled = false; });
-    document.querySelectorAll('.receipt-preview-backdrop, .trip-experience-toast').forEach(function (node) { node.remove(); });
+    document.querySelectorAll('.trip-experience-toast').forEach(function (node) { node.remove(); });
     renderExpenseList(); renderMemories(); renderAlbumActions(); renderSummary(); renderBudgetColumns(); renderBudgetCharts();
     refreshFromCanonicalTrip({ trips: event.detail && event.detail.trips || [], source: 'account-switch' });
   });
   window.addEventListener('travelmate:canonical-trip-replaced', function (event) { refreshFromCanonicalTrip(event.detail || {}); });
+  window.addEventListener('travelmate:viewchange', function (event) {
+    if (event.detail && event.detail.view !== 'budget') closeReceiptPreview();
+  });
+  window.addEventListener('pagehide', closeReceiptPreview);
+  if (!legacyBudget) window.addEventListener('travelmate:local-trips-updated', function () {
+    var context = experienceContext();
+    if (!experienceIsCurrent(context)) return;
+    var trip = window.TravelMateTripStore?.getTrip(context.trip.id, context.trip.ownerId);
+    if (!trip || String(trip.ownerId || '') !== String(context.trip.ownerId || '')) return;
+    // Keep the summary projection current without reinitializing the Budget owner.
+    state.expenses = Array.isArray(trip.expenses) ? trip.expenses : [];
+    renderSummary();
+  });
   init();
 })();

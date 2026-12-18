@@ -19,9 +19,15 @@
     teal: Object.freeze({ label: 'טורקיז', primary: '#0B6F73', strong: '#095F63', dark: '#074E51', soft: '#D8ECEC' }),
     sunset: Object.freeze({ label: 'שקיעה', primary: '#A34E3C', strong: '#8F4233', dark: '#743328', soft: '#F3DED8' }),
     plum: Object.freeze({ label: 'שזיף', primary: '#674177', strong: '#59376A', dark: '#492D58', soft: '#E8DDED' }),
-    pink: Object.freeze({ label: 'ורוד', primary: '#A23D6F', strong: '#8F345F', dark: '#74294D', soft: '#F4DCE8' })
+    pink: Object.freeze({ label: 'ורוד', primary: '#A23D6F', strong: '#8F345F', dark: '#74294D', soft: '#F4DCE8' }),
+    blue: Object.freeze({ label: 'כחול', primary: '#1468CF', strong: '#105AB4', dark: '#0D488F', soft: '#EAF3FF' }),
+    purple: Object.freeze({ label: 'סגול', primary: '#7440CD', strong: '#6235AE', dark: '#4D298A', soft: '#F1EAFE' }),
+    orange: Object.freeze({ label: 'כתום', primary: '#915600', strong: '#7B4900', dark: '#623A00', soft: '#FFF2DC' }),
+    green: Object.freeze({ label: 'ירוק', primary: '#087D55', strong: '#066A48', dark: '#055439', soft: '#E4F7EF' })
   });
   var root = document.documentElement;
+  var systemTheme = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  var themePreference = readThemePreference(), currentAccent;
 
   function normalizeSurfaceTheme(value) {
     return Object.prototype.hasOwnProperty.call(SURFACE_THEMES, value) ? value : 'classic';
@@ -49,17 +55,20 @@
   }
 
   function normalizeAccent(accent) {
-    if (ACCENTS[accent]) return accent;
-    if (LEGACY_ACCENTS[accent]) return LEGACY_ACCENTS[accent];
+    if (Object.prototype.hasOwnProperty.call(ACCENTS, accent)) return accent;
+    if (Object.prototype.hasOwnProperty.call(LEGACY_ACCENTS, accent)) return LEGACY_ACCENTS[accent];
     return 'ocean';
   }
 
-  function readTheme() {
+  function readThemePreference() {
     try {
       var saved = localStorage.getItem(STORAGE_KEY);
-      if (saved === 'dark' || saved === 'light') return saved;
+      if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
     } catch (error) {}
     return 'light';
+  }
+  function readTheme() {
+    return themePreference === 'system' ? (systemTheme && systemTheme.matches ? 'dark' : 'light') : themePreference;
   }
 
   function readAccent() {
@@ -89,6 +98,7 @@
 
   function applyAccent(accent) {
     accent = normalizeAccent(accent);
+    currentAccent = accent;
     var palette = ACCENTS[accent];
     root.dataset.accent = accent;
     root.style.setProperty('--tm-brand-primary', palette.primary);
@@ -107,8 +117,10 @@
 
   function saveAccent(accent) {
     accent = normalizeAccent(accent);
-    try { localStorage.setItem(ACCENT_KEY, accent); } catch (error) {}
+    var persisted = false;
+    try { localStorage.setItem(ACCENT_KEY, accent); persisted = true; } catch (error) {}
     applyAccent(accent);
+    return { value: accent, persisted: persisted };
   }
 
   function applyTheme(theme) {
@@ -124,7 +136,7 @@
       button.innerHTML = '<i class="fa-regular ' + (dark ? 'fa-sun' : 'fa-moon') + '" aria-hidden="true"></i><span class="tip">' + label + '</span>';
     });
     document.querySelectorAll('[data-theme-choice]').forEach(function (button) {
-      var selected = button.dataset.themeChoice === theme;
+      var selected = button.dataset.themeChoice === themePreference;
       button.classList.toggle('active', selected);
       button.setAttribute('aria-pressed', String(selected));
     });
@@ -132,8 +144,11 @@
   }
 
   function saveTheme(theme) {
-    try { localStorage.setItem(STORAGE_KEY, theme); } catch (error) {}
-    applyTheme(theme);
+    themePreference = ['light', 'dark', 'system'].includes(theme) ? theme : 'light';
+    var persisted = false;
+    try { localStorage.setItem(STORAGE_KEY, themePreference); persisted = true; } catch (error) {}
+    applyTheme(readTheme());
+    return { value: themePreference, persisted: persisted };
   }
 
   function createToggle() {
@@ -145,6 +160,9 @@
   applySurfaceTheme(readSurfaceTheme());
   applyTheme(readTheme());
   applyAccent(readAccent());
+  if (systemTheme && systemTheme.addEventListener) systemTheme.addEventListener('change', function () {
+    if (themePreference === 'system') applyTheme(readTheme());
+  });
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', createToggle);
   } else {
@@ -165,8 +183,9 @@
     normalizeSurfaceTheme: normalizeSurfaceTheme,
     refreshSurfaceChoices: function () { decorateSurfaceChoices(readSurfaceTheme()); },
     get: readTheme,
+    getPreference: function () { return themePreference; },
     set: saveTheme,
-    getAccent: readAccent,
+    getAccent: function () { return currentAccent; },
     setAccent: saveAccent,
     accents: ACCENTS,
     normalizeAccent: normalizeAccent,

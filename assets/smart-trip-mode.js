@@ -117,19 +117,14 @@
     return freezeSuggestion({phase:'active',kind:'open-day',anchorId:'',weatherKind:weather.kind,icon:'fa-compass',eyebrow:'Smart Trip Mode',title:'היום נשאר פתוח',body:interest?'אם בא לך להוסיף משהו, אפשר להתחיל מ־'+interest.label+' ולבחור בעצמך.':'אפשר להשאיר את היום גמיש או לפתוח Places ולבחור משהו קטן.',profileReason:reason,signals:signals,action:action(fallbackCategory?'פתח הצעות במקומות':'פתח את תוכנית היום',fallbackCategory?'#places':'#plan',fallbackCategory)})
   }
 
-  function currentTrip(){
-    if(!win||!win.document)return null;
-    var id=new URLSearchParams(win.location.search).get('id'),store=win.TravelMateTripStore;
-    return id&&store&&typeof store.getTrip==='function'?store.getTrip(id):null
-  }
   function weatherSnapshot(){var service=win&&win.TravelMateWeatherContext;return service&&typeof service.snapshot==='function'?service.snapshot():{ready:false}}
   function personalization(){var service=win&&win.TravelMatePersonalizedSuggestions;return service&&typeof service.current==='function'?service.current():Promise.resolve({interests:[],categoryKeys:[],isEmpty:true})}
   function escapeHtml(value){return String(value||'').replace(/[&<>"']/g,function(character){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]})}
-  function render(card,suggestion){
+  function render(card,suggestion,scopeKey){
     if(!card||!suggestion)return;
     if(card.dataset.smartDecisionActive!==undefined&&!card.hidden)return;
     card.dataset.profileReason=suggestion.profileReason||'';card.dataset.smartTripKind=suggestion.kind;card.dataset.smartTripSignature=suggestion.signature;
-    var dismissed='';try{dismissed=win.sessionStorage.getItem('travelmate-smart-trip-dismiss:'+String(currentTrip()&&currentTrip().id||''))||''}catch(error){}
+    var dismissed='';try{dismissed=win.sessionStorage.getItem('travelmate-smart-trip-dismiss:'+scopeKey)||''}catch(error){}
     if(dismissed===suggestion.signature){card.hidden=true;return}
     var signals=suggestion.signals.map(function(item){return'<span><i class="fa-solid '+escapeHtml(item.icon)+'" aria-hidden="true"></i>'+escapeHtml(item.label)+'</span>'}).join('');
     card.innerHTML='<header><span class="smart-trip-mode__icon"><i class="fa-solid '+escapeHtml(suggestion.icon)+'" aria-hidden="true"></i></span><div><small>'+escapeHtml(suggestion.eyebrow)+'</small><h2 id="smart-trip-mode-title">'+escapeHtml(suggestion.title)+'</h2></div><button type="button" class="smart-trip-mode__dismiss" data-smart-trip-dismiss aria-label="הסתרת ההצעה הנוכחית">הסתר כרגע</button></header><div class="smart-trip-mode__signals" aria-label="למה ההצעה מופיעה">'+signals+'</div><p>'+escapeHtml([suggestion.body,suggestion.profileReason].filter(Boolean).join(' '))+'</p><footer><a class="primary" href="'+escapeHtml(suggestion.action.href||'#overview')+'" data-smart-trip-action'+(suggestion.action.categoryKey?' data-smart-trip-category="'+escapeHtml(suggestion.action.categoryKey)+'"':'')+'><span>'+escapeHtml(suggestion.action.label||'פתח')+'</span><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></a><small>הצעה בלבד · שום דבר לא משתנה בלי פעולה שלך</small></footer>';
@@ -145,23 +140,90 @@
   function mount(){
     if(!win||!win.document||!win.location||!new URLSearchParams(win.location.search).get('id'))return false;
     var card=ensureCard();if(!card)return false;
-    var generation=0,lastContext={interests:[],categoryKeys:[],isEmpty:true};
-    async function refresh(loadProfile){
-      var trip=currentTrip();if(!trip){card.hidden=true;return}
-      var run=++generation,nextContext=lastContext;
-      if(loadProfile!==false)try{nextContext=await personalization()}catch(error){nextContext={interests:[],categoryKeys:[],isEmpty:true}}
-      if(run!==generation||!card.isConnected)return;lastContext=nextContext;
-      var suggestion=buildSuggestion(trip,new Date(),lastContext,weatherSnapshot());if(suggestion)render(card,suggestion);else card.hidden=true
+    var generation=0,activeRead=null,visible=null,expiryTimer=0,pendingHint=null,lastProfile=null,profileRequest=null;
+    function retire(){
+      generation++;activeRead?.close();activeRead=null;visible=null;pendingHint=null;
+      lastProfile=null;profileRequest=null;clearTimeout(expiryTimer);
+      card.hidden=true;card.textContent='';
+      delete card.dataset.smartTripKind;delete card.dataset.smartTripSignature;delete card.dataset.profileReason
     }
-    card.addEventListener('click',function(event){
-      var dismiss=event.target.closest('[data-smart-trip-dismiss]');if(dismiss){var trip=currentTrip(),signature=card.dataset.smartTripSignature||'';try{win.sessionStorage.setItem('travelmate-smart-trip-dismiss:'+String(trip&&trip.id||''),signature)}catch(error){}card.hidden=true;return}
-      var link=event.target.closest('[data-smart-trip-action]');if(!link)return;var category=link.dataset.smartTripCategory,trip=currentTrip();if(!category||!trip)return;
-      try{win.sessionStorage.setItem('travelmate-smart-place-hint:'+String(trip.id),JSON.stringify({category:category,savedAt:Date.now()}))}catch(error){}
-      var panel=win.document.querySelector('[data-nearby-places]');if(panel)panel.dispatchEvent(new CustomEvent('travelmate:smart-category',{detail:{category:category}}))
+    async function refresh(loadProfile){
+      if(loadProfile!==false){lastProfile=null;profileRequest=null;}
+      var read=win.TravelMateTripContext?.captureRouteRead?.(win,retire);
+      if(!read){retire();return}
+      if(activeRead&&activeRead.key!==read.key||visible&&!visible.current())retire();
+      read=activeRead||read;activeRead=read;
+      var run=++generation;
+      try{
+        var trip=await read.verify();
+        if(run!==generation)return;
+        if(!trip||!read.current()){retire();return}
+        var profile=lastProfile;
+        if(!profile){
+          // Weather and planner refreshes join the latest profile read.
+          if(!profileRequest)profileRequest=Promise.resolve().then(personalization).catch(function(){
+            return {interests:[],categoryKeys:[],isEmpty:true};
+          });
+          profile=await profileRequest;
+        }
+        if(run!==generation)return;
+        trip=await read.verify();
+        if(run!==generation)return;
+        if(!card.isConnected||!trip||!read.current()){retire();return}
+        var suggestion=buildSuggestion(trip,new Date(),profile,weatherSnapshot());
+        if(!suggestion){retire();return}
+        visible=read;lastProfile=profile;profileRequest=null;clearTimeout(expiryTimer);
+        if(Number.isFinite(read.expiresAt()))expiryTimer=setTimeout(retire,Math.min(2147483647,Math.max(0,read.expiresAt()-Date.now())));
+        render(card,suggestion,read.key);deliverHint()
+      }catch(error){if(run===generation)retire()}
+    }
+    async function deliverHint(){
+      var hint=pendingHint,panel=win.document.querySelector('[data-nearby-places]');
+      if(panel?.dataset.nearbyInitialized!=='true')return;
+      if(!hint&&visible?.current()){
+        var key='travelmate-smart-place-hint:'+visible.key;
+        try{
+          var raw=win.sessionStorage.getItem(key);
+          if(!raw)return;
+          win.sessionStorage.removeItem(key);
+          var saved=JSON.parse(raw),age=Date.now()-saved.savedAt;
+          if(typeof saved.category!=='string'||!Number.isFinite(age)||age<0||age>600000)return;
+          hint=pendingHint={read:visible,category:saved.category}
+        }catch(error){return}
+      }
+      if(!hint)return;
+      var trip=await hint.read.verify();
+      if(hint!==pendingHint)return;
+      pendingHint=null;
+      try{win.sessionStorage.removeItem('travelmate-smart-place-hint:'+hint.read.key)}catch(error){}
+      if(trip&&hint.read.current())panel.dispatchEvent(new CustomEvent('travelmate:smart-category',{detail:{category:hint.category}}))
+    }
+    win.addEventListener('travelmate:nearby-ready',deliverHint);
+    card.addEventListener('click',async function(event){
+      var dismiss=event.target.closest('[data-smart-trip-dismiss]'),link=event.target.closest('[data-smart-trip-action]');
+      if(!dismiss&&!link)return;
+      event.preventDefault();
+      var read=visible,run=generation;
+      if(!read?.current()){retire();return}
+      var trip=await read.verify();
+      if(run!==generation||visible!==read)return;
+      if(!trip||!read.current()){retire();return}
+      if(dismiss){
+        try{win.sessionStorage.setItem('travelmate-smart-trip-dismiss:'+read.key,card.dataset.smartTripSignature||'')}catch(error){}
+        card.hidden=true;return
+      }
+      var target=link.getAttribute('href');
+      if(!target||!target.startsWith('#'))return;
+      if(link.dataset.smartTripCategory){
+        pendingHint={read:read,category:link.dataset.smartTripCategory};
+        try{win.sessionStorage.setItem('travelmate-smart-place-hint:'+read.key,JSON.stringify({category:pendingHint.category,savedAt:Date.now()}))}catch(error){}
+      }
+      win.location.hash=target;deliverHint()
     });
     ['travelmate:planner-rendered','travelmate:places-updated','travelmate:activities-updated'].forEach(function(name){win.document.addEventListener(name,function(){refresh(false)})});
     win.addEventListener('travelmate:weather-context-change',function(){refresh(false)});
-    win.addEventListener('travelmate:home-auth',function(){generation+=1;lastContext={interests:[],categoryKeys:[],isEmpty:true};card.hidden=true;card.dataset.profileReason='';win.document.dispatchEvent(new CustomEvent('travelmate:smart-trip-updated'));refresh(true)});
+    ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','travelmate:local-trips-updated','travelmate:home-auth'].forEach(function(name){win.addEventListener(name,function(){retire();refresh()})});
+    ['travelmate:trip-write-forbidden','offline','pagehide','popstate'].forEach(function(name){win.addEventListener(name,retire)});
     win.addEventListener('travelmate:profile-change',function(){refresh(true)});
     win.addEventListener('travelmate:learned-profile-change',function(){refresh(true)});
     win.addEventListener('focus',function(){refresh(false)});

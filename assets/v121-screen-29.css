@@ -1,0 +1,241 @@
+/* Approved Screen 29 composition; WeatherWidget remains the sole data owner. */
+html body#v121-trip #modal-weather-live.v121-weather29.modal-backdrop.open {
+  display: flex; align-items: stretch; justify-content: center; overflow: hidden;
+  padding: 0; background: var(--w29-surface,#eaf4ff); backdrop-filter: none; color: var(--w29-text,#172c49);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-page {
+  position: relative; width: min(430px,100%); height: 100dvh; min-height: 0;
+  overflow-y: auto; overflow-x: hidden; padding-bottom: calc(95px + env(safe-area-inset-bottom));
+  background: var(--w29-surface,#edf6ff); box-shadow: 0 0 36px #244a701c; direction: rtl;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero {
+  position: relative; display: flex; flex-direction: column; justify-content: space-between;
+  height: 137px; min-height: 137px; padding: 8px 16px 12px; color: white;
+  background-image: linear-gradient(0deg,#162b4cc9,#11335f48),var(--tm-v121-weather-hero,none);
+  background-color: var(--w29-text,#5075a1); background-position: center; background-size: cover;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-actions {
+  display: flex; align-items: center; gap: 8px; direction: ltr;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-actions button,
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-history {
+  display: grid; place-items: center; width: 44px; height: 44px; min-width: 44px;
+  border: 1px solid var(--w29-border,#d8e8ff); border-radius: 50%; background: var(--w29-card,#f9fcff); color: var(--w29-text,#385e87);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-history {
+  margin-left: auto; background: #167af6; border: 2px solid #fff; color: white;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-bell:disabled { opacity: .7; cursor: not-allowed; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy { text-align: right; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy small,
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy p {
+  display: block; margin: 0; font-size: 11px; line-height: 1.3; color: #f5f9ff;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy h2 {
+  margin: 0; font-size: 27px; line-height: 1.1; font-weight: 800; color: white;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-main { padding: 31px 15px 8px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-card,
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-scenario {
+  position: relative; padding: 18px; border: 1px solid var(--w29-border,#cee2fb); border-radius: 24px;
+  background: var(--w29-card,#eaf5ff); box-shadow: 0 7px 25px #a4bed021; color: var(--w29-text,#18375e);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-demo {
+  position: absolute; top: 20px; left: 18px; border-radius: 8px; padding: 5px 9px;
+  background: var(--w29-card,#f4eafd); color: var(--w29-text,#9861c7); font-size: 10px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 h3 { margin: 0; font-size: 17px; font-weight: 800; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-updated {
+  margin: 13px 0 0; font-size: 11px; color: var(--w29-muted,#7891b1);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-current {
+  display: flex; align-items: center; justify-content: space-between; height: 83px; margin-top: 2px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-current strong {
+  font-size: 45px; font-weight: 800; line-height: 1; color: var(--w29-text,#123568); direction: ltr;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-current-icon svg { width: 66px; height: 66px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-summary {
+  margin: 0 0 22px; font-size: 11px; color: var(--w29-text,#6884aa);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-days {
+  display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day {
+  display: grid; justify-items: center; align-content: space-around; min-width: 0; height: 82px;
+  padding: 4px 1px; border: 0; border-radius: 12px; background: var(--w29-card,#fff); color: var(--w29-muted,#6181ad);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day[aria-pressed="true"] {
+  background: var(--w29-selected,#d6e7ff); color: var(--w29-accent,#0e72f3);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day small { font-size: 10px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day b { font-size: 12px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day-icon svg { width: 31px; height: 31px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hourly-toggle {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 46px;
+  margin: 5px 0; border: 0; background: transparent; color: var(--w29-accent,#145fbd); font-size: 12px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hourly-toggle i { font-size: 10px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hourly {
+  display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 5px; min-height: 91px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hourly[hidden] { display: none; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour {
+  display: grid; justify-items: center; align-content: space-around; min-width: 0; padding: 6px 2px;
+  border: 1px solid var(--w29-border,#d8e7f7); border-radius: 14px; background: var(--w29-card,#fff); color: inherit;
+  font: inherit; text-align: center; cursor: pointer;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour[aria-pressed="true"] {
+  border-color: var(--w29-text,#a9c9ef); background: var(--w29-selected,#f6faff);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour time { font-size: 10px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour svg { width: 28px; height: 28px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour b { font-size: 11px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour-empty { grid-column: 1/-1; color: var(--w29-muted,#6985a5); font-size: 12px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-metrics {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 18px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-metrics span {
+  display: flex; align-items: center; gap: 7px; min-height: 45px; padding: 7px 13px;
+  border: 1px solid var(--w29-border,#d8e7f7); border-radius: 12px; background: var(--w29-card,#fff); font-size: 12px; font-weight: 700;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-source {
+  margin: 12px 0 0; text-align: center; font-size: 11px; line-height: 1.4; color: var(--w29-muted,#7b8eab);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-retry {
+  display: block; min-height: 40px; margin: 8px auto 0; padding: 7px 18px;
+  border: 1px solid var(--w29-border,#d4e5fa); border-radius: 12px; background: var(--w29-card,#fff); color: var(--w29-accent,#176de0); font-weight: 800;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-scenario {
+  margin-top: 15px; background: var(--w29-card,#fff); border-color: var(--w29-text,#e1e8f0);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-choices {
+  display: flex; flex-wrap: wrap; gap: 7px; margin-top: 17px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-choices button {
+  min-height: 37px; padding: 6px 11px; border: 1px solid var(--w29-border,#d4e4f8); border-radius: 9px;
+  background: var(--w29-card,white); color: var(--w29-text,#31435d); font-size: 11px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-choices button:disabled { opacity: .65; cursor: not-allowed; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-auto {
+  display: flex; align-items: center; gap: 3px; margin-top: 14px; color: var(--w29-muted,#8093ae); font-size: 11px;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-checker {
+  width: 100%; min-height: 46px; margin-top: 10px; border: 1px solid var(--w29-border,#d4e5fa);
+  border-radius: 13px; background: var(--w29-selected,#e9f2ff); color: var(--w29-accent,#2171d8); font-weight: 800;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-page .v06-dock {
+  position: fixed; z-index: 2; bottom: 0; left: 50%; transform: translateX(-50%);
+}
+html body#v121-trip #modal-weather-live.v121-weather29 :focus-visible { outline: 3px solid #1676ec; outline-offset: 2px; }
+@media (max-width:360px) {
+  html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-main { padding-inline: 8px; }
+  html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-card { padding-inline: 12px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  html body#v121-trip #modal-weather-live.v121-weather29 *,
+  html body#v121-trip #modal-weather-live.v121-weather29 *::before,
+  html body#v121-trip #modal-weather-live.v121-weather29 *::after { animation-duration: .01ms; transition-duration: .01ms; }
+}
+
+/* Review atmosphere fits the existing icon slot; the default forecast layout is unchanged. */
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-current {position:relative}
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere] {inset:auto;left:-9px;top:0;width:84px;height:83px;border-radius:18px;z-index:0}
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere][hidden] {display:none}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-current-icon {position:relative;z-index:1}
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere] .weather-atmosphere__orb {top:0}
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere][data-w29-motion="paused"] *,
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere][data-w29-motion="stopped"] * {animation-play-state:paused}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-choices [aria-pressed="true"] {border-color: var(--w29-text,#1676ec);background: var(--w29-selected,#e9f2ff);color: var(--w29-accent,#145fbd)}
+@media (prefers-reduced-motion:reduce) {
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere] *,
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere] *::before,
+html body#v121-trip #modal-weather-live.v121-weather29 [data-w29-atmosphere] *::after {animation:none;transition:none}
+}
+
+/* Scoped variables preserve light values and override the high-specificity weather rules. */
+html[data-theme="dark"] body#v121-trip #modal-weather-live.v121-weather29{--w29-surface:#101e31;--w29-card:#1b2d45;--w29-text:#e7f1ff;--w29-muted:#b0c5de;--w29-border:#3c5574;--w29-selected:#253f60;--w29-accent:#8fc4ff}
+
+/* Owner review 29: protect the entire three-line title block from the tool row.
+   The destination title is abbreviated rather than painted beneath the toolbar. */
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-actions{
+  position:relative;z-index:1;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy {
+  position:absolute;inset:auto 16px 12px 16px;
+  display:grid;gap:2px;min-width:0;max-width:calc(100% - 32px);
+  text-align:right;pointer-events:none;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy small{
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:10px;line-height:1.2;max-width:100%;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy h2{
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:26px;line-height:1.12;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hero-copy p{
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:11px;line-height:1.3;
+}
+
+
+/* Collapse the reserved forecast grid only when the owner reports no hourly data. */
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hourly:has(> .v121-weather29-hour-empty) {
+  min-height:0;
+}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour-empty {
+  margin:0;padding:6px 0;line-height:1.45;
+}
+
+/* R212 G1: one canonical header, scoped to Weather29. */
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-trip-tools{display:flex;gap:8px;align-items:center;direction:ltr;min-height:44px;margin-left:auto}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-trip-tools>button:not([hidden]){display:grid;place-items:center;position:relative;inset:auto;flex:0 0 44px;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;padding:0;border:2px solid #fff;border-radius:50%;background:#f4f9ff;color:#23486a;box-shadow:none;--tm-core-radius-md:50%;--tm-core-control-h:44px}
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-trip-tools [data-trip-profile-avatar-image]{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background-color:#177ce2;background-size:cover;background-position:center;color:#fff;-webkit-text-fill-color:#fff}
+
+/* Screen 29 keeps the seven-day forecast and the simulation controls above
+   the fixed trip dock. Let the page scroll on short or zoomed viewports. */
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-page {
+  scroll-padding-block: 8px calc(104px + env(safe-area-inset-bottom));
+}
+
+/* Seven 44px targets, six 4px gaps and 46px of insets. Narrower pages keep
+   the original wrapping layout and the same scrollable container. */
+@media (min-width: 378px) {
+  html body#v121-trip #modal-weather-live.v121-weather29 {
+    .v121-weather29-main { padding: 8px 12px; }
+    .v121-weather29-card, .v121-weather29-scenario { padding: 10px; }
+    .v121-weather29-demo { top: 9px; left: 12px; }
+    .v121-weather29-card h3 { padding-inline-end: 58px; }
+    .v121-weather29-updated, .v121-weather29-source { margin-top: 4px; }
+    .v121-weather29-summary { margin-bottom: 5px; }
+    .v121-weather29-days { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+    .v121-weather29-day { height: auto; min-height: 68px; }
+    .v121-weather29-hourly-toggle { margin: 0; }
+    .v121-weather29-hourly { min-height: 70px; }
+    .v121-weather29-hour { padding-block: 4px; }
+    .v121-weather29-metrics { grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 6px; }
+    .v121-weather29-metrics span { grid-column: span 2; min-height: 28px; padding: 3px 5px; gap: 4px; }
+    .v121-weather29-metrics span:nth-child(-n+2) { grid-column: span 3; }
+    [data-w29-forecast-controls]:not([hidden]) {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 14px;
+    }
+    [data-w29-refresh], [data-w29-refresh-status] { margin: 0; }
+    [data-w29-refresh-status] { flex-basis: 100%; }
+    /* Keep the focus ring clear of the live status below the refresh button. */
+    [data-w29-refresh]:focus-visible { outline-offset: -3px; }
+    .v121-weather29-scenario { display: grid; gap: 5px 8px; grid-template-columns: auto minmax(0, 1fr); margin-top: 8px; }
+    .v121-weather29-scenario h3, .v121-weather29-choices { grid-column: 1 / -1; }
+    .v121-weather29-choices { margin: 0; gap: 4px; }
+    .v121-weather29-choices button { flex: 1 0 44px; min-height: 44px; padding-inline: 2px; }
+    .v121-weather29-auto, .v121-weather29-checker { margin: 0; }
+    @media (max-height: 895px) {
+      .v121-weather29-card, .v121-weather29-scenario { padding-block: 7px; }
+      .v121-weather29-current { height: 66px; }
+      [data-w29-atmosphere] { height: 100%; }
+      .v121-weather29-day, .v121-weather29-hourly { min-height: 62px; }
+      .v121-weather29-day, .v121-weather29-hour { padding-block: 2px; }
+      .v121-weather29-metrics span { min-height: 24px; }
+    }
+  }
+}

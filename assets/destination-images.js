@@ -107,6 +107,15 @@
 
   function apply(element, city, country) {
     if (!element) return Promise.resolve(FALLBACK);
+    var v121 = typeof document !== 'undefined' && document.body && document.body.dataset.screenId === '06';
+    // Screen06 has no approved production photo catalog or canonical manual /
+    // destination-local-time selection contract yet. Do not treat a search result
+    // or the generic travel fallback as owner-approved destination photography.
+    if (v121) {
+      element.style.removeProperty('--tm-destination-image');
+      element.dataset.destinationImage = 'unavailable';
+      return Promise.resolve('');
+    }
     if (/^(פראג|prague)$/i.test(String(city || '').trim()) && element.classList.contains('custom-hero')) {
       var pragueHeroUrl = pragueHeroImage();
       setDestinationImage(element, pragueHeroUrl);

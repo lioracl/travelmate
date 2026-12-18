@@ -28,13 +28,16 @@
       };
     }
     if (name === NAMES.placesUpdated) {
-      return {
+      var placeEvent = {
         tripId: text(detail.tripId),
         placeId: text(detail.placeId),
         action: text(detail.action) || (detail.cleared ? 'cleared' : 'updated'),
         cleared: detail.cleared === true,
         source: text(detail.source) || 'places'
       };
+      var ownerId = typeof detail.ownerId === 'string' ? text(detail.ownerId) : '';
+      if (ownerId) placeEvent.ownerId = ownerId;
+      return placeEvent;
     }
     if (name === NAMES.activitiesUpdated) {
       return {

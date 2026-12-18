@@ -1,0 +1,67 @@
+.v121-screen41 { position:fixed; inset:0; z-index:1200; overflow:auto; background:#eef6ff; color:#203445; font-family:Arial,sans-serif; text-align:right; }
+.v121-screen41 * { box-sizing:border-box; }
+.v121-screen41 [hidden] { display:none; }
+.v121-screen41 .s41-page { width:min(100%,430px); min-height:100dvh; margin:auto; padding-bottom:80px; background:#eef6ff; }
+.v121-screen41 .s41-hero { min-height:138px; padding:8px 18px 14px; color:white; background:linear-gradient(0deg,#183657c9,#18365769),var(--s41-hero,linear-gradient(120deg,#426c96,#132e59)) center/cover; }
+.v121-screen41 .s41-tools { display:flex; justify-content:space-between; flex-direction:row; align-items:center; min-height:48px; }
+.v121-screen41 button { font:inherit; min-width:44px; min-height:44px; border:0; cursor:pointer; }
+.v121-screen41 button:disabled { cursor:default; }
+.v121-screen41 button:focus-visible { outline:3px solid #ffcb5a; outline-offset:2px; }
+.v121-screen41 .s41-tools button { display:grid; place-items:center; padding:0; border-radius:50%; background:#fffffff0; color:#356183; }
+.v121-screen41 .s41-tools .s41-bell { background:#ffffffd9; }
+.v121-screen41 .s41-trip { display:block; margin-top:2px; font-size:11px; }
+.v121-screen41 h1 { margin:3px 0; font-size:24px; line-height:1.2; }
+.v121-screen41 .s41-hero p { margin:2px 0 0; font-size:12px; }
+.v121-screen41 .s41-main { padding:20px 16px 30px; }
+.v121-screen41 .s41-card { padding:16px; border:1px solid #dfebf2; border-radius:20px; background:#fff; box-shadow:0 3px 13px #b5c9d234; }
+.v121-screen41 h2 { margin:2px 0 10px; font-size:17px; }
+.v121-screen41 .s41-row { display:flex; align-items:center; gap:10px; min-height:62px; padding:9px 0; border-bottom:1px solid #e5edf1; }
+.v121-screen41 .s41-row:last-child { border-bottom:0; }
+.v121-screen41 .s41-symbol { display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:10px; background:#eaf5ff; color:#2484c6; }
+.v121-screen41 .s41-row-copy { flex:1; min-width:0; }
+.v121-screen41 .s41-row-copy strong,.v121-screen41 .s41-row-copy small { display:block; overflow-wrap:anywhere; }
+.v121-screen41 .s41-row-copy strong { font-size:14px; }
+.v121-screen41 .s41-row-copy small { margin-top:3px; color:#70818b; font-size:11px; }
+.v121-screen41 .s41-row-detail { min-width:28px; color:#778b9e; background:transparent; }
+.v121-screen41 .s41-empty { margin:8px 0 2px; padding:28px 10px; text-align:center; color:#627989; }
+.v121-screen41 .s41-add { display:flex; align-items:center; justify-content:center; gap:9px; width:100%; margin-top:13px; border-radius:13px; color:white; background:#2077d9; opacity:.62; }
+.v121-screen41 .s41-note { margin:8px 10px; color:#687984; font-size:10px; text-align:center; }
+.v121-screen41 .v06-dock { position:fixed; z-index:2; width:min(100%,430px); left:50%; transform:translateX(-50%); bottom:0; }
+@media (min-width:768px) { .v121-screen41 .s41-page { box-shadow:0 0 35px #6d91bb35; } }
+@media (prefers-color-scheme:dark) { html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 .s41-page,html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 { background:#172638; color:#f2f7fc; } html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 .s41-card { background:#21364b; border-color:#34516b; } html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 .s41-row { border-color:#34516b; } html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 .s41-row-copy small,html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 .s41-empty,html:not([data-theme="light"]):not([data-theme="dark"]) .v121-screen41 .s41-note { color:#b9cbd8; } }
+html[data-theme="dark"] .v121-screen41,html[data-theme="dark"] .v121-screen41 .s41-page { background:#172638; color:#f2f7fc; }
+html[data-theme="dark"] .v121-screen41 .s41-card { background:#21364b; border-color:#34516b; }
+html[data-theme="dark"] .v121-screen41 .s41-row { border-color:#34516b; }
+html[data-theme="dark"] .v121-screen41 .s41-row-copy small,html[data-theme="dark"] .v121-screen41 .s41-empty,html[data-theme="dark"] .v121-screen41 .s41-note { color:#b9cbd8; }
+
+.v121-screen41 .s41-page{padding-block-end:calc(108px + env(safe-area-inset-bottom))}
+.v121-screen41 .s41-hero{min-height:136px;padding-block-end:12px}
+.v121-screen41 .s41-tools button>i{font-size:16px;line-height:1}
+.v121-screen41 .s41-bell:disabled{opacity:1}
+.v121-screen41 .s41-row-detail{min-width:44px;display:grid;place-items:center}
+
+/* Screen41 visible reference composition; unavailable capabilities remain disabled. */
+.v121-screen41{font-family:Rubik,Arial,sans-serif}
+.v121-screen41 .s41-hero{background-image:linear-gradient(0deg,#183657c9,#18365740),url(v121-media/tower.jpg);background-position:center;background-size:cover}
+.v121-screen41 .s41-hero h1{font-weight:600;font-size:23px}
+.v121-screen41 .s41-options{border-top:1px solid #e5edf1}
+.v121-screen41 .s41-option{display:flex;align-items:center;gap:10px;width:100%;min-height:60px;padding:9px 0;text-align:right;background:transparent;color:inherit;border-bottom:1px solid #e5edf1}
+.v121-screen41 .s41-option:last-child{border-bottom:0}
+.v121-screen41 .s41-option>i{width:44px;flex:none;text-align:center;font-size:14px;color:#778b9e}
+.v121-screen41 .s41-row-copy strong{font-weight:500}
+.v121-screen41 .s41-add{opacity:1;background:#2077d9}
+html[data-theme="dark"] .v121-screen41 :is(.s41-options,.s41-option){border-color:#34516b}
+html[data-theme="dark"] .v121-screen41 .s41-option>i{color:#a9c2da}
+
+/* Keep owned lodging glyphs legible against their pale badge in dark mode. */
+html[data-theme="dark"] .v121-screen41 .s41-symbol{color:#246794}
+
+.v121-screen41 .s41-trip-controls {display:flex;align-items:center;gap:12px;direction:ltr}
+body#v121-trip .v121-screen41 .s41-trip-controls:has(.trip-notification-mobile:not([hidden])) > .s41-bell {display:none}
+html[data-theme] body#v121-trip .v121-screen41 .s41-trip-controls > button:not([hidden]) {
+  display:grid;place-items:center;position:relative;inset:auto;width:44px;height:44px;
+  min-width:44px;min-height:44px;margin:0;padding:0;border-radius:50%;
+  --tm-core-radius-md:50%;--tm-core-control-h:44px;
+}
+html[data-theme] body#v121-trip .v121-screen41 .s41-trip-controls > [data-trip-profile-avatar]:not([hidden]) {background:#177ce2;color:#fff;order:-1}
+body#v121-trip:has(.v121-screen41) > .trip-notification-panel {z-index:1201}

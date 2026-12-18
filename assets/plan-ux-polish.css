@@ -524,3 +524,11 @@ body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-opening-status{display:
 body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-opening-status.is-closed{border-color:color-mix(in srgb,var(--tm-error) 40%,var(--tm-card-border));background:color-mix(in srgb,var(--tm-error) 8%,var(--tm-card-control));color:var(--tm-card-text)}
 body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-opening-status i{flex:0 0 auto;margin-top:1px;color:var(--tm-warning)}
 body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-opening-status.is-closed i{color:var(--tm-error)}
+
+/* Approved Plan 07: date navigation uses existing days and theme materials. */
+body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-dates{display:flex;gap:6px;max-width:100%;overflow-x:auto;padding:4px 2px 10px;margin:0 0 14px;scroll-padding-inline:2px}
+body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-date{display:flex;flex:0 0 44px;min-width:44px;min-height:76px;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:8px 4px;border:1px solid var(--tm-card-border);border-radius:14px;background:var(--tm-card-bg);color:var(--tm-text-primary);font:inherit;line-height:1.2;cursor:pointer}
+body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-date span{font-size:11px}
+body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-date strong{font-size:19px}
+body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-date[aria-pressed="true"]{background:var(--tm-action-primary);border-color:var(--tm-action-primary);color:var(--tm-text-on-action)}
+body.tm-new-design[data-trip-view="plan"] #plan .tm-plan-date:focus-visible{outline:2px solid var(--tm-action-primary);outline-offset:2px}
