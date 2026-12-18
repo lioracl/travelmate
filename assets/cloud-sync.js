@@ -2914,20 +2914,50 @@
     return Number(result.data || 0);
   }
 
+  // Both feeds belong to the grant which requested them, even if a later
+  // login has the same user ID. A renewal may shorten but never extend a feed.
+  function realtimeGrant(opening, session, lose) {
+    var claims = readLeaseClaims(session), live = currentSessionLease();
+    if (!opening || !live || opening.lineage !== live.lineage ||
+        claims?.actor !== opening.actor || claims.id !== observedLease?.id) throw authContextError();
+    var deadline = Math.min(claims.until, opening.expiresAt, live.expiresAt);
+    var limit = Date.now() + 10000, timer;
+    function valid() {
+      var lease = currentSessionLease();
+      return lease?.lineage === opening.lineage && claims.id === observedLease?.id && Date.now() < deadline;
+    }
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(lose, Math.min(2147483647, Math.min(deadline, limit) - Date.now()));
+    }
+    function observe() {
+      var lease = currentSessionLease();
+      if (!lease || !valid()) { lose(); return; }
+      if (lease.expiresAt < deadline) { deadline = lease.expiresAt; arm(); }
+    }
+    return {
+      valid: valid,
+      start: function () { leaseObservers.add(observe); arm(); },
+      connected: function () { limit = Infinity; arm(); },
+      stop: function () { leaseObservers.delete(observe); clearTimeout(timer); }
+    };
+  }
+
   async function subscribeToTripChangeEvents(ownerId,tripId,callback,onLifecycle) {
+    var opening = currentSessionLease();
     var client = await getClient(), session = await getSession();
     if (!session?.user?.id) throw cloudError('SIGNED_OUT');
     var actor = session.user.id, id = String(tripId), generation = authGeneration;
-    var expiresAt = Number(session.expires_at) * 1000, closed = false, ready = false;
-    var queued = false, running = false, lastId = null, timer, rejectStart;
+    var grant = realtimeGrant(opening, session, lose), closed = false, ready = false;
+    var queued = false, running = false, lastId = null, rejectStart;
     var channel = client.channel('travelmate-trip-change-events:'+ownerId+':'+id+':'+actor);
     function current() {
-      return !closed && actor === activeUserId() && authGeneration === generation && Date.now() < expiresAt;
+      return !closed && actor === activeUserId() && authGeneration === generation && grant.valid();
     }
     function close() {
       if (closed) return;
       closed = true;
-      clearTimeout(timer);
+      grant.stop();
       window.removeEventListener('travelmate:account-context-changed',lose);
       try { Promise.resolve(client.removeChannel(channel)).catch(function () {}); } catch (_) {}
       if (!ready && rejectStart) rejectStart(authContextError());
@@ -2977,7 +3007,7 @@
       await new Promise(function (resolve,reject) {
         rejectStart = reject;
         window.addEventListener('travelmate:account-context-changed',lose);
-        timer = setTimeout(lose,Math.min(10000,expiresAt - Date.now()));
+        grant.start();
         channel.on('postgres_changes',{event:'*',schema:'public',table:'wp_a_itinerary_signals',filter:'trip_id=eq.' + id},function (payload) {
           if (!current()) { lose(); return; }
           if (payload.new?.owner_id === ownerId && payload.new.trip_id === id) catchUp();
@@ -2996,8 +3026,7 @@
           if (status !== 'SUBSCRIBED') return;
           if (!ready) {
             ready = true;
-            clearTimeout(timer);
-            timer = setTimeout(lose,Math.min(2147483647,expiresAt - Date.now()));
+            grant.connected();
             resolve();
           }
           catchUp();
@@ -3013,23 +3042,24 @@
     window.dispatchEvent(new CustomEvent('travelmate:local-trips-updated',{detail:visibleTrips(getLocalTrips())}));
   }
   async function subscribeToSharedTrip(ownerId, tripId, callbacks, invalidateProjection) {
+    var opening = currentSessionLease();
     var subscriberGeneration = authGeneration, subscriberUserId = activeUserId();
     var client = await getClient();
     var session = await getSession();
     callbacks = callbacks || {};
-    var expiresAt = Number(session?.expires_at) * 1000;
-    var closed = false, ready = false, timer, rejectOpening;
+    var grant = realtimeGrant(opening, session, lost);
+    var closed = false, ready = false, rejectOpening;
     function current() {
       return !closed && subscriberUserId && activeUserId() === subscriberUserId && authGeneration === subscriberGeneration &&
-        session?.user?.id === subscriberUserId && Number.isFinite(expiresAt) && Date.now() < expiresAt;
+        session?.user?.id === subscriberUserId && grant.valid();
     }
     if (!current()) throw authContextError();
     function close() {
       if (closed) return;
       closed = true;
-      clearTimeout(timer);
+      grant.stop();
       window.removeEventListener('travelmate:account-context-changed', lost);
-      Promise.resolve(client.removeChannel(channel)).catch(function () {});
+      try { Promise.resolve(client.removeChannel(channel)).catch(function () {}); } catch (_) {}
     }
     function invalidateShared() {
       if (subscriberUserId === ownerId || subscriberGeneration !== authGeneration || activeUserId() !== subscriberUserId) return;
@@ -3037,8 +3067,8 @@
     }
     function lost() {
       if (closed) return;
-      invalidateShared();
       close();
+      try { invalidateShared(); } catch (_) { /* The retired feed must still notify its caller. */ }
       if (!ready) rejectOpening(authContextError());
       else if (callbacks.onMembersChange) callbacks.onMembersChange({eventType:'CHANNEL_LOST'});
     }
@@ -3074,20 +3104,20 @@
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'trip_messages', filter: 'trip_id=eq.' + String(tripId) }, function (payload) {
         if (callbacks.membershipOnly) return;
         if (!deliver()) return;
-        if (payload.new && String(payload.new.trip_owner_id) === String(ownerId) && callbacks.onMessage) callbacks.onMessage(payload.new);
+        if (payload.new?.trip_owner_id != null && String(payload.new.trip_owner_id) === String(ownerId) &&
+          payload.new.trip_id === String(tripId) && callbacks.onMessage) callbacks.onMessage(payload.new);
       });
     try {
       await new Promise(function (resolve, reject) {
         rejectOpening = reject;
         window.addEventListener('travelmate:account-context-changed', lost);
-        timer = setTimeout(lost, Math.min(10000, expiresAt - Date.now()));
+        grant.start();
         channel.subscribe(function (status) {
           if (closed) return;
           if (!current() || ['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(status)) { lost(); return; }
           if (status === 'SUBSCRIBED' && !ready) {
             ready = true;
-            clearTimeout(timer);
-            timer = setTimeout(lost, Math.min(2147483647, expiresAt - Date.now()));
+            grant.connected();
             resolve();
           }
         });
