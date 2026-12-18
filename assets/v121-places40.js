@@ -97,11 +97,13 @@
   function context() {
     try {
       var source = window.TravelMateNext25Source, store = window.TravelMateTripStore;
-      var admitted = source && source.snapshot();
+      var admitted = source && source.snapshot(), route = new URLSearchParams(location.search);
       if (!admitted || !store || !admitted.userId || admitted.epoch == null || String(admitted.ownerId) !== String(admitted.userId) ||
-          String(admitted.tripId) !== new URLSearchParams(location.search).get('id')) return null;
+          !route.get('id') || route.getAll('id').length !== 1 || route.getAll('owner').length > 1 || route.has('invite') ||
+          (route.has('owner') && route.get('owner') !== String(admitted.ownerId)) || String(admitted.tripId) !== route.get('id')) return null;
       var trip = store.getTrip(admitted.tripId, admitted.ownerId);
-      if (!trip || String(trip.id) !== String(admitted.tripId) || String(trip.ownerId) !== String(admitted.ownerId)) return null;
+      if (!trip || trip.deletedAt || trip.deleted_at || trip.deletePending ||
+          String(trip.id) !== String(admitted.tripId) || String(trip.ownerId) !== String(admitted.ownerId)) return null;
       return {trip:trip, tripId:String(admitted.tripId), userId:String(admitted.userId), ownerId:String(admitted.ownerId), epoch:admitted.epoch, generation:window.TravelMateCloud?.currentIdentityGeneration?.()};
     } catch (error) { return null; }
   }
@@ -1550,7 +1552,7 @@
     body.append(saved,actions);
   }
   function directions(body,c) {
-    var place=places(c).find(item=>String(item.id)===selectedId);
+    var place=uniquePlace(c,selectedId);
     var top=header('מסלול והגעה למקום','המידע שנשמר על היעד','tower.jpg');
     if (draftPicker) top.querySelector('.p40-hero-back').setAttribute('aria-label','חזרה לפרטי הפעילות');
     body.append(top);
@@ -1750,7 +1752,7 @@
     function display(open) {
       if (!open) { dismiss(true); return !signal.aborted; }
       if (disposed || root || signal.aborted || !trigger.isConnected || !same(owner,context())) return false;
-      if (placeId && !places(context()).some(function (place) { return String(place.id)===placeId; })) return false;
+      if (placeId && !uniquePlace(context(),placeId)) return false;
       var editor=trigger.closest('.v121-activity-page');
       if (!editor) return false;
       draftPicker={trigger:trigger,select:select,editor:editor,inert:editor.inert};
