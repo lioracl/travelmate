@@ -44,12 +44,12 @@ function mount(screen='01',preset={}){
    });return n;
  }
  doc.body=element('body');doc.body.className='home-page';doc.activeElement=doc.body;
- doc.createElement=element;doc.createTextNode=t=>Object.assign(element('#text'),{textContent:t});doc.querySelector=k=>doc.body.querySelector(k);
+ doc.createElement=element;doc.createTextNode=t=>Object.assign(element('#text'),{textContent:t});doc.querySelector=k=>doc.body.querySelector(k);doc.querySelectorAll=k=>doc.body.querySelectorAll(k);
  let onRoute,hook;
  const win={confirm:()=>false,addEventListener(k,f){(events[k]??=[]).push(f)},TravelMateHomeNavigation:{bind(f){onRoute=f;f({screen,tripId:''})},navigate(s,id){routes.push([s,id]);}},
   TravelMateHomeOwner:{snapshot(){return structuredClone(x)},closeAccount(){if(hook)hook()}}};
  const loc={href:'https://synthetic.invalid/index.html?screen='+screen};
- script.runInNewContext({document:doc,window:win,location:loc,history:{state:null},URL,queueMicrotask,console,getComputedStyle:c=>({visibility:c.style.visibility||'visible'})});
+ if(screen!=='06')script.runInNewContext({document:doc,window:win,location:loc,history:{state:null},URL,queueMicrotask,console,getComputedStyle:c=>({visibility:c.style.visibility||'visible'})});
  const find=(k,id='T',parent=doc.body)=>parent.querySelectorAll('button').find(n=>n.dataset.homeAction===k+':'+id);
  return {doc,x,loc,win,find,foci,routes,onRoute,after(fn){hook=fn},refresh(event='travelmate:home-rendered'){for (const f of events[event]||[])f({})}};
 }

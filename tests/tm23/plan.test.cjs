@@ -1,0 +1,216 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {runtime,trip,ledger,copy,pause}=require('../tm22/runtime.cjs');
+const {mount}=require('./runtime.cjs');
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+async function until(condition,reason){
+  for(let i=0;i<100;i++){if(condition())return;await tick();}
+  assert.ok(condition(),reason);
+}
+const text=n=>n?[n.textContent,...n.children.map(text)].join(' '):'';
+const today='2028-02-29',tomorrow='2028-03-01';
+const entries=(date,id)=>[
+  {id:'booked-'+id,date,time:'12:00',title:'Train',duration:60,scheduleMode:'fixed'},
+  {id,date,time:'13:10',title:'Park '+id,duration:30,scheduleMode:'planned',note:'private'}
+];
+async function smart(t,day=today,extra={},isolated=false){
+  const record=trip('one','A',{activities:[...entries(today,'X'),...entries(tomorrow,'Y')],...extra});
+  const h=await runtime(t,ledger([record]));
+  await h.cloud.getTrip('one','A');
+  const {doc}=mount('06'),win=h.win,events=[],loads=[],chosen={day,clock:[2028,1,29,12,0]},url=new URL('https://synthetic.invalid/trip/custom/?id=one&owner=A');
+  const plan=doc.createElement('section'),trigger=doc.createElement('button');
+  doc.body.dataset.screenId='06';doc.body.dataset.tripView='plan';
+  plan.className='v121-plan-native';trigger.dataset.wavePlanSmart='';plan.append(trigger);doc.body.append(plan);
+  const select=plan.querySelector.bind(plan);
+  plan.querySelector=k=>k==='[data-wave-plan-date][aria-pressed="true"]'?{dataset:{wavePlanDate:chosen.day}}:select(k);
+  const query=doc.querySelector;
+  doc.querySelector=k=>k==='#plan .v121-plan-native'?plan:query(k);
+  trigger.closest=k=>k==='#plan .v121-plan-native'?plan:plan.closest(k);
+  doc.addEventListener=doc.body.addEventListener.bind(doc.body);
+  doc.dispatchEvent=e=>events.push(e.type);
+  class Clock extends Date { constructor(...args){super(...(args.length?args:chosen.clock));} }
+  Object.assign(win,{document:doc,Event,AbortController,Date:Clock,URLSearchParams,location:url,queueMicrotask,
+    TravelMateHistory:{pushOverlay(){},closeOverlay(){}},TravelMateFeatures:{load:async()=>true},
+    TravelMateNext25Source:{snapshot:()=>({userId:'A',ownerId:'A',tripId:'one',epoch:1})},
+    TravelMateTripContext:{transitionAssessmentsForDate(candidate,date){
+      const row=candidate.activities.find(r=>r.date===date&&r.scheduleMode==='planned');
+      if(!row)return {};
+      const risk=row.time==='13:10';
+      return {['activity:'+row.id]:{date,risk,shortfallMinutes:risk?20:0,source:'estimate'}};
+    }}});
+  for(const asset of ['smart-trip-actions','smart-trip-decisions','v121-mate-30'])h.load('assets/'+asset+'.js');
+  if(isolated)win.module={exports:{}};
+  h.load('assets/v121-smart-28.js');
+  let journal;
+  if(isolated){
+    const module={exports:{}};
+    require('node:vm').runInNewContext(require('../tm22/runtime.cjs').read('assets/trip-store.js'),{module,crypto:win.crypto,navigator:h.nav});
+    const account={actor:'A',epoch:'one',verified:true,generation:3};
+    const kv=new Map([['travelmate-active-user','A'],['travelmate-storage-context:r5',JSON.stringify({...account,phase:'READY'})],
+      ['travelmate-trips-user:A',JSON.stringify({...account,format:'trip-storage-r5-v1',rows:[{id:'one',version:1,revision:1,deleted:false,pending:[],trip:record}]})]]);
+    const store=module.exports.openStorageCandidate({verifiedSession:()=>account,exclusiveCohort:()=>true,
+      storage:{getItem:k=>kv.get(k)??null,setItem:(k,v)=>kv.set(k,v)}});
+    journal=()=>store.inspect(store.identity())[0];
+    win.TravelMateCloud=Object.assign(Object.create(null),{currentUserId:()=>account.actor,currentIdentityGeneration:()=>account.generation});
+    win.TravelMateTripStore=Object.assign(Object.create(null),{getTrip:()=>journal().trip,getTrips:()=>[journal().trip]});
+    win.module.exports.mountCandidate(store,{});
+  }
+  h.nav.onLine=false;
+  const ui=win.TravelMateSmart28,at=k=>doc.querySelector(k),cmd=k=>doc.querySelectorAll('button').find(n=>n.dataset.m30Command===k);
+  const review=()=>at('[data-v121-open-review30]')?.click();
+  const original=h.store.saveTripFields;
+  if(!isolated)win.TravelMateTripStore={...h.store,saveTripFields(...args){loads.push(args[2]);return original(...args);}};
+  const open=()=>ui.open(trigger);
+  await open();
+  return {...h,doc,chosen,journal,events,loads,trigger,ui,at,cmd,open,review,words:()=>text(at('.v121-smart-page'))};
+}
+test('B1 Smart Trip from Plan analyzes the selected day and not a different day with identical times',async t=>{
+  const b=await smart(t,tomorrow);
+  assert.match(b.words(),/Park Y/);assert.doesNotMatch(b.words(),/Park X/);
+  b.review();
+  assert.equal(b.at('.m30-product')?.dataset.activityId,'Y');
+  assert.match(text(b.at('.m30-product')),/2028-03-01/);assert.equal(b.loads.length,0);
+});
+test('B1 replacing a same-time record before review cannot rebase a proposal onto a different day',async t=>{
+  const b=await smart(t);
+  assert.match(b.words(),/Park X/);
+  b.win.TravelMateTripStore.getTrip=(...args)=>{
+    const row=copy(b.store.getTrip(...args));
+    Object.assign(row.activities[1],{date:tomorrow,title:'Train elsewhere'});
+    return row;
+  };
+  b.review();assert.ok(!b.at('.m30-product'));
+  assert.match(b.words(),/תוקף|השתנתה/);
+  assert.equal(b.loads.length,0);
+});
+test('B1 a changed neighboring commitment invalidates Smart Trip before MATE and direct review',async t=>{
+  const b=await smart(t);
+  assert.equal(b.ui.hasMateProposal(),true);
+  b.win.TravelMateTripStore.getTrip=(...args)=>({...b.store.getTrip(...args),savedPlaces:[{id:'museum',date:today,time:'13:30'}]});
+  assert.equal(b.ui.hasMateProposal(),false);b.review();
+  assert.ok(!b.at('.m30-product'));assert.equal(b.loads.length,0);
+});
+test('B1 cancel and confirm are read-only, double Apply updates one row, Undo restores it once',async t=>{
+  const b=await smart(t),before=b.disk();
+  b.review();b.cmd('cancel').click();
+  assert.ok(!b.at('.m30-product'));assert.deepEqual(b.disk(),before);
+  b.review();b.cmd('confirm').click();assert.equal(b.loads.length,0);assert.equal(b.cmd('apply').hidden,false);
+  b.cmd('apply').click();b.cmd('apply').click();
+  await until(()=>!b.cmd('undo')?.hidden,'Undo available after an acknowledged local move');
+  assert.equal(b.loads.length,1);
+  assert.deepEqual(b.disk().activities,before.activities.map(x=>x.id==='X'?{...x,time:'13:30'}:x));
+  assert.ok(b.disk().syncSmartUndo);
+  b.cmd('undo').click();b.cmd('undo').click();
+  await until(()=>b.disk().activities[1].time==='13:10','undo durable local readback');
+  assert.deepEqual(b.disk().activities,before.activities);
+  assert.equal(b.loads.length,2);
+  assert.equal(b.server.writes.length,0);
+});
+test('B1 selected-day change between confirm and apply prevents any write',async t=>{
+  const b=await smart(t),before=b.disk();
+  b.review();b.cmd('confirm').click();assert.ok(!b.cmd('apply').hidden);b.chosen.day=tomorrow;b.cmd('apply').click();
+  await until(()=>!b.at('.m30-product') || b.loads.length || !b.cmd('apply')?.getAttribute('aria-disabled'),'terminal control');
+  assert.equal(b.loads.length,0);assert.deepEqual(b.disk(),before);
+});
+
+test('B1 expired past day does not move an activity on the current day',async t=>{
+  const b=await smart(t,'2028-02-28');
+  assert.ok(!b.at('[data-v121-open-review30]'));
+  assert.match(b.words(),/הסתיים|עבר/);assert.equal(b.loads.length,0);
+});
+test('B1 planning for tomorrow morning does not apply current weather, lateness or the current clock',()=>{
+  const engine=require('../../assets/smart-trip-decisions.js');
+  const x=entries(tomorrow,'Y');
+  x[0].time='08:00';x[1].time='09:10';x[1].category='park';
+  let start;
+  const r=engine.analyze({trip:trip('one','A',{activities:x}),date:tomorrow,now:new Date(2028,1,29,18,0),
+    weather:{ready:true,weatherCode:63},routingById:{'booked-Y':{minutes:9999}},
+    context:{
+      transitionAssessmentsForDate(candidate,date){return {'activity:Y':{date,risk:candidate.activities[1].time==='09:10',shortfallMinutes:15}};},
+      freeTimeWindowsForDate(candidate,date,opts){start=opts.startTime;return [];}
+    }});
+  assert.equal(r.date,tomorrow);assert.equal(start,'09:00');
+  assert.ok(!r.recommendations.some(x=>/^(weather:|late:|routing-unknown:)/.test(x.key)));
+  assert.equal(r.alternatives.find(x=>x.activityId==='Y')?.newTime,'09:25');
+});
+test('B1 durable Undo is limited to its own selected date and can run after reopening that date',async t=>{
+  const b=await smart(t),before=b.disk();
+  b.review();b.cmd('confirm').click();b.cmd('apply').click();
+  await until(()=>!b.cmd('undo')?.hidden,'applied');
+  b.ui.close();b.chosen.day=tomorrow;await b.open();
+  assert.ok(!b.at('[data-v121-smart-undo]'));
+  b.ui.close();b.chosen.day=today;await b.open();
+  const undo=b.at('[data-v121-smart-undo]');assert.ok(undo);
+  undo.click();undo.click();await until(()=>!undo.isConnected,'undo complete');
+  assert.deepEqual(b.disk().activities,before.activities);assert.equal(b.loads.length,2);
+  b.ui.close();await b.open();assert.ok(!b.at('[data-v121-smart-undo]'));
+});
+test('B1 late Plan opening ignores an obsolete selected date even without a click event',async t=>{
+  const b=await smart(t);
+  b.ui.close();const gate=pause();b.win.TravelMateFeatures.load=gate.wait;
+  const opening=b.open();await gate.started;b.chosen.day=tomorrow;gate.resume();await opening;
+  assert.ok(!b.at('.v121-smart-page'));assert.equal(b.loads.length,0);
+});
+test('B1 selected day is revalidated at the actual write lock, after confirmation and session checks',async t=>{
+  const b=await smart(t),before=b.disk(),gate=pause();
+  const request=b.nav.locks.request;
+  b.nav.locks.request=(name,opts,fn)=>request(name,opts,async lock=>{await gate.wait();return fn(lock);});
+  b.review();b.cmd('confirm').click();b.cmd('apply').click();
+  await gate.started;
+  b.chosen.day=tomorrow;gate.resume();
+  await until(()=>!b.cmd('apply')?.getAttribute('aria-disabled'),'lock released');
+  assert.deepEqual(b.disk(),before);assert.equal(b.server.writes.length,0);
+  assert.equal(b.events.filter(n=>n==='travelmate:activities-updated').length,0);
+});
+
+for(const change of ['midnight','after-start','account','lease'])test('B1 no apply on change: '+change,async t=>{
+  const b=await smart(t),before=b.disk();b.review();b.cmd('confirm').click();
+  const button=b.cmd('apply');
+  if(change==='midnight')b.chosen.clock=[2028,2,1,0,1];
+  if(change==='after-start')b.chosen.clock=[2028,1,29,13,12];
+  if(change==='account')await b.switchTo('B');
+  if(change==='lease')await b.switchTo('A','SIGNED_IN',3600,'new-lineage');
+  button.click();await until(()=>!button.getAttribute('aria-disabled'),'apply settled');
+  assert.equal(b.loads.length,0);assert.equal(b.server.writes.length,0);
+  if(!['account','lease'].includes(change))assert.deepEqual(b.disk(),before);
+});
+test('B1 applying a future date writes only its activity and does not alter today or earlier notes',async t=>{
+  const b=await smart(t,tomorrow);const before=b.disk();
+  b.review();b.cmd('confirm').click();b.cmd('apply').click();
+  await until(()=>b.cmd('undo')&&!b.cmd('undo').hidden,'future target committed locally');
+  assert.deepEqual(b.disk().activities,before.activities.map(x=>x.id==='Y'?{...x,time:'13:30'}:x));
+  assert.equal(b.loads.length,1);assert.equal(b.server.writes.length,0);
+});
+test('B1 a concurrent store commit invalidates a stale move when the neighboring schedule changed',async t=>{
+  const b=await smart(t);b.review();b.cmd('confirm').click();
+  const current=b.store.getTrip('one','A');
+  const revised={...current,activities:current.activities.map((x,i)=>i?x:{...x,duration:80})};
+  await b.store.saveTripFields(revised,current,['activities'],{userId:'A',itineraryCurrent:()=>true});
+  const before=b.disk();assert.equal(before.activities[0].duration,80);
+  b.cmd('apply').click();await until(()=>!b.cmd('apply').getAttribute('aria-disabled'),'settled');
+  assert.deepEqual(b.disk(),before);assert.equal(b.loads.length,0);
+});
+
+for(const when of ['before','in lock','undo'])test('B1 candidate journal after midnight: '+when,async t=>{
+  const b=await smart(t,today,{},true),before=b.journal(),gate=pause();
+  b.review();b.cmd('confirm').click();
+  const request=b.nav.locks.request;
+  let waiting=false;
+  if(when==='in lock')b.nav.locks.request=(name,opts,fn)=>request(name,opts,async lock=>{waiting=true;await gate.wait();return fn(lock);});
+  const advance=()=>{b.chosen.clock=[2028,2,1,0,1];};
+  if(when==='before')advance();
+  b.cmd('apply').click();
+  if(when==='in lock'){
+    await until(()=>!b.cmd('apply')?.getAttribute('aria-disabled')||waiting,'timing boundary entered');
+    assert.ok(waiting);advance();gate.resume();
+  }
+  await until(()=>!b.cmd('apply')?.getAttribute('aria-disabled'),'journal admission settled');
+  if(when==='undo'){
+    assert.equal(b.journal().trip.activities[1].time,'13:30');advance();
+    b.cmd('undo').click();
+    await until(()=>b.journal().version===3,'undo still admitted');
+    assert.deepEqual(b.journal().trip,before.trip);
+  }else assert.deepEqual(b.journal(),before);
+  assert.equal(b.server.writes.length,0);
+});

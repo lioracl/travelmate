@@ -12,9 +12,18 @@
  function icon(name){var n=el('i','fa-solid fa-'+name);n.setAttribute('aria-hidden','true');return n;}
  function button(text,fn){var b=el('button','',text);b.type='button';var token=request;b.addEventListener('click',e=>{if(token===request&&active&&active.root.contains(b)&&b.isConnected)fn(e);});return b;}
  function identity(){var c=window.TravelMateCloud,p=new URLSearchParams(location.search);return JSON.stringify([p.get('id'),p.get('owner'),c?.currentUserId?.(),c?.currentIdentityGeneration?.()]);}
+ function localDay(now) {
+  return [now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+ }
+ function samePlanDay(origin){
+  if(!origin)return true;
+  if(location.href!==origin.route || document.body.dataset.tripView!=='plan')return false;
+  const plan=document.querySelector('#plan .v121-plan-native');
+  return plan?.querySelector('[data-wave-plan-date][aria-pressed="true"]')?.dataset.wavePlanDate===origin.day;
+ }
  function currentMateProposal(){
   var session=active, cloud=window.TravelMateCloud, admitted=window.TravelMateNext25Source?.snapshot();
-  if(!session?.root.isConnected || session.key!==identity() || session.proposals.size!==1 ||
+  if(!session?.root.isConnected || session.key!==identity() || !samePlanDay(session.planOrigin) || session.proposals.size!==1 ||
      !admitted?.userId || admitted.userId!==admitted.ownerId || admitted.tripId!==session.id)return null;
   var item=session.proposals.values().next().value, latest;
   try{latest=candidate?candidate.read(session.id,admitted.userId):window.TravelMateTripStore?.getTrip(session.id,admitted.userId);}
@@ -23,7 +32,7 @@
   return {session,item,admitted,cloud};
  }
  function proposalRevision(trip){
-  return JSON.stringify([trip.syncRevision??trip.revision??null,trip.syncMutationId??null,trip.activities||[]]);
+  return JSON.stringify([trip.syncRevision??trip.revision??null,trip.syncMutationId??null,trip.start,trip.end,trip.days,trip.activities||[],trip.savedPlaces||[],trip.dayModes]);
  }
  async function openMateProposal(trigger,panel){
   var selected=currentMateProposal();
@@ -32,7 +41,7 @@
   function current(){
    var live=window.TravelMateNext25Source?.snapshot();
    return trigger.isConnected && panel.isConnected && !panel.hidden && panel.dataset.waveScreen==='14' &&
-    session===active && session.root.isConnected && session.key===identity() && route===location.href &&
+    session===active && samePlanDay(session.planOrigin) && session.root.isConnected && session.key===identity() && route===location.href &&
     cloud===window.TravelMateCloud && live?.epoch===admitted.epoch && live.tripId===admitted.tripId &&
     live.ownerId===account && live.userId===account && checked.until>Date.now();
   }
@@ -61,21 +70,36 @@
    return reviewMove(trigger,item,admitted.tripId,account,current,{parent:panel,expiresAt:checked.until,authorize});
   }catch(_){return false;}
  }
- function savedSmartMove(trip, proof){
+ function savedSmartMove(trip, proof, day){
   const receipt=trip?.syncSmartUndo;
   if(!proof || receipt?.leaseProof!==proof || receipt.appliedAt!==trip.updatedAt ||
-     trip.syncConflict || trip.deletePending || trip.deletedAt || trip.archived || trip.isActive===false ||
+     trip.syncConflict || trip.deletePending || trip.deletedAt || trip.deleted_at || trip.archived || trip.isActive===false ||
      typeof receipt.activityId!=='string' || !receipt.activityId ||
      ![receipt.oldTime,receipt.newTime].every(time=>typeof time==='string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(time)) ||
      receipt.oldTime===receipt.newTime)return null;
   const matches=trip.activities?.filter(activity=>String(activity.id)===receipt.activityId)||[];
-  return matches.length===1 && matches[0].done!==true && matches[0].time===receipt.newTime ? receipt : null;
+  return matches.length===1 && (!day || matches[0].date===day) && matches[0].done!==true && matches[0].time===receipt.newTime ? receipt : null;
  }
 
  function reviewMove(trigger,item,id,user,current,options){
   var store=window.TravelMateTripStore, actions=window.TravelMateSmartTripActions;
   if(!current() || !actions || (!candidate && !store?.saveTripFields))return false;
   var latest, flow, draft;
+  const proposed=active?.proposalRevision;
+  function matchesPreview(trip){return !!trip && proposed===proposalRevision(trip);}
+  const recordOf=trip=>trip?.activities?.find(record=>String(record.id)===String(item.activityId));
+  // A preview can stay open across midnight or while waiting for the trip write lock.
+  function canApply(trip){
+   if(!matchesPreview(trip))return false;
+   const selected=recordOf(trip),now=new Date(),today=localDay(now);
+   if(!selected?.date || selected.date<today || (active?.planOrigin && active.planOrigin.day!==selected.date))return false;
+   if(selected.date>today)return true;
+   const current=now.getHours()*60+now.getMinutes();
+   return [selected.time,item.newTime].every(time=>{
+    const [h,m]=time.split(':').map(Number);
+    return h*60+m>=current;
+   });
+  }
   function publish(receipt){
    if(current()) document.dispatchEvent(new CustomEvent('travelmate:activities-updated',
     {detail:{tripId:id,source:'smart-trip',...(receipt?{mutationId:receipt.mutationId}: {})}}));
@@ -85,7 +109,7 @@
     latest=candidate.read(id,user);
     let retired=false;
     const alive=()=>!retired&&current(), published=new Set();
-    flow=candidate.controller(window.TravelMateSmartTripDecisions,window.TravelMateTripContext,id,user,alive);
+    flow=candidate.controller(window.TravelMateSmartTripDecisions,window.TravelMateTripContext,id,user,alive,canApply);
     const original=flow;
     function announced(name){
      return Promise.resolve(original[name]()).then(result=>{
@@ -101,7 +125,6 @@
    } else {
     const cloud=window.TravelMateCloud, lease=cloud?.currentSessionLease?.(), route=location.href;
     let appliedRecord, leaseProof;
-    const recordOf=trip=>trip?.activities?.find(record=>String(record.id)===String(item.activityId));
     function liveOwnerLease(){
      const live=cloud?.currentSessionLease?.();
      return current() && cloud===window.TravelMateCloud && route===location.href &&
@@ -110,7 +133,7 @@
     }
     function actionable(trip){
      return trip?.ownerId===user && String(trip.id)===String(id) && !trip.archived && trip.isActive!==false &&
-       !trip.deletedAt && !trip.deletePending && !trip.syncConflict;
+       !trip.deletedAt && !trip.deleted_at && !trip.deletePending && !trip.syncConflict;
     }
     const matchesApplied=trip=>Boolean(appliedRecord && JSON.stringify(recordOf(trip))===appliedRecord);
     flow=actions.controller({
@@ -121,13 +144,14 @@
       return actionable(latest)?latest:null;
      },
      save(trip,baseline,stillCurrent){
-      if(!current())return false;
+      if(!liveOwnerLease())return false;
       const undoing=Boolean(appliedRecord);
-      if(undoing && (!liveOwnerLease() || !matchesApplied(baseline))) return false;
+      if(undoing ? !matchesApplied(baseline) : !canApply(baseline)) return false;
       const smartTripMove=!undoing && leaseProof ? {activityId:String(item.activityId),
         oldTime:item.oldTime,newTime:item.newTime,leaseProof} : undefined;
       const result=store.saveTripFields(trip,baseline,['activities'],{userId:user,smartTripMove,
-        itineraryCurrent:row=>current()&&actionable(row)&&stillCurrent(row)&&(!undoing||liveOwnerLease()&&matchesApplied(row))});
+        itineraryCurrent:row=>liveOwnerLease() && actionable(row) && stillCurrent(row) &&
+          (undoing ? matchesApplied(row) : canApply(row))});
       const capture=saved=>{
        if(!undoing && saved?.syncMutationId && recordOf(saved)?.time===item.newTime)
         appliedRecord=JSON.stringify(recordOf(saved));
@@ -160,7 +184,8 @@
      if(applying)return applying;
      applying=(async ()=>{
       const baseline=store.getTrip(id,user);
-      if(!liveOwnerLease() || baseline?.ownerId!==user)throw Error('SMART_TRIP_CONTEXT_CHANGED');
+      if(!liveOwnerLease() || !actionable(baseline))throw Error('SMART_TRIP_CONTEXT_CHANGED');
+      if(!canApply(baseline))throw Error('SMART_TRIP_STALE_PREVIEW');
       if(baseline.cloudRevision!=null &&
          (!await cloud.refreshOwnedItineraryProjection?.(baseline,liveOwnerLease,true) || !liveOwnerLease()))
        throw Error('ITINERARY_AUTHORITY_UNAVAILABLE');
@@ -174,7 +199,7 @@
    }
    draft=flow.preview(item.activityId,item.newTime);
   } catch (_) {return false;}
-  if(draft.oldTime!==item.oldTime)return false;
+  if(draft.oldTime!==item.oldTime || !matchesPreview(latest))return false;
   var record=latest.activities.find(activity=>String(activity.id)===draft.activityId);
   return !!record && window.TravelMateMate30.openProposal(trigger,item,{draft,record,flow,current,finish:()=>close(),...options});
  }
@@ -212,6 +237,7 @@
   close(false);
   var plan=trigger?.matches?.('[data-wave-plan-smart]') ? trigger.closest('#plan .v121-plan-native') : null;
   var day=plan?.querySelector('[data-wave-plan-date][aria-pressed="true"]')?.dataset.wavePlanDate;
+  if(trigger?.matches?.('[data-wave-plan-smart]') && !day)return;
   var planOrigin=day ? {route:location.href,day} : null;
   var token=++request,key=identity(),id=new URLSearchParams(location.search).get('id');
   var admission=new AbortController();
@@ -231,7 +257,7 @@
   var cloud=window.TravelMateCloud,user=cloud?.currentUserId?.(),store=window.TravelMateTripStore,trip;
   var undoLease, undoProof;
   function openingCurrent(){
-   return token===request && key===identity() && !admission.signal.aborted &&
+   return token===request && key===identity() && samePlanDay(planOrigin) && !admission.signal.aborted &&
     cloud===window.TravelMateCloud && !document.querySelector('#travelmate-ai-panel:not([hidden])');
   }
   try {
@@ -265,6 +291,12 @@
   if(!trip||String(trip.ownerId||'')!==String(user||''))return;
   var root=el('section','v121-smart-page');root.dataset.waveScreen='28';root.role='dialog';root.setAttribute('aria-modal','true');root.setAttribute('aria-label','טיול חכם — הצעה לפני ואחרי');root.dir='rtl';var header=el('header');var back=button('',()=>close());back.append(icon('chevron-right'));var tools=el('div','v121-smart-trip-controls');header.append(back,tools,el('small','',trip.name||trip.city),el('h1','','טיול חכם — הצעה לפני ואחרי'));var overview=document.querySelector('#overview'),hero=overview&&getComputedStyle(overview).getPropertyValue('--tm-destination-image').trim();if(hero&&hero!=='none')header.style.backgroundImage='linear-gradient(0deg,#17335bc9,#17335b19),'+hero;var card=el('article');card.append(el('h2','','שינוי מוצע בלבד'),el('p','','ההצעה מייעצת בלבד. התוכנית השמורה אינה משתנה.'));
   const now=new Date(), advisory=window.TravelMateSmartTripActions, weather=window.TravelMateWeatherContext;
+  const today=localDay(now);
+  if(day) {
+   const date=el('bdi','',day.split('-').reverse().join('.'));date.dir='ltr';
+   card.append(date);
+   if(day<today)card.append(el('p','v121-smart-note','היום שנבחר כבר הסתיים. לא יוצעו בו שינויים.'));
+  }
   const routing=window.TravelMatePlanLiveRouting?.getSnapshot?.();
   const transitions=routing?.ownerId===trip.ownerId ? advisory?.selectLiveTransitions(routing,trip,now.getTime()) : null;
   // Reuse Plan's local assessment, including the last occupied minute.
@@ -276,7 +308,7 @@
    activities:atStart(trip.activities), savedPlaces:atStart(trip.savedPlaces)
   },now);
   var result=window.TravelMateSmartTripDecisions?.analyze({
-   trip,now,context:window.TravelMateTripContext,offline:navigator.onLine===false,
+   trip,now,date:day,context:window.TravelMateTripContext,offline:navigator.onLine===false,
    openingByKey,transitionById:transitions,weatherByKey:advisory?.buildWeatherByKey(trip,weather),weather:weather?.snapshot?.()
   }),items=result?.recommendations||[],alternatives=result?.alternatives||[];if(!items.length&&!alternatives.length)card.append(el('p','v121-smart-empty','לא נמצאה כרגע המלצה מבוססת על הנתונים השמורים.'));items.forEach(item=>{
    var row=el('section');
@@ -288,20 +320,20 @@
    }));
    card.append(row);
   });
-  const durableMove=savedSmartMove(trip,undoProof);
+  const durableMove=savedSmartMove(trip,undoProof,day);
   if(durableMove){
    const route=location.href;
    let undoPending=false;
    const undo=button('ביטול השינוי האחרון',async ()=>{
     const live=()=>{
      const currentLease=cloud?.currentSessionLease?.();
-     return token===request && key===identity() && active?.root===root && undo.isConnected &&
+     return token===request && key===identity() && samePlanDay(planOrigin) && active?.root===root && undo.isConnected &&
       route===location.href && cloud===window.TravelMateCloud &&
       currentLease?.actor===user && currentLease?.lineage===undoLease.lineage &&
       currentLease?.generation===undoLease.generation;
     };
     const matches=row=>{
-     const receipt=savedSmartMove(row,undoProof);
+     const receipt=savedSmartMove(row,undoProof,day);
      return row?.ownerId===user && String(row.id)===id && receipt &&
       receipt.appliedAt===durableMove.appliedAt && receipt.activityId===durableMove.activityId &&
       receipt.oldTime===durableMove.oldTime && receipt.newTime===durableMove.newTime;
@@ -337,7 +369,7 @@
   alternatives.forEach(item=>{var activity=(trip.activities||[]).find(a=>String(a.id)===String(item.activityId));if(!activity||item.kind!=='move-activity'||item.oldTime!==activity.time)return;var proposal=el('section','v121-smart-proposal'),title=el('h3','',activity.title);title.prepend(icon('calendar-days'));var comparison=el('div','v121-smart-comparison');[['לפני',item.oldTime],['אחרי',item.newTime]].forEach(pair=>{var cell=el('div'),time=el('bdi','',pair[1]);time.dir='ltr';cell.append(el('strong','',pair[0]),el('small','',activity.title),time);comparison.append(cell);});proposal.append(title,el('small','','הצעה בלבד · טרם הוחלה'),comparison,el('p','',item.reason),el('small','',[activity.locationName,activity.duration?activity.duration+' דקות':''].filter(Boolean).join(' · ')));if(user && window.TravelMateSmartTripActions && window.TravelMateMate30?.openProposal){
     if(item.key && !proposals.has(item.key))proposals.set(item.key,Object.freeze({...item}));
     var review=button('בדיקת השינוי לפני החלה',function(){
-      var opened=reviewMove(review,item,id,user,()=>token===request && key===identity() && active?.root===root && root.isConnected && review.isConnected);
+      var opened=reviewMove(review,item,id,user,()=>token===request && key===identity() && samePlanDay(planOrigin) && active?.root===root && root.isConnected && review.isConnected);
       if(!opened)status.textContent='ההצעה כבר אינה בתוקף. יש לפתוח מחדש את בדיקת התוכנית.';
     });
     review.dataset.v121OpenReview30='';review.prepend(icon('check'));proposal.append(review);

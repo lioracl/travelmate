@@ -103,7 +103,7 @@
     const latest=movedActivity(trip,stepToken.activityId);
     return !!latest&&JSON.stringify(timing(latest))===expected&&neighboringTiming(trip,latest)===neighbors;
    }
-   try {saved=admission?admission.commit(action.request,current):options.save(action.result.trip,before,stillCurrent);}
+   try {saved=admission?admission.commit(action.request,current,kind):options.save(action.result.trip,before,stillCurrent);}
    catch(error){if(!admission)draft=null;throw error;}
    if(!saved || typeof saved.then!=='function'){
     try {return finish(saved,false);} finally {if(!admission) draft=null;}
@@ -175,7 +175,7 @@
     if(ctx.actor!==user) throw Error('SMART_TRIP_READ_ONLY');
     return row(ctx,id,()=>true).trip;
    },
-   controller(engine, context, id, user, active){
+   controller(engine, context, id, user, active, canApply){
     const ctx=store.identity(), requests=new Map();
     if(ctx.actor!==user) throw Error('SMART_TRIP_READ_ONLY');
     const snapshot=()=>row(ctx,id,active);
@@ -197,7 +197,7 @@
       return {kind:'save',id,ownerId:user,context:ctx,version:latest.version,revision:latest.revision,
        attemptId:win.crypto.randomUUID(),trip};
      },
-     async commit(request,current){
+     async commit(request,current,kind){
       const live=guarded(current), before=snapshot();
       if(!live()) throw Error('SMART_TRIP_CONTEXT_CHANGED');
       // A readback or projection failure can leave durable bytes at the original
@@ -211,7 +211,10 @@
        ({projection}=await store.recover());
       }else{
        if(before.version!==request.version) throw Error('STALE_VERSION');
-       const result=await store.admit({...request,revision:before.revision},live);
+       // Only a new move depends on the clock. Keep receipt recovery and Undo available.
+       const admitted=kind==='apply' && canApply ? ()=>live() && canApply(before.trip) : live;
+       if(!admitted())throw Error('SMART_TRIP_STALE_PREVIEW');
+       const result=await store.admit({...request,revision:before.revision},admitted);
        ref=result.value;projection=result.projection;
       }
       if(!live()) throw Error('SMART_TRIP_CONTEXT_CHANGED');
