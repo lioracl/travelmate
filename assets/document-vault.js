@@ -150,6 +150,7 @@
     var documentReadSequence = 0;
     var hasDocumentSession = false;
     var uploadInProgress = false;
+    var pendingChoice = null, selectedAuthority = null, openingChoice = false;
     var categoryTargets = {};
     var activeDocumentFilter = 'all';
 
@@ -419,7 +420,10 @@
             assertSession();
             if (uploadResult?.data && uploadResult.data.path !== objectName) throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
             if (uploadResult?.error && !recovered) throw uploadResult.error;
-            if ((uploadResult?.error || !uploadResult?.data) && !await inspectUploadObject(storage, intent))
+            // The path in a successful reply alone cannot confirm the encrypted bytes.
+            uploadClient = await authorizedClient();
+            assertSession();
+            if (!await inspectUploadObject(uploadClient.storage.from(bucket), intent))
               throw new Error('DOCUMENT_UPLOAD_UNCONFIRMED');
             assertSession();
           }
@@ -552,6 +556,14 @@
       var pending = readPendingCleanup(userId, true);
       if (pending.indexOf(storagePath) < 0) pending.push(storagePath);
       writePendingCleanup(userId, pending);
+    }
+
+    function uploadAuthority() {
+      var authorized = currentUser && documentAuthority(currentUser.id, documentSessionEpoch);
+      return function () {
+        return !!authorized && authorized() &&
+          (new URLSearchParams(location.search).get('id') || document.body.dataset.tripId) === tripId;
+      };
     }
 
     function documentAuthority(userId, epoch) {
@@ -835,7 +847,8 @@
       if (!currentUser) return setStatus('יש להתחבר לפני העלאת מסמך.', true);
       var uploadUserId = String(currentUser.id);
       var uploadSessionEpoch = documentSessionEpoch;
-      var current = documentAuthority(uploadUserId, uploadSessionEpoch);
+      var current = uploadAuthority();
+      if (!current()) return;
       var selectedCategory = form.elements.category.value;
       var selectedNote = form.elements.note.value.trim();
       if (!files.length) return setStatus('בחר לפחות קובץ אחד.', true);
@@ -856,7 +869,7 @@
         var preparedFiles = [];
         for (var prepareIndex = 0; prepareIndex < files.length; prepareIndex += 1) {
           preparedFiles.push({ file: files[prepareIndex], bytes: await readSelectedFile(files[prepareIndex]) });
-          if (!isDocumentSession(uploadUserId, uploadSessionEpoch)) throw new Error('DOCUMENT_SESSION_CHANGED');
+          if (!current()) throw new Error('DOCUMENT_SESSION_CHANGED');
         }
         if (!current()) throw new Error('DOCUMENT_SESSION_CHANGED');
         var uploadAccess = await requireDocumentAccess(uploadUserId, uploadSessionEpoch), uploadClient = uploadAccess.client;
@@ -1220,24 +1233,42 @@
         if (email) email.focus({ preventScroll: true });
         return;
       }
-      var categories = [].slice.call(form.elements.category.options).map(function (option) { return option.value; });
-      if (categoryName && categories.includes(categoryName)) form.elements.category.value = categoryName;
-      // null is native label activation. A cancelled keyboard chooser retains the file.
-      if (categoryName !== null) input.value = '';
-      input.click();
+      // Keep the current FileList and category until the user actually replaces them.
+      pendingChoice = { current: uploadAuthority(), category: categoryName };
+      openingChoice = true;
+      try { input.click(); } finally { openingChoice = false; }
+    }
+
+    input.addEventListener('click', function (event) {
+      if (!currentUser || uploadInProgress) { event.preventDefault(); return; }
+      if (!openingChoice) pendingChoice = { current: uploadAuthority() };
+    });
+    input.addEventListener('cancel', function () { pendingChoice = null; });
+    function selectionAllowed() {
+      if (!selectedAuthority || selectedAuthority()) return true;
+      input.value = '';
+      setStatus('ההקשר השתנה. יש לבחור את המסמך מחדש.', true);
+      return false;
     }
 
     vaultPickButtons.forEach(function (button) {
       button.addEventListener('click', function () { requestDocumentUpload(''); });
     });
     input.addEventListener('change', function () {
+      var choice = pendingChoice;
+      pendingChoice = null;
       var selectedFiles = [].slice.call(input.files || []);
       if (!selectedFiles.length) return;
+      selectedAuthority = choice ? choice.current : uploadAuthority();
+      if (!selectionAllowed()) return;
+      if (choice && choice.category && [].slice.call(form.elements.category.options).some(function (option) {
+        return option.value === choice.category;
+      })) form.elements.category.value = choice.category;
       saveFiles(selectedFiles);
     });
     form.addEventListener('submit', function (event) {
       event.preventDefault();
-      saveFiles([].slice.call(input.files || []));
+      if (selectionAllowed()) saveFiles([].slice.call(input.files || []));
     });
     ['dragenter', 'dragover'].forEach(function (name) {
       drop.addEventListener(name, function (event) { event.preventDefault(); drop.classList.add('dragging'); });
