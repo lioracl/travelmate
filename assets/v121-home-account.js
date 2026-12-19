@@ -373,6 +373,48 @@
   if (qualified) history.back();
   else window.TravelMateHomeNavigation?.returnToArchive();
  }
+ var pendingDeletions = new Set();
+ function deleteTripAction(trip, snapshot) {
+  var origin = state, actor = snapshot.user?.id, epoch = snapshot.generation;
+  var id = String(trip.id), demo = owner().isDemonstration?.(['21']);
+  var key = JSON.stringify([actor, epoch, id]);
+  function sameTarget() {
+   var live = data();
+   return state.screen === '21' && String(state.tripId) === id && live.ready &&
+    live.user?.id === actor && live.generation === epoch;
+  }
+  function current() { return state === origin && sameTarget(); }
+  function busy() { return pendingDeletions.has(key); }
+  var control = row('מחיקת טיול', demo ? 'הדגמה בלבד' : !actor ? 'יש להתחבר כדי למחוק' :
+    trip.deletePending ? 'המחיקה ממתינה לאישור. אפשר לנסות שוב' : 'הפעולה דורשת אישור', 'trash', async function () {
+   if (!control.isConnected || control.disabled || !current() || busy()) return;
+   if (demo) {
+    if (window.confirm('הדגמת אישור מחיקה. הטיול יישאר שמור.')) message('ההדגמה הסתיימה. הטיול נשמר ללא שינוי.');
+    return;
+   }
+   if (!actor || trip.ownerId !== actor) return;
+   pendingDeletions.add(key);
+   control.disabled = true;
+   try {
+    var removed = await owner().remove(trip.id, {userId:actor, generation:epoch, isCurrent:current});
+    if (removed && current()) go('01');
+   } catch (error) {
+    if (current()) message(error?.code === 'LOCK_UNAVAILABLE'
+     ? 'לא ניתן לנעול את נתוני הטיול. הטיול נשמר ללא שינוי.'
+     : 'המחיקה לא אושרה. בדקו את החיבור ונסו שוב.');
+   } finally {
+    pendingDeletions.delete(key);
+    // A fresh visit can have rendered a disabled button for this same request.
+    if (sameTarget()) {
+     var live = host.querySelector('[data-home-action="מחיקת טיול"]');
+     if (live && live.dataset.homeDeleteKey === key) live.disabled = false;
+    }
+   }
+  });
+  if (!demo && actor && trip.ownerId === actor) control.dataset.homeDeleteKey = key;
+  control.disabled = !demo && (!actor || trip.ownerId !== actor || busy());
+  return control;
+ }
  function archiveTripAction(trip, snapshot) {
   var origin=state, id=String(trip.id), actor=snapshot.user?.id, epoch=snapshot.generation;
   var entry=window.navigation?.currentEntry?.key;
@@ -764,12 +806,7 @@
     archiveSummaryPending.actor===d.user?.id && archiveSummaryPending.generation===d.generation &&
     archiveSummaryPending.route===location.href && archiveSummaryPending.entry===window.navigation?.currentEntry?.key);
    box.append(el('h2','',trip.name||trip.country),summary,restoreArchiveAction(trip,d),backToArchive,row('פעולות נוספות','עריכת פרטי הטיול','ellipsis',()=>go('21',trip.id)));
-  }else{box.append(row('פתיחת הטיול','','suitcase',()=>openTrip(trip)),editAction(trip,d),archiveTripAction(trip,d),row('מחיקת טיול',owner().isDemonstration?.(['21'])?'הדגמה בלבד':'הפעולה דורשת אישור','trash',async()=>{
-   if(owner().isDemonstration?.(['21'])){
-    if(window.confirm('הדגמת אישור מחיקה. הטיול יישאר שמור.'))message('ההדגמה הסתיימה. הטיול נשמר ללא שינוי.');
-    return;
-   }
-   var origin=state;try{if(await owner().remove(trip.id)&&state===origin)go('01');}catch(error){if(state===origin)message('המחיקה לא הושלמה: '+error.message);}}));}host.append(box);}
+  }else{box.append(row('פתיחת הטיול','','suitcase',()=>openTrip(trip)),editAction(trip,d),archiveTripAction(trip,d),deleteTripAction(trip,d));}host.append(box);}
   else if(['23','24'].includes(state.screen)&&d.user){host.append(heading('החשבון כבר מחובר','TravelMate'),button('חזרה לבית',()=>go('19'),'v121-primary'));}
   else if(['23','24'].includes(state.screen)){host.append(heading(state.screen==='23'?'כניסה לחשבון':'הרשמה ושחזור גישה','TravelMate'));var b=el('section','v121-home-card');b.append(el('h2','','החשבון שלי'),row('התחברות','פתיחת טופס החשבון המאובטח','lock',()=>owner().openAccount()),row('הרשמה / שחזור','אותו בעל חשבון, ללא שליחת פרטים אוטומטית','key',()=>{go(state.screen==='23'?'24':'23');owner().openAccount();}));host.append(b);}
   else {host.append(heading('הטיול אינו זמין','ההרשאה או בחירת הטיול השתנו'),button('חזרה לטיולים',()=>go('01'),'v121-primary'));}

@@ -2429,7 +2429,7 @@
     return local;
   }
 
-  async function deleteTrip(trip, expectedUserId) {
+  async function deleteTrip(trip, expectedUserId, admissionCurrent) {
     var generation = authGeneration;
     expectedUserId = expectedUserId || activeUserId();
     if (!expectedUserId || !trip?.id || trip.ownerId !== expectedUserId) throw cloudError('TRIP_DELETE_FORBIDDEN');
@@ -2448,6 +2448,9 @@
     // A different tab may be preparing a write. Never hold this lock over an RPC.
     await requestProjectionLock(function () {
       checkAuthority();
+      // Only the initial admission depends on the originating screen. After a
+      // durable intent, completion and reconciliation belong to that mutation.
+      if (admissionCurrent && !admissionCurrent()) throw cloudError('TRIP_OWNER_CHANGED');
       if (deletedTripIds.has(deletionKey)) throw cloudError('TRIP_DELETE_PENDING');
       var local = deleteHead(expectedUserId, trip.id, false);
       if (tripRevision(local) !== tripRevision(trip) || local.cloudUpdatedAt !== trip.cloudUpdatedAt ||

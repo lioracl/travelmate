@@ -1121,19 +1121,21 @@
       var deleteShell = deleteButton.closest('.trip-card-shell');
       var tripToDelete = tripFromHomeCard(deleteShell);
       if (cloud && cloud.homeAdmission) { setMessage('מחיקה אינה זמינה במצב הבדיקה.',true); return; }
-      if (!tripToDelete || !window.confirm('למחוק את הטיול ל' + tripToDelete.city + ', ' + tripToDelete.country + '?\nהפעולה תמחק את הטיול מהחשבון ולא ניתן לבטל אותה.')) return;
+      if (!tripToDelete || deleteButton.disabled) return;
       var actor = cloud.currentUserId(), generation = cloud.currentIdentityGeneration();
+      var deleteRoute = location.href, deleteVersion = homeEditRouteVersion, deleteSession = sessionGeneration;
       deleteButton.disabled = true;
       try {
-        if (currentSession) await cloud.deleteTrip(tripToDelete);
-        else cloud.removeLocalTrip(tripToDelete.id, tripToDelete.ownerId);
-        if (actor !== cloud.currentUserId() || generation !== cloud.currentIdentityGeneration()) return;
-        renderedTrips.delete(homeTripKey(tripToDelete.id, tripToDelete.ownerId));
-        renderTrips(Array.from(renderedTrips.values()));
+        await window.TravelMateHomeOwner.remove(tripToDelete.id, {
+          userId: tripToDelete.ownerId, generation: generation,
+          isCurrent: function () { return tripFromHomeCard(deleteShell) === tripToDelete; }
+        });
       } catch (error) {
-        if (actor !== cloud.currentUserId() || generation !== cloud.currentIdentityGeneration()) return;
-        console.error('Trip deletion failed', error); deleteButton.disabled = false;
-        window.alert('לא הצלחנו למחוק את הטיול. בדוק את החיבור ונסה שוב.');
+        if (actor !== cloud.currentUserId() || generation !== cloud.currentIdentityGeneration() ||
+            deleteRoute !== location.href || deleteVersion !== homeEditRouteVersion || deleteSession !== sessionGeneration) return;
+        window.alert('המחיקה לא אושרה. בדקו שהחשבון והחיבור פעילים ונסו שוב.');
+      } finally {
+        if (deleteButton.isConnected) deleteButton.disabled = false;
       }
       return;
     }
@@ -3477,16 +3479,30 @@
       hydrateCachedTrips();
       return JSON.parse(JSON.stringify(next));
     },
-    remove: async function (id) {
-      var user = cloud && cloud.currentUserId && cloud.currentUserId();
-      var trip = renderedTrips.get(homeTripKey(id, user));
-      if (!trip || String(trip.ownerId || '') !== String(user || '')) throw new Error('TRIP_OWNER_CHANGED');
-      if (cloud.homeAdmission) throw new Error('HOME_DELETE_UNAVAILABLE');
-      if (!window.confirm('למחוק את הטיול? לא ניתן לבטל פעולה זו.')) return false;
-      var nativeGeneration=cloud.currentIdentityGeneration && cloud.currentIdentityGeneration();
-      if(currentSession)await cloud.deleteTrip(trip);else cloud.removeLocalTrip(id, trip.ownerId);
-      if(String(cloud.currentUserId()||'')!==String(user||'') || nativeGeneration!==(cloud.currentIdentityGeneration && cloud.currentIdentityGeneration()))throw new Error('TRIP_OWNER_CHANGED');
-      renderedTrips.delete(homeTripKey(id, user)); renderTrips(Array.from(renderedTrips.values())); return true;
+    remove: async function (id, scope) {
+      if (cloud.homeAdmission || isHomeDemonstration(['21'])) throw new Error('HOME_DELETE_UNAVAILABLE');
+      var user = cloud.currentUserId(), nativeGeneration = cloud.currentIdentityGeneration();
+      var key = homeTripKey(id, user), trip = renderedTrips.get(key);
+      var session = sessionGeneration, route = location.href, version = homeEditRouteVersion;
+      function current() {
+        return user && currentSession?.user?.id === user && !storageUnavailable &&
+          session > 0 && sessionGeneration === session && cloud.currentUserId() === user &&
+          cloud.currentIdentityGeneration() === nativeGeneration;
+      }
+      function admitted() {
+        return current() && trip?.ownerId === user && renderedTrips.get(key) === trip &&
+          scope?.userId === user && scope.generation === nativeGeneration &&
+          location.href === route && homeEditRouteVersion === version && scope.isCurrent?.() === true;
+      }
+      if (!admitted()) throw new Error('TRIP_OWNER_CHANGED');
+      var title = trip.name || [trip.city, trip.country].filter(Boolean).join(', ');
+      if (!window.confirm('למחוק את הטיול' + (title ? ' ״' + title + '״' : '') + '? לא ניתן לבטל פעולה זו.')) return false;
+      if (!admitted()) throw new Error('TRIP_OWNER_CHANGED');
+      await cloud.deleteTrip(trip, user, admitted);
+      if (!current()) throw new Error('TRIP_OWNER_CHANGED');
+      renderedTrips.delete(key);
+      renderTrips(Array.from(renderedTrips.values()));
+      return true;
     }
   });
   window.addEventListener('travelmate:profile-change', function (event) {
