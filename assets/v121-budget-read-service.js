@@ -235,6 +235,11 @@
     return Object.freeze(value);
   }
   function snapshot() { return model(routeContext()); }
+  // A second route read could bind detail controls to a newer expense than the one displayed.
+  function detailSnapshot(expected) {
+    var c=routeContext();
+    return same(expected,c) ? {model:model(c),trip:c.trip} : null;
+  }
   function dailySnapshot(day) { return model(routeContext(),day); }
   function currentModel(expected) {
     var current = routeContext();
@@ -270,7 +275,7 @@
     return dispose;
   }
   global.TravelMateBudgetRead = Object.freeze({
-    snapshot:snapshot, dailySnapshot:dailySnapshot, subscribe:subscribe, routeContext:routeContext, convert:convert,
+    snapshot:snapshot, detailSnapshot:detailSnapshot, dailySnapshot:dailySnapshot, subscribe:subscribe, routeContext:routeContext, convert:convert,
     money:money, context:routeContext, same:same, model:currentModel, categoryIndex:categoryIndex
   });
 })(window);

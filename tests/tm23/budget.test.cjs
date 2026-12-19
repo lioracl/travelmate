@@ -290,3 +290,153 @@ for (const outcome of ['save','leave','failure']){
     assert.equal(b.at('.b40-stage').dataset.screenId,'15');
   });
 }
+
+const original=Object.freeze({...values,id:'e1',note:'before'});
+const receiptBtn=b=>b.slot.querySelectorAll('button').find(n=>n.textContent.includes('שמירת הקבלה'));
+const testFile=name=>new File(['%PDF-1.5 synthetic '+name],name+'.pdf',{type:'application/pdf'});
+async function fromDetail(t,rows=[original]){
+  const b=await openBudget(t,{offline:true,row:{expenses:rows}});
+  b.ui.show('detail',null,'e1');
+  assert.match(b.slot.textContent,/before/);
+  return b;
+}
+async function openPicker(b,name='example'){
+  await b.at('[data-b40-key="attachReceipt"]').emit('click');
+  const file=b.slot.querySelectorAll('input').filter(n=>n.type==='file')[1];
+  assert.ok(file,'receipt input');
+  file.files=[testFile(name)];await file.emit('change');
+  return file;
+}
+test('A2 a receipt opened for the original expense cannot follow a concurrent edit',async t=>{
+  const b=await fromDetail(t);await openPicker(b);
+  await b.service().save({id:'e1'},{...values,note:'new row',amount:80},original);
+  await settle();assert.equal(b.disk().expenses[0].amount,80);
+  assert.equal(b.reader.snapshot().expenses[0].note,'new row');
+  const previous=b.disk();
+  assert.equal(previous.expenses[0].receiptName,'','the other edit writes the canonical empty receipt name');
+  await receiptBtn(b).emit('click');await settle();
+  assert.equal(b.at('.b40-stage').dataset.screenId,'33');
+  assert.match(b.status(),/ההוצאה השתנתה/);
+  assert.ok(!b.field('amount'));
+  assert.deepEqual(b.disk(),previous,'no receipt, expense or sync field was changed by the stale action');
+  assert.equal(b.server.writes.length,0);
+});
+test('A2 a distinct expense added while selecting a receipt does not suppress the selected target',async t=>{
+  const b=await fromDetail(t);await openPicker(b);
+  await b.service().save({id:'other'},{...values,note:'unrelated'});await settle();
+  assert.equal(b.disk().expenses.length,2);
+  await receiptBtn(b).emit('click');await settle();
+  assert.equal(b.at('.b40-stage').dataset.screenId,'31');
+  assert.equal(b.field('note').value,'before');
+  assert.match(b.slot.textContent,/קבלה נבחרה/);
+  assert.equal(b.disk().expenses.every(e=>!e.receiptName),true);
+});
+test('A2 ambiguous expense IDs do not offer an attachment, deletion or edit action',async t=>{
+  const b=await fromDetail(t,[original,{...original,note:'duplicate'}]);
+  for(const key of ['attachReceipt','deleteExpense','editExpense']){
+    assert.equal(!!b.at('[data-b40-key="'+key+'"]'),false,key);
+  }
+  assert.match(b.slot.textContent,/זיהוי|לזהות/);
+  assert.equal(b.disk().expenses.length,2);
+});
+test('A2 confirmation applies to exactly the selected file even if the chooser returns late',async t=>{
+  const b=await fromDetail(t),file=await openPicker(b,'first');
+  let ready;
+  b.win.TravelMateFeatures.ensureExpenseService=()=>new Promise(resolve=>{ready=resolve;});
+  await receiptBtn(b).emit('click');await settle();
+  assert.equal(typeof ready,'function');
+  file.files=[testFile('second')];await file.emit('change');
+  const display=b.slot.textContent;
+  ready(b.win.TravelMateExpenseService);await settle();
+  assert.match(display,/first\.pdf/);assert.doesNotMatch(display,/second\.pdf/);
+  assert.equal(b.at('.b40-stage').dataset.screenId,'31');
+  assert.equal(b.disk().expenses[0].receiptName,undefined);
+});
+test('A2 retired finance projection while editing cannot reveal the original private draft',async t=>{
+  const b=await fromDetail(t);
+  await b.at('[data-b40-key="editExpense"]').emit('click');await settle();
+  assert.equal(b.field('note').value,'before');
+  b.win.TravelMateCloud={...b.cloud,budgetProjectionState:()=> 'unavailable'};
+  b.ui.refresh();await settle();
+  assert.equal(!!b.field('note'),false);
+  assert.doesNotMatch(b.slot.textContent,/before/);
+  assert.equal(b.disk().expenses.length,1);
+});
+test('A2 verifying projection cannot expose the selected receipt file name',async t=>{
+  const b=await fromDetail(t);
+  await openPicker(b,'private');
+  assert.match(b.slot.textContent,/private\.pdf/);
+  b.win.TravelMateCloud={...b.cloud,budgetProjectionState:()=> 'verifying'};
+  b.ui.refresh();await settle();
+  assert.doesNotMatch(b.slot.textContent,/private\.pdf/);
+  assert.equal(!!receiptBtn(b),false);
+  assert.equal(b.server.writes.length,0);
+});
+
+test('A2 edits cannot depend on arbitrary field names from imported expenses',async t=>{
+  const b=await fromDetail(t,[{...original,extraMetadata:'not part of entry'}]);
+  const proto=Object.getPrototypeOf(b.slot),base=proto.querySelector;
+  const queried=[];
+  proto.querySelector=function(s){if(this.tagName==='FORM')queried.push(s);return base.call(this,s);};
+  try{
+    await b.at('[data-b40-key="editExpense"]').emit('click');await settle();
+    assert.equal(b.field('amount').value,values.amount);
+    assert.equal(b.field('note').value,'before');
+    assert.equal(queried.some(s=>s.includes('extraMetadata')),false);
+  }finally{proto.querySelector=base;}
+});
+test('A2 stale submit across a finance gate removes draft and never writes',async t=>{
+  const b=await openBudget(t,{offline:true});b.entry({note:'private'});
+  const submit=b.at('form');
+  const before=b.disk();
+  const baseCloud=b.win.TravelMateCloud;
+  b.win.TravelMateCloud={...b.cloud,budgetProjectionState:()=> 'unavailable'};
+  await submit.emit('submit');await settle();
+  assert.equal(!!b.field('note'),false);assert.deepEqual(b.disk(),before);
+  b.win.TravelMateCloud=baseCloud;
+  b.ui.refresh();await settle();
+  assert.equal(b.at('.b40-stage').dataset.screenId,'15');
+  await submit.emit('submit');assert.deepEqual(b.disk(),before);
+  b.show('31');assert.equal(b.field('note').value,'');
+});
+test('A2 cancel a receipt keeps the entered expense and restores its attachment focus without a write',async t=>{
+  const b=await openBudget(t,{offline:true});b.entry();
+  const before=b.disk();
+  await b.at('[data-b40-key="receipt"]').emit('click');
+  await b.at('[data-b40-key="cancel-receipt"]').emit('click');
+  assert.equal(b.field('note').value,values.note);
+  assert.equal(b.win.document.activeElement===b.at('[data-b40-key="receipt"]'),true);
+  assert.deepEqual(b.disk(),before);
+});
+
+test('A2 review a row replaced during rendering cannot target a different expense than the visible note',async t=>{
+  const b=await openBudget(t,{offline:true,row:{expenses:[original]}});
+  const store=b.win.TravelMateTripStore;
+  let reads=0;
+  b.win.TravelMateTripStore={...store,getRouteTrip(...args){
+    const row=store.getRouteTrip(...args);
+    return ++reads===1 ? row : {...row,expenses:[{...original,note:'replacement'}]};
+  }};
+  b.ui.show('detail',null,'e1');
+  const before=b.slot.textContent.includes('before');
+  assert.ok(before||b.slot.textContent.includes('replacement'));
+  await b.at('[data-b40-key="attachReceipt"]').emit('click');
+  assert.equal(b.at('.b40-stage').dataset.screenId,before?'detail':'33');
+  if(before)assert.match(b.status(),/ההוצאה השתנתה/);
+  assert.equal(b.server.writes.length,0);
+});
+test('A2 review mirror duplicate with same first projection removes all actions on the live detail',async t=>{
+  const b=await fromDetail(t);
+  const store=b.win.TravelMateTripStore;
+  assert.ok(b.at('[data-b40-key="editExpense"]'));
+  b.win.TravelMateTripStore={...store,getRouteTrip(...args){
+    const row=store.getRouteTrip(...args);
+    return {...row,expenses:[{...original,note:'other'},...row.expenses]};
+  }};
+  const key='travelmate-trips-user:A';
+  assert.equal(b.cloud.cacheChangeType(key),'trips');
+  b.win.dispatchEvent({type:'storage',isTrusted:true,storageArea:b.win.localStorage,key});
+  for(const name of ['editExpense','deleteExpense','attachReceipt'])assert.ok(!b.at('[data-b40-key="'+name+'"]'),name);
+  assert.match(b.slot.textContent,/לזהות/);
+  assert.equal(b.server.writes.length,0);
+});
