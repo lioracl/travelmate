@@ -88,7 +88,7 @@
     var letter=String(active.identity.tripTitle || '').trim().slice(0,1);profile.textContent=letter || '●';profile.setAttribute('aria-label','פרופיל החשבון');
     var bell=button('',function(){announce('התראות אינן זמינות מתוך תצוגת התקציב.');},'b40-round','bell');bell.setAttribute('aria-label','התראות');
     }
-    var back=button('',returnFromSubview,'b40-round b40-back','chevron-right','back');back.setAttribute('aria-label',receiptReturnsToExpense()?'חזרה לטיוטת ההוצאה':active.overviewConverter?'חזרה לסקירת הטיול':active.listReturn?'חזרה לרשימת ההוצאות':'חזרה לתקציב');
+    var back=button('',requestReturn,'b40-round b40-back','chevron-right','back');back.setAttribute('aria-label',receiptReturnsToExpense()?'חזרה לטיוטת ההוצאה':active.overviewConverter?'חזרה לסקירת הטיול':active.listReturn?'חזרה לרשימת ההוצאות':'חזרה לתקציב');
     if (id === '31' || id === '33') { slot=el('div','b40-trip-tools');bar.append(slot,back); }
     else bar.append(bell,profile,back);
     var h=el('h1','',title);h.tabIndex=-1;
@@ -227,7 +227,7 @@
     },'b40-secondary','camera','receipt'));
     var save=el('button','b40-primary','שמירת הוצאה');save.type='submit';save.prepend(icon('check'));save.setAttribute('aria-describedby','b40-status b40-save-note');form.append(save);
     var session=active, signal=session.screenController.signal;
-    if (session.related) form.append(button('ביטול טיוטה',returnFromSubview,'b40-secondary','xmark','cancel-draft'));
+    if (session.related) form.append(button('ביטול טיוטה',requestReturn,'b40-secondary','xmark','cancel-draft'));
     var noteText=el('p','b40-note',session.draftReceipt ? 'קבלה נבחרה ותישמר יחד עם ההוצאה.' : 'שמירה תעדכן את ההוצאה במכשיר. סנכרון לענן מתבצע בנפרד.');
     noteText.id='b40-save-note';active.stage.append(noteText);
     form.addEventListener('submit',async function(e){
@@ -306,6 +306,11 @@
       var latest=current();
       if(!latest)return;
       if(latest.currency!==model.currency)return staleBudget();
+      if(!['amount','unlimited','unset'].includes(mode.input.value)){
+        announce('יש לבחור מסגרת תקציב.');
+        mode.input.focus();
+        return;
+      }
       var specified=mode.input.value==='amount', unlimited=mode.input.value==='unlimited';
       var entered=amount.input.valueAsNumber, quote=latest.quote, euro=reader.convert(entered,model.currency,'EUR',quote);
       if(specified && (!Number.isFinite(euro) || euro<0)){
@@ -313,6 +318,8 @@
         return;
       }
       session.saving=true;save.disabled=true;
+      controls.setAttribute('aria-busy','true');
+      amount.input.disabled=mode.input.disabled=true;
       try {
         if(active!==session || signal.aborted || !current())return;
         var draft={budgetSpecified:specified,budgetUnlimited:unlimited};
@@ -345,7 +352,12 @@
           if(['REBASE_REQUIRED','TRIP_FIELD_CONFLICT'].includes(error?.code || error?.message))return staleBudget();
           announce('לא ניתן לשמור את התקציב כעת. אפשר לנסות שוב.');
         }
-      } finally {session.saving=false;save.disabled=false;}
+      } finally {
+        session.saving=false;save.disabled=false;
+        controls.setAttribute('aria-busy','false');
+        mode.input.disabled=false;
+        toggleAmount();
+      }
     },{signal:signal});
   }
   function converter(model) {
@@ -386,6 +398,7 @@
       fillDirections(latest,pair);
     }
     var result=el('output','b40-result');result.setAttribute('aria-live','polite');result.append(el('small','','תוצאת ההמרה'),el('strong','','ממתין לסכום'));box.append(result);
+    var unitRate=el('bdi','b40-unit-rate');unitRate.dir='ltr';result.append(unitRate);
     var source=el('p','b40-note');box.append(source);
     function calculate() {
       var m=current();if(!m)return;
@@ -399,6 +412,14 @@
       if (invalid) amount.input.setAttribute('aria-invalid', 'true');
       else amount.input.removeAttribute('aria-invalid');
       var converted = !invalid && value !== null ? budget.convert(value,selected[0],selected[1],rate) : null;
+      var unit = selected.length===2 ? budget.convert(1,selected[0],selected[1],rate) : null;
+      var priced = Number.isFinite(unit) && unit>0;
+      if (!priced && value!==0) converted=null;
+      var quoteState=invalid?'invalid':raw===''?'empty':converted==null?'unavailable':'ready';
+      result.dataset.quoteState=quoteState;
+      unitRate.textContent=priced && quoteState==='ready' ? '1 '+selected[0]+' = '+
+        new Intl.NumberFormat('he-IL',{maximumSignificantDigits:6}).format(unit)+' '+selected[1] : '';
+      unitRate.hidden=!unitRate.textContent;
       var message = invalid ? 'סכום לא תקין' : raw === '' ? 'ממתין לסכום' :
         selected.length !== 2 ? 'בחרו מטבע מקור ויעד' : converted == null ? 'ממתין לשער מאומת' : budget.money(converted,selected[1]);
       result.querySelector('strong').textContent = message;
@@ -407,7 +428,8 @@
       if(helpText && active.status.textContent===helpText && helpText!==(same?sameHelp:missingHelp))announce('');
       helpText=same?sameHelp:missingHelp;
       source.dir=same?'ltr':'rtl';
-      source.textContent=same ? '1 '+selected[0]+' = 1 '+selected[1] : rate ? (m.fxQuoteStatus==='stale'?'אומדן משער ישן מ־7 ימים · ':m.fxEstimate?'אומדן משער שמור · ':'')+
+      source.textContent=same ? 'המרה באותו מטבע · שער 1' :
+        !priced && quoteState==='ready' && value===0 ? 'המרת אפס אינה דורשת שער. אין שער מאומת לצמד המטבעות.' : priced && rate ? (m.fxQuoteStatus==='stale'?'אומדן משער ישן מ־7 ימים · ':m.fxEstimate?'אומדן משער שמור · ':'')+
         rate.source+' · '+rate.date+' · עמלות אינן כלולות.' : 'אין שער עדכני עם מקור ותאריך מהשירות הקיים.';
     }
     var swap=button('היפוך מטבעות',function(){
@@ -492,6 +514,14 @@
       active.draftReceipt=active.file;show('31');active.stage.querySelector('[data-b40-field="amount"]')?.focus();
     },'b40-primary','check'));
     box.append(el('p','b40-note','הקבלה מצורפת לטיוטה ותישמר רק באישור שמירת ההוצאה. זיהוי תוכן אוטומטי אינו מופעל.'));
+  }
+  function savingForm() { return active?.saving && (active.screen==='31' || active.screen==='settings'); }
+  function requestReturn() {
+    if (savingForm()) {
+      announce('השמירה מתבצעת. המתינו לסיום לפני החזרה.');
+      return;
+    }
+    returnFromSubview();
   }
   function returnFromSubview() {
     if (receiptReturnsToExpense()) {
@@ -679,7 +709,7 @@
       active.stage.scrollTop=scroll;
       return;
     }
-    var initialField=active.overviewConverter?'fxAmount':id==='31'&&trigger?.matches('[data-b15-add]')?'amount':null;
+    var initialField=active.overviewConverter?'fxAmount':id==='31'&&trigger?.matches('[data-b15-add],[data-b40-key="add70"]')?'amount':null;
     var initialControl=initialField && active.stage.querySelector('[data-b40-field="'+initialField+'"]:enabled');
     if(initialControl)initialControl.focus();else focusHeading();
   }
@@ -704,7 +734,20 @@
     show15(restore);
     if (hadSubview && !fromHistory) global.TravelMateHistory?.closeOverlay('budget-subview');
   }
-  function onHistoryBack() { returnTo15(true, true); }
+  function onHistoryBack() {
+    if (!savingForm()) { returnTo15(true,true); return; }
+    var session=active, signal=session.screenController.signal;
+    session.historyOpen=false;
+    requestReturn();
+    // History clears its overlay callbacks after dismissal. Keep this same draft
+    // only if the user is still on its route and the account remains admitted.
+    queueMicrotask(function(){
+      if(active!==session || signal.aborted || session.historyOpen || !session.stage.isConnected ||
+          document.body.dataset.tripView!=='budget' || !current()) return;
+      session.historyOpen=true;
+      global.TravelMateHistory?.pushOverlay('budget-subview',onHistoryBack);
+    });
+  }
   function retire(restore) {
     if (!active) return;
     var session = active;
@@ -901,7 +944,7 @@
     slot.append(root);
     root.addEventListener('keydown',function(e){
       if(e.defaultPrevented || stage.inert || active!==session || !current())return;
-      if(e.key==='Escape' && active.screen!=='15'){e.preventDefault();returnFromSubview();return;}
+      if(e.key==='Escape' && active.screen!=='15'){e.preventDefault();requestReturn();return;}
       if(e.key!=='Tab'||stage.getAttribute('role')!=='dialog')return;
       var nodes=Array.from(stage.querySelectorAll('button,input,select,a[href]')).filter(function(n){
         return !n.disabled && n.type!=='file' && n.getClientRects().length;

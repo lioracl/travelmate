@@ -464,7 +464,8 @@
   function currencyConversionReady(from, to) { return from === to || Boolean(currencyRateInIls(from) && currencyRateInIls(to)); }
   function secondaryMoneyFromEuros(euros) {
     var converted = convertCurrency(Number(euros || 0), 'EUR', state.secondaryCurrency);
-    return converted && state.secondaryCurrency !== state.localCurrency ? '<small class="budget-secondary-amount">≈ ' + money(converted, state.secondaryCurrency) + '</small>' : '';
+    return currencyConversionReady('EUR', state.secondaryCurrency) && Number.isFinite(converted) &&
+      Number.isFinite(euros) && state.secondaryCurrency !== state.localCurrency ? '<small class="budget-secondary-amount">≈ ' + money(converted, state.secondaryCurrency) + '</small>' : '';
   }
   function shekels(euros) { return Number(euros || 0) * Number(state.rate || 0) * (1 + state.fee / 100); }
   function referenceShekels(euros) { return Number(euros || 0) * Number(state.rate || 0); }
@@ -505,7 +506,11 @@
       }
       if (parent) parent.classList.remove('is-unlimited-budget');
       var localAmount = state.localCurrency === 'EUR' ? Number(node.dataset.euroAmount) : localFromEuros(node.dataset.euroAmount);
-      if (!localAmount && state.localCurrency !== 'EUR') return;
+      if (pendingLocalConversion(Number(node.dataset.euroAmount))) {
+        node.textContent = 'ממתין לשער';
+        if (parent && parent.firstChild?.nodeType === 3) parent.firstChild.nodeValue = '';
+        return;
+      }
       node.textContent = Math.round(localAmount).toLocaleString('he-IL');
       if (parent && parent.firstChild && parent.firstChild.nodeType === 3) parent.firstChild.nodeValue = currencySymbol(state.localCurrency);
     });
@@ -525,7 +530,7 @@
       if (unlimitedBudget) amount = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
       var localAmount = state.localCurrency === 'EUR' ? amount : localFromEuros(amount);
       var localRate = localRateInIls();
-      host.innerHTML = state.rate && (state.localCurrency === 'EUR' || localAmount) ? '<div><span><b>' + money(localAmount, state.localCurrency) + '</b> · כ־' + money(shekels(amount), 'ILS') + ' כולל עמלת המרה של ' + state.fee.toLocaleString('he-IL') + '%</span><small>המטבע המקומי: ' + state.localCurrency + ' · ' + (localRate ? money(1, state.localCurrency) + ' = ₪' + localRate.toFixed(4) + ' · ' : '') + (state.rateStale ? 'אומדן ישן מ־7 ימים · ' : state.rateEstimated ? 'אומדן משער שמור · ' : '') + escapeHtml(formatRateDate(state.rateDate)) + ' · <a href="' + escapeHtml(state.rateSourceUrl || 'https://frankfurter.dev/') + '" target="_blank" rel="noopener">' + escapeHtml(state.rateSource || 'מקור שערי המטבע') + '</a></small></div><button type="button" data-fee-edit>שינוי עמלה</button>' : '<div><span>' + (failed ? 'לא ניתן לעדכן את שער המטבע כרגע' : 'מעדכן את שער המטבע המקומי…') + '</span><small>התקציב המקורי נשמר בבטחה עד לעדכון השער</small></div>';
+      host.innerHTML = state.rate && !pendingLocalConversion(amount) && !(unlimitedBudget && pendingExpenseConversions()) ? '<div><span><b>' + money(localAmount, state.localCurrency) + '</b> · כ־' + money(shekels(amount), 'ILS') + ' כולל עמלת המרה של ' + state.fee.toLocaleString('he-IL') + '%</span><small>המטבע המקומי: ' + state.localCurrency + ' · ' + (localRate ? money(1, state.localCurrency) + ' = ₪' + localRate.toFixed(4) + ' · ' : '') + (state.rateStale ? 'אומדן ישן מ־7 ימים · ' : state.rateEstimated ? 'אומדן משער שמור · ' : '') + escapeHtml(formatRateDate(state.rateDate)) + ' · <a href="' + escapeHtml(state.rateSourceUrl || 'https://frankfurter.dev/') + '" target="_blank" rel="noopener">' + escapeHtml(state.rateSource || 'מקור שערי המטבע') + '</a></small></div><button type="button" data-fee-edit>שינוי עמלה</button>' : '<div><span>' + (failed ? 'לא ניתן לעדכן את שער המטבע כרגע' : 'מעדכן את שער המטבע המקומי…') + '</span><small>התקציב המקורי נשמר בבטחה עד לעדכון השער</small></div>';
       if (unlimitedBudget && host.querySelector('div>span')) host.querySelector('div>span').innerHTML = '<b>ללא הגבלה</b> · מעקב הוצאות פעיל';
       var button = host.querySelector('[data-fee-edit]'); if (button) button.onclick = editFee;
     }); renderLocalBudgetTotals(); updateTotalBudgetEditor(); renderBudgetCategoryIls(); renderExpenseList();
@@ -674,18 +679,26 @@
     var sourceLink = card.querySelector('footer a'), identity = from === to;
     var date = Date.parse(state.rateDate), provenance = typeof state.rateSource === 'string' &&
       state.rateSource.trim() && Number.isFinite(date) && date <= Date.now();
-    var status = input.validity?.badInput || !Number.isFinite(amount) || amount < 0 ? 'invalid' : raw ? 'ready' : 'blank';
+    var status = input.validity?.badInput || !Number.isFinite(amount) || amount < 0 ? 'invalid' : raw ? 'ready' : 'empty';
     if (status === 'ready' && (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to) ||
-        !identity && (!provenance || !currencyConversionReady(from, to)))) status = 'unavailable';
-    var converted = status === 'ready' ? convertCurrency(amount, from, to) : null;
-    if (status === 'ready' && !Number.isFinite(converted)) status = 'unavailable';
+        !identity && !provenance)) status = 'unavailable';
 
     if (status === 'ready') {
-      result.innerHTML = '<small>' + money(amount, from) + ' שווה בקירוב</small><strong>' + money(converted, to) + '</strong><span>לפי שער יציג, לפני עמלת חברת האשראי</span>';
-    } else {
-      result.innerHTML = '<span>' + {blank:'יש להזין סכום להמרה.',invalid:'יש להזין סכום תקין שאינו שלילי.',
+      var unit = convertCurrency(1, from, to), converted = convertCurrency(amount, from, to);
+      var unitText = new Intl.NumberFormat('he-IL', { maximumSignificantDigits: 6 }).format(unit);
+      result.innerHTML = currencyConversionReady(from, to) && unit > 0 && Number.isFinite(unit) && Number.isFinite(converted)
+        ? '<small><bdi>' + money(amount, from) + '</bdi>' + (identity ? ' שווה' : ' שווה בקירוב') +
+          '</small><strong><bdi>' + money(converted, to) + '</bdi></strong><span><bdi dir="ltr">1 ' +
+          from + ' = ' + unitText + ' ' + to + '</bdi></span>' +
+          (identity ? '' : '<span>לפי שער יציג, לפני עמלת חברת האשראי</span>')
+        : '';
+      if (!result.innerHTML) status = 'unavailable';
+    }
+    if (status !== 'ready') {
+      result.innerHTML = '<span>' + {empty:'יש להזין סכום להמרה.',invalid:'יש להזין סכום תקין שאינו שלילי.',
         unavailable:'אין שער מאומת להמרה. לא מוצג סכום משוער.'}[status] + '</span>';
     }
+    card.dataset.quoteState = status;
     if (source) source.textContent = status !== 'ready' ? '' : identity ? 'המרה באותו מטבע · שער 1' :
       (state.rateStale ? 'שער שמור מהמכשיר, ישן מ־7 ימים · ' : state.rateEstimated ? 'אומדן משער שמור · ' : '') +
       'מקור: ' + state.rateSource + ' · ' + formatRateDate(state.rateDate);
@@ -881,9 +894,13 @@
       ? timing.tripEnded ? spentEuros : committedEuros + paceSpentEuros + averageEuros * futurePaceDays
       : 0;
     var plannedEuros = Number(state.trip && state.trip.budget || 0);
+    var hasLimit = !state.budgetUnlimited && state.trip?.budgetUnlimited !== true && Number.isFinite(plannedEuros) &&
+      (state.trip?.budgetSpecified == null ? plannedEuros > 0 :
+        state.trip.budgetSpecified === true && typeof state.trip.budget === 'number' && plannedEuros >= 0);
+    if (!hasLimit) plannedEuros = 0;
     var remainingEuros = Math.max(0, plannedEuros - spentEuros);
-    var overrunEuros = plannedEuros > 0 ? Math.max(0, spentEuros - plannedEuros) : 0;
-    var safeTodayEuros = !state.budgetUnlimited && plannedEuros && !overrunEuros && !timing.tripEnded ? remainingEuros / Math.max(1, timing.remainingDays) : 0;
+    var overrunEuros = hasLimit ? Math.max(0, spentEuros - plannedEuros) : 0;
+    var safeTodayEuros = plannedEuros && !overrunEuros && !timing.tripEnded ? remainingEuros / Math.max(1, timing.remainingDays) : 0;
     var top = Object.keys(totals).map(function (name) { return { name: name, euros: totals[name].total }; }).sort(function (a, b) { return b.euros - a.euros; })[0] || null;
     return {
       timing: timing,
@@ -891,19 +908,19 @@
       todayEuros: todayEuros,
       averageEuros: averageEuros,
       projectedEuros: projectedEuros,
+      hasLimit: hasLimit,
       plannedEuros: plannedEuros,
       remainingEuros: remainingEuros,
       overrunEuros: overrunEuros,
       safeTodayEuros: safeTodayEuros,
-      usedPercent: !state.budgetUnlimited && plannedEuros ? Math.round(spentEuros / plannedEuros * 100) : 0,
+      usedPercent: plannedEuros > 0 ? Math.round(spentEuros / plannedEuros * 100) : null,
       topCategory: top
     };
   }
   function budgetLocal(euros) { return state.localCurrency === 'EUR' ? Number(euros || 0) : localFromEuros(euros); }
   function budgetDualAmount(euros) {
     var local = budgetLocal(euros);
-    var secondary = convertCurrency(Number(euros || 0), 'EUR', state.secondaryCurrency);
-    return '<strong>' + money(local, state.localCurrency) + '</strong>' + (secondary && state.secondaryCurrency !== state.localCurrency ? '<small>≈ ' + money(secondary, state.secondaryCurrency) + '</small>' : '');
+    return '<strong>' + money(local, state.localCurrency) + '</strong>' + secondaryMoneyFromEuros(euros);
   }
   function renderBudgetSmartSummary() {
     var section = document.getElementById('budget'); if (!section) return;
@@ -915,7 +932,7 @@
       var hero = section.querySelector('.budget-hero');
       if (hero) hero.insertAdjacentElement('afterend', host); else section.prepend(host);
     }
-    if (pendingExpenseConversions()) { host.innerHTML = '<header><h2>סיכום התקציב ממתין לשער</h2></header><p role="status">' + state.expenses.length + ' הוצאות נשמרו במטבע המקורי. סיכום מלא, יתרה וקצב הוצאות יהיו זמינים לאחר טעינת שערי המטבע.</p>'; return; }
+    if (pendingBudgetAmounts()) { host.innerHTML = '<header><h2>סיכום התקציב ממתין לשער</h2></header><p role="status">' + state.expenses.length + ' הוצאות נשמרו במטבע המקורי. סיכום מלא, יתרה וקצב הוצאות יהיו זמינים לאחר טעינת שערי המטבע.</p>'; return; }
     var metrics = budgetSmartMetrics();
     var unlimited = state.budgetUnlimited;
     var count = state.expenses.length;
@@ -929,7 +946,7 @@
     } else if (metrics.timing.tripEnded) {
       if (unlimited) {
         narrative = 'הטיול הסתיים עם ' + count + ' הוצאות בסך ' + money(budgetLocal(metrics.spentEuros), state.localCurrency) + '. הממוצע לאורך הטיול היה ' + money(budgetLocal(metrics.averageEuros), state.localCurrency) + ' ליום.';
-      } else if (metrics.plannedEuros) {
+      } else if (metrics.hasLimit) {
         var finalDelta = metrics.plannedEuros - metrics.spentEuros;
         narrative = 'הטיול הסתיים. הוצאת ' + money(budgetLocal(metrics.spentEuros), state.localCurrency) + ' מתוך ' + money(budgetLocal(metrics.plannedEuros), state.localCurrency) + '. ' + (finalDelta >= 0 ? 'נשארו מהמסגרת ' : 'החריגה מהמסגרת הייתה ') + money(Math.abs(budgetLocal(finalDelta)), state.localCurrency) + '.';
       } else {
@@ -937,6 +954,8 @@
       }
     } else if (unlimited) {
       narrative = 'נרשמו ' + count + ' הוצאות. הממוצע עד עכשיו הוא ' + money(budgetLocal(metrics.averageEuros), state.localCurrency) + ' ליום' + (metrics.projectedEuros ? ', ובקצב הזה ההוצאה המשוערת לכל הטיול היא ' + money(budgetLocal(metrics.projectedEuros), state.localCurrency) + '.' : '.');
+    } else if (metrics.hasLimit && metrics.plannedEuros === 0) {
+      narrative = 'הוגדרה מסגרת אפס. כל הוצאה מעבר לאפס נחשבת לחריגה.';
     } else if (metrics.plannedEuros) {
       var delta = metrics.plannedEuros - metrics.projectedEuros;
       narrative = 'הוצאת ' + metrics.usedPercent + '% מהתקציב. בקצב הנוכחי אתה צפוי לסיים ' + (delta >= 0 ? 'מתחת לתקציב בכ־' : 'מעל התקציב בכ־') + money(Math.abs(budgetLocal(delta)), state.localCurrency) + '.';
@@ -948,9 +967,9 @@
       '<article><span>היום</span>' + budgetDualAmount(metrics.todayEuros) + '<em>' + (metrics.todayEuros ? 'נרשם היום' : 'עדיין לא נרשמה הוצאה היום') + '</em></article>',
       '<article><span>ממוצע ליום</span>' + budgetDualAmount(metrics.averageEuros) + '<em>' + (metrics.timing.tripStarted ? metrics.timing.elapsedDays + ' ימים במעקב' : 'יחושב מתחילת הטיול') + '</em></article>'
     ];
-    if (!unlimited && metrics.plannedEuros) {
+    if (metrics.hasLimit) {
       if (metrics.overrunEuros > 0) {
-        cards.push('<article class="budget-overrun-card"><span>חריגה מהתקציב</span>' + budgetDualAmount(metrics.overrunEuros) + '<em>' + metrics.usedPercent + '% מהמסגרת נוצלו</em></article>');
+        cards.push('<article class="budget-overrun-card"><span>חריגה מהתקציב</span>' + budgetDualAmount(metrics.overrunEuros) + '<em>' + (metrics.usedPercent == null ? 'מסגרת אפס' : metrics.usedPercent + '% מהמסגרת נוצלו') + '</em></article>');
       } else if (metrics.timing.tripEnded) {
         cards.push('<article><span>נותר מהתקציב</span>' + budgetDualAmount(metrics.remainingEuros) + '<em>יתרה סופית לאחר סיום הטיול</em></article>');
       } else {
@@ -959,39 +978,56 @@
     } else {
       cards.push('<article><span>קטגוריה מובילה</span><strong>' + topText + '</strong><em>מתוך כל ההוצאות שנרשמו</em></article>');
     }
-    host.innerHTML = '<header><div><small>' + (unlimited ? 'מעקב הוצאות ללא תקרה' : 'סיכום חכם של התקציב') + '</small><h2>' + (unlimited ? 'כמה הוצאתי עד עכשיו?' : 'איפה אני עומד עכשיו?') + '</h2></div><span class="budget-mode-badge"><i class="fa-solid ' + (unlimited ? 'fa-infinity' : 'fa-wallet') + '"></i>' + (unlimited ? ' ללא הגבלה' : ' תקציב מוגדר') + '</span></header><div class="budget-smart-grid">' + cards.join('') + '</div><p class="budget-smart-narrative"><i class="fa-solid fa-wand-magic-sparkles"></i><span>' + escapeHtml(narrative) + '</span></p>';
+    host.innerHTML = '<header><div><small>' + (unlimited ? 'מעקב הוצאות ללא תקרה' : 'סיכום חכם של התקציב') + '</small><h2>' + (unlimited ? 'כמה הוצאתי עד עכשיו?' : 'איפה אני עומד עכשיו?') + '</h2></div><span class="budget-mode-badge"><i class="fa-solid ' + (unlimited ? 'fa-infinity' : 'fa-wallet') + '"></i>' + (unlimited ? ' ללא הגבלה' : metrics.hasLimit ? ' תקציב מוגדר' : ' לא הוגדר תקציב') + '</span></header><div class="budget-smart-grid">' + cards.join('') + '</div><p class="budget-smart-narrative"><i class="fa-solid fa-wand-magic-sparkles"></i><span>' + escapeHtml(narrative) + '</span></p>';
   }
 
   function renderBudgetCharts() {
     var bars = document.querySelector('[data-budget-chart-bars]');
     var summary = document.querySelector('[data-budget-chart-summary]');
     if (!bars || !summary) return;
-    if (pendingExpenseConversions()) {
-      bars.innerHTML = ''; summary.innerHTML = '<p role="status">סיכום ההוצאות והיתרה ממתינים לשער. ההוצאות נשמרו במטבע המקורי.</p>';
-      var pendingMeter = document.querySelector('[data-budget-chart-meter]');
-      if (pendingMeter) { var value = pendingMeter.querySelector('strong'),track = pendingMeter.querySelector('i'); if (value) value.textContent = '—'; if (track) track.style.width = '0%'; }
+    if (pendingBudgetAmounts()) {
+      bars.innerHTML = '';
+      summary.innerHTML = '<p role="status">סיכום ההוצאות והיתרה ממתינים לשער. ההוצאות נשמרו במטבע המקורי.</p>';
+      var pendingCopy = document.querySelector('#budget .budget-hero>div:first-child');
+      if (pendingCopy) pendingCopy.innerHTML = '<p>סכומי התקציב ממתינים לשער המרה.</p>';
+      ['[data-budget-chart-meter]', '[data-budget-hero-meter]'].forEach(function (selector) {
+        var meter = document.querySelector(selector);
+        if (!meter) return;
+        var value = meter.querySelector('strong'), track = meter.querySelector('i');
+        var caption = meter.querySelector('small') || meter.querySelector('span:not(.budget-meter-track)');
+        if (value) value.textContent = '—';
+        if (track) track.style.width = '0%';
+        if (caption) caption.textContent = 'ממתין לשער';
+        meter.setAttribute('aria-label', 'ניצול התקציב ממתין לשער המרה');
+        meter.classList.toggle('is-over-budget', false);
+      });
+      document.getElementById('budget')?.classList.toggle('budget-overrun-active', false);
       renderBudgetSmartSummary(); return;
     }
     var totals = budgetExpenseTotals();
     var palette = ['#2f9a72', '#e29b52', '#6688c8', '#b16fa5', '#d46b64', '#6f9ca8', '#8a7bc2'];
-    var totalPlanned = Number(state.trip && state.trip.budget || 0);
-    var totalSpent = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
-    var totalSpentLocal = state.localCurrency === 'EUR' ? totalSpent : localFromEuros(totalSpent);
-    var totalPlannedLocal = state.localCurrency === 'EUR' ? totalPlanned : localFromEuros(totalPlanned);
-    var unlimited = state.budgetUnlimited;
-    var usedPercent = !unlimited && totalPlanned ? Math.round(totalSpent / totalPlanned * 100) : 0;
-    var meterPercent = Math.min(100, Math.max(0, usedPercent));
-    var overrun = !unlimited && totalPlanned > 0 && totalSpent > totalPlanned;
-    var budgetDifference = overrun ? totalSpent - totalPlanned : Math.max(0, totalPlanned - totalSpent);
-    var budgetDifferenceLocal = state.localCurrency === 'EUR' ? budgetDifference : localFromEuros(budgetDifference);
     var smartMetrics = budgetSmartMetrics();
+    var totalPlanned = smartMetrics.plannedEuros, totalSpent = smartMetrics.spentEuros;
+    var totalSpentLocal = budgetLocal(totalSpent);
+    var totalPlannedLocal = state.localCurrency === 'EUR' ? totalPlanned : localFromEuros(totalPlanned);
+    var unlimited = state.budgetUnlimited, hasLimit = smartMetrics.hasLimit;
+    var usedPercent = smartMetrics.usedPercent;
+    var overrun = smartMetrics.overrunEuros > 0;
+    var meterPercent = Math.min(100, Math.max(0, usedPercent));
+    if (overrun && usedPercent == null) meterPercent = 100;
+    var meterText = usedPercent == null ? '—' : usedPercent + '%';
+    var budgetDifference = overrun ? smartMetrics.overrunEuros : smartMetrics.remainingEuros;
+    var budgetDifferenceLocal = budgetLocal(budgetDifference);
+    var meterLabel = !hasLimit ? 'לא הוגדרה מסגרת' : usedPercent == null ?
+      (overrun ? 'חריגה מהתקציב בסך ' + money(budgetDifferenceLocal, state.localCurrency) : 'מסגרת אפס') :
+      (overrun ? 'חריגה מהתקציב: ' : '') + 'נוצלו ' + usedPercent + ' אחוזים מהתקציב';
     var averageSpentLocal = budgetLocal(smartMetrics.averageEuros);
-    summary.innerHTML = unlimited
-      ? '<div><span>מצב</span><strong>ללא הגבלה</strong></div><div><span>הצטבר עד עכשיו</span><strong>' + money(totalSpentLocal, state.localCurrency) + '</strong></div><div><span>ממוצע ליום</span><strong>' + money(averageSpentLocal, state.localCurrency) + '</strong></div>'
+    summary.innerHTML = !hasLimit
+      ? '<div><span>מצב</span><strong>' + (unlimited ? 'ללא הגבלה' : 'לא הוגדר') + '</strong></div><div><span>הצטבר עד עכשיו</span><strong>' + money(totalSpentLocal, state.localCurrency) + '</strong></div><div><span>ממוצע ליום</span><strong>' + money(averageSpentLocal, state.localCurrency) + '</strong></div>'
       : '<div><span>מתוכנן</span><strong>' + money(totalPlannedLocal, state.localCurrency) + '</strong></div><div><span>בוצע</span><strong>' + money(totalSpentLocal, state.localCurrency) + '</strong></div><div class="' + (overrun ? 'budget-overrun-value' : '') + '"><span>' + (overrun ? 'חריגה' : 'נותר') + '</span><strong>' + money(budgetDifferenceLocal, state.localCurrency) + '</strong></div>';
-    (unlimited ? [0, totalSpent, smartMetrics.averageEuros] : [totalPlanned, totalSpent, budgetDifference]).forEach(function (euros, index) {
+    (!hasLimit ? [null, totalSpent, smartMetrics.averageEuros] : [totalPlanned, totalSpent, budgetDifference]).forEach(function (euros, index) {
       var card = summary.children[index];
-      if (card) card.insertAdjacentHTML('beforeend', secondaryMoneyFromEuros(euros));
+      if (card && euros != null) card.insertAdjacentHTML('beforeend', secondaryMoneyFromEuros(euros));
     });
     var chartHeader = summary.closest('.budget-charts') && summary.closest('.budget-charts').querySelector('header');
     if (chartHeader && !chartHeader.querySelector('[data-budget-secondary-picker]')) {
@@ -1003,10 +1039,10 @@
     if (compactMeter) {
       compactMeter.classList.toggle('is-unlimited', unlimited);
       compactMeter.classList.toggle('is-over-budget', overrun);
-      compactMeter.querySelector('strong').textContent = unlimited ? money(totalSpentLocal, state.localCurrency) : usedPercent + '%';
+      compactMeter.querySelector('strong').textContent = unlimited ? money(totalSpentLocal, state.localCurrency) : meterText;
       compactMeter.querySelector('span:not(.budget-meter-track)').textContent = unlimited ? 'מצטבר' : overrun ? 'חריגה' : 'נוצל';
       compactMeter.querySelector('.budget-meter-track i').style.width = unlimited ? '100%' : meterPercent + '%';
-      compactMeter.setAttribute('aria-label', unlimited ? 'הוצאות מצטברות ללא הגבלת תקציב' : overrun ? 'חריגה מהתקציב: נוצלו ' + usedPercent + ' אחוזים' : 'נוצלו ' + usedPercent + ' אחוזים מהתקציב');
+      compactMeter.setAttribute('aria-label', unlimited ? 'הוצאות מצטברות ללא הגבלת תקציב' : meterLabel);
     }
     var legacyRing = document.querySelector('#budget .budget-ring');
     if (legacyRing) {
@@ -1016,13 +1052,13 @@
     if (heroMeter) {
       heroMeter.classList.toggle('is-unlimited', unlimited);
       heroMeter.classList.toggle('is-over-budget', overrun);
-      heroMeter.querySelector('strong').textContent = unlimited ? '∞' : usedPercent + '%';
+      heroMeter.querySelector('strong').textContent = unlimited ? '∞' : meterText;
       heroMeter.querySelector('small').textContent = unlimited ? 'ללא הגבלה' : overrun ? 'חריגה' : 'נוצל';
       heroMeter.querySelector('i').style.width = unlimited ? '100%' : meterPercent + '%';
-      heroMeter.setAttribute('aria-label', unlimited ? 'תקציב ללא הגבלה' : overrun ? 'חריגה מהתקציב: נוצלו ' + usedPercent + ' אחוזים' : 'נוצלו ' + usedPercent + ' אחוזים מהתקציב');
+      heroMeter.setAttribute('aria-label', unlimited ? 'תקציב ללא הגבלה' : meterLabel);
     }
     var heroCopy = document.querySelector('#budget .budget-hero>div:first-child');
-    if (heroCopy) heroCopy.innerHTML = '<span>נרשם עד עכשיו</span><strong>' + money(totalSpentLocal, state.localCurrency) + '</strong><p>' + (unlimited ? 'ללא הגבלה · הסכום עולה עם כל הוצאה שנשמרת לאורך הטיול' : totalPlanned ? overrun ? 'חריגה של ' + money(budgetDifferenceLocal, state.localCurrency) + ' מעל מסגרת של ' + money(totalPlannedLocal, state.localCurrency) : 'נותרו ' + money(budgetDifferenceLocal, state.localCurrency) + ' מתוך ' + money(totalPlannedLocal, state.localCurrency) : 'הגדר תקציב כולל כדי לעקוב אחר היתרה') + '</p>';
+    if (heroCopy) heroCopy.innerHTML = '<span>נרשם עד עכשיו</span><strong>' + money(totalSpentLocal, state.localCurrency) + '</strong><p>' + (unlimited ? 'ללא הגבלה · הסכום עולה עם כל הוצאה שנשמרת לאורך הטיול' : hasLimit ? overrun ? 'חריגה של ' + money(budgetDifferenceLocal, state.localCurrency) + ' מעל מסגרת של ' + money(totalPlannedLocal, state.localCurrency) : 'נותרו ' + money(budgetDifferenceLocal, state.localCurrency) + ' מתוך ' + money(totalPlannedLocal, state.localCurrency) : 'הגדר תקציב כולל כדי לעקוב אחר היתרה') + '</p>';
     var budgetSection = document.getElementById('budget');
     if (budgetSection) {
       budgetSection.classList.toggle('budget-unlimited-active', unlimited);
@@ -1146,6 +1182,18 @@
     }
   }
   function pendingExpenseConversions(expenses) { return (expenses || state.expenses).some(function (expense) { return Number(expense.amount || 0) !== 0 && expense.currency && expense.currency !== 'EUR' && !(Number(state.rates[expense.currency]) > 0); }); }
+  function pendingLocalConversion(euros) {
+    if (!Number.isFinite(euros)) return true;
+    if (!euros || state.localCurrency === 'EUR') return false;
+    var rate = positiveFxRate(state.rates[state.localCurrency]);
+    return !rate || !Number.isFinite(euros * rate);
+  }
+  function pendingBudgetAmounts() {
+    if (pendingExpenseConversions()) return true;
+    var frame = !state.budgetUnlimited && state.trip?.budgetSpecified !== false ? Number(state.trip?.budget || 0) : 0;
+    var spent = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
+    return pendingLocalConversion(frame) || pendingLocalConversion(spent);
+  }
   function expenseInEuros(expense) { if (expense.currency === 'EUR' || !expense.currency) return Number(expense.amount || 0); var rate = Number(state.rates[expense.currency] || 0); return rate ? Number(expense.amount || 0) / rate : 0; }
   function renderExpenseList() {
     var summary = document.querySelector('[data-expense-summary]'); if (!summary) return; var total = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
@@ -1154,7 +1202,7 @@
     var summaryConversion = summary.querySelector('span');
     var secondaryTotal = convertCurrency(total, 'EUR', state.secondaryCurrency);
     if (summaryConversion) summaryConversion.textContent = currencyConversionReady('EUR', state.secondaryCurrency) ? 'כ־' + money(secondaryTotal, state.secondaryCurrency) + (state.rateEstimated ? ' · אומדן מתאריך ' + formatRateDate(state.rateDate) : ' לפי שער עדכני') : 'שערי המטבע מתעדכנים…';
-    if (pendingExpenseConversions()) { summary.querySelector('strong').textContent = 'ממתין לשער'; if (summaryConversion) summaryConversion.textContent = 'ההוצאות נשמרו במטבע המקורי; הסכום הכולל עדיין אינו זמין.'; }
+    if (pendingExpenseConversions() || pendingLocalConversion(total)) { summary.querySelector('strong').textContent = 'ממתין לשער'; if (summaryConversion) summaryConversion.textContent = 'ההוצאות נשמרו במטבע המקורי; הסכום הכולל עדיין אינו זמין.'; }
     var records = document.querySelector('[data-expense-records]');
     if (records) {
       var codes = [state.secondaryCurrency, 'ILS', 'EUR', 'USD', 'GBP', state.localCurrency].filter(function (code, index, list) { return code && list.indexOf(code) === index; });
@@ -1166,7 +1214,7 @@
           var secondaryText = secondary && state.secondaryCurrency !== (expense.currency || 'EUR') ? '<small class="expense-secondary">כ־' + money(secondary, state.secondaryCurrency) + '</small>' : '';
           return '<details class="expense-record" data-expense-id="' + escapeHtml(expense.id) + '"><summary><span class="expense-record-icon"><i class="fa-solid ' + (hasReceipt ? 'fa-receipt' : 'fa-wallet') + '"></i></span><span class="expense-record-title"><strong>' + escapeHtml(expense.note || 'הוצאה') + '</strong><small>' + escapeHtml(parts.subcategory || parts.category) + ' · ' + escapeHtml(expense.date || 'ללא תאריך') + '</small></span><span class="expense-record-price"><b>' + money(expense.amount, expense.currency || 'EUR') + '</b>' + secondaryText + '</span><i class="fa-solid fa-chevron-down expense-record-chevron"></i></summary><div class="expense-record-body"><dl><div><dt>מחיר כולל</dt><dd>' + money(expense.amount, expense.currency || 'EUR') + secondaryText + '</dd></div><div><dt>מטבע</dt><dd>' + escapeHtml(expense.currency || 'EUR') + '</dd></div><div><dt>קטגוריה</dt><dd>' + escapeHtml(expense.category || 'אחר') + '</dd></div><div><dt>תאריך</dt><dd>' + escapeHtml(expense.date || 'לא הוזן') + '</dd></div><div class="wide"><dt>קובץ קבלה</dt><dd class="expense-receipt-name">' + escapeHtml(receiptLabel) + (expense.receiptPending ? '<small> שמור במכשיר · ממתין לסנכרון פרטי</small>' : '') + '</dd></div></dl>' + (!hasReceipt && expense.receiptName ? '<p class="expense-receipt-warning">שם הקובץ הישן נשמר, אך תוכן הקבלה לא נשמר בעבר. יש לצרף אותה מחדש כדי לצפות או להוריד.</p>' : '') + '<div class="expense-record-actions"><button type="button" data-expense-edit="' + escapeHtml(expense.id) + '"><i class="fa-solid fa-pen"></i> עריכת הוצאה</button>' + (hasReceipt ? '<button type="button" data-expense-view="' + escapeHtml(expense.id) + '"><i class="fa-solid fa-eye"></i> צפייה בקבלה</button><button type="button" data-expense-download="' + escapeHtml(expense.id) + '"><i class="fa-solid fa-download"></i> הורדת קבלה</button>' : '') + '<button type="button" class="danger" data-expense-delete="' + escapeHtml(expense.id) + '"><i class="fa-solid fa-trash"></i> מחיקת הוצאה</button></div></div></details>';
         }).join('');
-        return '<details class="expense-category-group"><summary><span><i class="fa-solid fa-chevron-down"></i><strong>' + escapeHtml(category) + '</strong><small>' + items.length + ' הוצאות</small></span><b>' + (pendingExpenseConversions(items) ? 'ממתין לשער' : money(categoryLocal, state.localCurrency)) + '</b></summary><div class="expense-category-items">' + rows + '</div></details>';
+        return '<details class="expense-category-group"><summary><span><i class="fa-solid fa-chevron-down"></i><strong>' + escapeHtml(category) + '</strong><small>' + items.length + ' הוצאות</small></span><b>' + (pendingExpenseConversions(items) || pendingLocalConversion(categoryTotal) ? 'ממתין לשער' : money(categoryLocal, state.localCurrency)) + '</b></summary><div class="expense-category-items">' + rows + '</div></details>';
       }).join('');
       records.innerHTML = state.expenses.length ? '<header><div><small>מתחת לתכנון מול ביצוע</small><strong>הוצאות וקבלות לפי קטגוריה</strong></div><label class="expense-secondary-picker"><span>מטבע משני</span><select data-expense-secondary-currency>' + codes.map(function (code) { return '<option value="' + code + '"' + (code === state.secondaryCurrency ? ' selected' : '') + '>' + code + '</option>'; }).join('') + '</select></label></header>' + categoryHtml : '<div class="expense-record-empty"><i class="fa-solid fa-receipt"></i><strong>עדיין אין קבלות</strong><span>קבלה שתסרוק ותשמור תופיע כאן לפי הקטגוריה שלה.</span></div>';
       var secondarySelect = records.querySelector('[data-expense-secondary-currency]'); if (secondarySelect) secondarySelect.onchange = async function () { state.secondaryCurrency = secondarySelect.value; if (!await admitExperienceEdit()) return; writeJson(storageKey('secondary-currency'), state.secondaryCurrency); renderExpenseList(); };
@@ -1468,9 +1516,53 @@
   function summaryExpenses() {
     return state.expenses.filter(function (item) { return expenseAmount(item?.amount) !== null; });
   }
-  function summaryText() { var context = experienceContext(); if (!experienceIsCurrent(context)) return ''; var trip = context.trip; if (!canUseExperienceSummary(context)) return [trip.city, trip.country].filter(Boolean).join(', '); var expenses = summaryExpenses(); var total = expenses.reduce(function (sum, item) { return sum + expenseInEuros(item); }, 0); var localTotal = state.localCurrency === 'EUR' ? total : localFromEuros(total); var lines = ['הטיול ל' + [trip.city, trip.country].filter(Boolean).join(', ') + (trip.start && trip.end ? ' התקיים בין ' + trip.start + ' ל־' + trip.end + '.' : '.')]; if (state.memories.length) lines.push('הרגעים שנשמרו: ' + state.memories.slice(-5).map(function (item) { return item.note; }).join(' · ') + '.'); if (expenses.length) lines.push('נרשמו ' + expenses.length + ' הוצאות בסכום משוער של ' + money(localTotal, state.localCurrency) + (state.rate ? ' — כ־' + money(shekels(total), 'ILS') + ' כולל עמלת ההמרה שהוגדרה.' : '.')); if (state.albumUrl) lines.push('אלבום התמונות מחובר וזמין לפתיחה מהאפליקציה.'); if (!state.memories.length && !expenses.length) lines.push('ככל שתשמור זיכרונות והוצאות, הסיכום יהפוך עשיר ומדויק יותר.'); return lines.join('\n\n'); }
+  function summaryCurrency(item) {
+    var code = typeof item.currency === 'string' && item.currency.trim().toUpperCase();
+    return /^[A-Z]{3}$/.test(code) ? code : null;
+  }
+  function summaryTotal(expenses, target) {
+    if (!/^[A-Z]{3}$/.test(target)) return null;
+    var total = 0;
+    for (var expense of expenses) {
+      var amount = expenseAmount(expense.amount), code = summaryCurrency(expense);
+      if (amount === null || !code) return null;
+      if (amount !== 0 && code !== target) {
+        var from = code === 'EUR' ? 1 : state.rates?.[code];
+        var to = target === 'EUR' ? 1 : state.rates?.[target];
+        if (!Number.isFinite(from) || from <= 0 || !Number.isFinite(to) || to <= 0) return null;
+        amount = amount / from * to;
+      }
+      total += amount;
+      if (!Number.isFinite(total)) return null;
+    }
+    return total;
+  }
+  function summaryText() {
+    var context = experienceContext();
+    if (!experienceIsCurrent(context)) return '';
+    var trip = context.trip;
+    if (!canUseExperienceSummary(context)) return [trip.city, trip.country].filter(Boolean).join(', ');
+    var expenses = summaryExpenses();
+    var lines = ['הטיול ל' + [trip.city, trip.country].filter(Boolean).join(', ') +
+      (trip.start && trip.end ? ' התקיים בין ' + trip.start + ' ל־' + trip.end + '.' : '.')];
+    if (state.memories.length) lines.push('הרגעים שנשמרו: ' + state.memories.slice(-5).map(function (item) { return item.note; }).join(' · ') + '.');
+    if (expenses.length) {
+      var localTotal = summaryTotal(expenses, state.localCurrency);
+      var amountText = localTotal == null ? '. הסכום הכולל ממתין לשער המרה או לזיהוי המטבע' :
+        ' בסכום משוער של ' + money(localTotal, state.localCurrency);
+      if (localTotal != null && Number.isFinite(state.rate) && state.rate > 0) {
+        var euros = summaryTotal(expenses, 'EUR');
+        var ils = euros == null ? null : shekels(euros);
+        if (Number.isFinite(ils)) amountText += ' — כ־' + money(ils, 'ILS') + ' כולל עמלת ההמרה שהוגדרה';
+      }
+      lines.push('נרשמו ' + expenses.length + ' הוצאות' + amountText + '.');
+    }
+    if (state.albumUrl) lines.push('אלבום התמונות מחובר וזמין לפתיחה מהאפליקציה.');
+    if (!state.memories.length && !expenses.length) lines.push('ככל שתשמור זיכרונות והוצאות, הסיכום יהפוך עשיר ומדויק יותר.');
+    return lines.join('\n\n');
+  }
   function renderSummary() { var host = document.querySelector('[data-trip-summary]'); if (host) host.textContent = summaryText(); }
-  function buildSummaryPrompt() { if (!canUseExperienceSummary(experienceContext())) return ''; return 'כתוב סיכום מסע מרגש אך אמיתי לטיול ב' + [state.trip.city, state.trip.country].filter(Boolean).join(', ') + '. השתמש רק בפרטים הבאים. זיכרונות: ' + state.memories.map(function (item) { return item.note; }).join(' | ') + '. הוצאות: ' + summaryExpenses().map(function (item) { return item.category + ' ' + item.amount + ' ' + (item.currency || 'EUR'); }).join(' | ') + '. כלול פתיחה קצרה, רגעים בולטים, נתון תקציבי וסיום אישי. אל תמציא מקומות או אירועים שלא סופקו.'; }
+  function buildSummaryPrompt() { if (!canUseExperienceSummary(experienceContext())) return ''; return 'כתוב סיכום מסע מרגש אך אמיתי לטיול ב' + [state.trip.city, state.trip.country].filter(Boolean).join(', ') + '. השתמש רק בפרטים הבאים. זיכרונות: ' + state.memories.map(function (item) { return item.note; }).join(' | ') + '. הוצאות: ' + summaryExpenses().map(function (item) { return item.category + ' ' + item.amount + ' ' + (summaryCurrency(item) || 'מטבע לא ידוע'); }).join(' | ') + '. כלול פתיחה קצרה, רגעים בולטים, נתון תקציבי וסיום אישי. אל תמציא מקומות או אירועים שלא סופקו.'; }
 
   async function init() {
     var generation = lifecycleGeneration;

@@ -174,7 +174,7 @@
     var declared = trip.budgetSpecified === true || (trip.budgetSpecified !== false && typeof trip.budget === 'number' && trip.budget > 0);
     var validBudget = typeof trip.budget === 'number' && Number.isFinite(trip.budget) && trip.budget >= 0;
     var mode = trip.budgetUnlimited === true ? 'unlimited' : !declared ? 'unset' : validBudget && trip.budget === 0 ? 'zero' : 'amount';
-    var limit = declared && validBudget ? convert(trip.budget,'EUR',display,q) : null;
+    var limit = mode !== 'unlimited' && declared && validBudget ? convert(trip.budget,'EUR',display,q) : null;
     var remaining = budgetDifference(limit, spent);
     var percent = spent != null && limit > 0 ? spent / limit * 100 : spent === 0 && limit === 0 ? 0 : null;
     if (remaining === 0 && limit > 0) percent = 100;
