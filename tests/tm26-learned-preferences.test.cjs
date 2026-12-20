@@ -53,3 +53,21 @@ test('foreign duplicate cannot inject or invalidate owner evidence', () => {
   assert.deepEqual(Array.from(result.evidence, x => x.sourceTripId).sort(), ['A', 'B']);
   assert.ok(result.evidence.every(x => !Object.hasOwn(x, 'sourceOwnerId')));
 });
+
+
+test('missing stable activity reference never contributes preference evidence', () => {
+  const a = row('A'), b = row('B');
+  for (const bad of ['  ', {}, 'x'.repeat(161)]) {
+    a.activities[0].id = bad;
+    assert.equal(culture([a, b]), undefined);
+  }
+});
+
+test('legacy safe integer trip and place identifiers remain stable references', () => {
+  const a = { id: 42, ownerId: 'owner', savedPlaces: [{ id: 7, category: 'museum', done: true }] };
+  const suggestion = culture([a, { ...a, id: '42' }, row('B')]);
+  assert.equal(suggestion.confidence, 0.9);
+  const legacy = suggestion.evidence.find(evidence => evidence.sourceTripId === '42');
+  assert.ok(legacy);
+  assert.equal(legacy.eventRef, '7');
+});

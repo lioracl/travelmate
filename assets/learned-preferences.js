@@ -185,7 +185,7 @@ function categoryToInterests(value){
 }
 
 function ownedTripId(trip,authenticatedUserId){
-  if(!trip||typeof trip.id!=='string'||typeof trip.ownerId!=='string'||typeof authenticatedUserId!=='string')return '';
+  if(!trip||(typeof trip.id!=='string'&&!Number.isSafeInteger(trip.id))||typeof trip.ownerId!=='string'||typeof authenticatedUserId!=='string')return '';
   var id=clean(trip.id),owner=clean(trip.ownerId),actor=clean(authenticatedUserId);
   // Evidence stores at most 120 characters. Do not merge identities by truncating them.
   return id&&id.length<=120&&owner&&owner.length<=120&&owner===actor?id:'';
@@ -199,15 +199,17 @@ function completedCategoryEvidence(trip,tripId,authenticatedUserId){
   var records=[];
   ['activities','savedPlaces','places'].forEach(function(key){
     (Array.isArray(trip[key])?trip[key]:[]).forEach(function(item){
-      if(!item||item.done!==true||!item.id)return;
+      if(!item||item.done!==true||(typeof item.id!=='string'&&!Number.isSafeInteger(item.id)))return;
+      var eventRef=clean(item.id);
+      if(!eventRef||eventRef.length>160)return;
       var interests=categoryToInterests(item.category);
       interests.forEach(function(preferenceKey){
         var evidence=createOwnedEvidence({
-          id:tripId+':'+clean(item.id,120)+':'+preferenceKey,
+          id:tripId+':'+eventRef.slice(0,120)+':'+preferenceKey,
           sourceOwnerId:authenticatedUserId,
           sourceTripId:tripId,
           eventKind:key==='activities'?'completed_activity':'completed_place',
-          eventRef:clean(item.id,160)
+          eventRef:eventRef
         },authenticatedUserId);
         if(evidence)records.push({preferenceKey:preferenceKey,evidence:evidence});
       });
