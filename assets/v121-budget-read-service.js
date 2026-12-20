@@ -265,13 +265,21 @@
         event.type === 'travelmate:canonical-trip-replaced' ||
         (admitted && !same(admitted, next));
       if (!invalidated && next) admitted = next;
-      callback(invalidated ? null : model(next), event.type);
+      var view = invalidated ? null : model(next);
+      if (event.type === 'storage' && !invalidated && (!view || ![view.currency,view.localCurrency].includes(event.key.slice('travelmate-eur-rates:'.length)))) return;
+      callback(view, event.type);
       if (invalidated) dispose();
     }
     ['travelmate:account-context-changed','travelmate:canonical-trip-replaced',
       'travelmate:trip-synced','travelmate:local-trips-updated','travelmate:trip-cloud-refreshed',
       'travelmate:local-storage-ready','travelmate:trip-finance-authority-changed',
       'travelmate:currency-rates-updated','online','offline'].forEach(function (name) { global.addEventListener(name, notify, scope); });
+    global.addEventListener('storage', function (event) {
+      // The other tab's content is never a price. Read only this route's current canonical quote.
+      if (!event.isTrusted || !/^travelmate-eur-rates:[A-Z]{3}$/.test(event.key)) return;
+      try { if (event.storageArea !== global.localStorage) return; } catch (error) { return; }
+      notify(event);
+    }, scope);
     return dispose;
   }
   global.TravelMateBudgetRead = Object.freeze({

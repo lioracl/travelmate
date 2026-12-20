@@ -386,20 +386,36 @@
           if (!rateIsStale(ratePublishedAt(best.date), q.savedAt)) break;
         } catch (error) { /* Try the next existing provider. */ }
       }
-      if (!stillCurrent()) return;
-      if (consumer) {
-        if (fetched) budgetFailures.delete(code);
-        else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-          budgetFailures.set(code, {scope:scope, retryAt:Date.now()+30000});
-        }
-        if (best && (fetched || typeof navigator === 'undefined' || navigator.onLine !== false)) {
-          budgetRetrievals.set(code, best.savedAt);
-        }
+      // Serialize only the final cache decision, never the network call or an account write.
+      if (fetched && typeof navigator !== 'undefined' && navigator.locks?.request) {
+        try { return await navigator.locks.request(cacheKey, {mode:'exclusive'}, commitQuote); }
+        catch (error) { return; } // No second write if the shared lock failed.
       }
-      if (fetched && (consumer ? consumer.save(cacheKey, best) : writeJson(cacheKey, best))) {
-        window.dispatchEvent(new Event('travelmate:currency-rates-updated'));
+      commitQuote();
+      function commitQuote() {
+        if (!stillCurrent()) return;
+        // A second presenter or tab may have refreshed the same currency while transport was pending.
+        var latest = readJson(cacheKey, null), now = Date.now();
+        if (validQuote(latest, now, code) && (!best ||
+            ratePublishedAt(latest.date) > ratePublishedAt(best.date) ||
+            (ratePublishedAt(latest.date) === ratePublishedAt(best.date) && now - latest.savedAt < 43200000 &&
+              (!cached || latest.savedAt > cached.savedAt)))) {
+          return present(latest, now - latest.savedAt >= 43200000);
+        }
+        if (consumer) {
+          if (fetched) budgetFailures.delete(code);
+          else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            budgetFailures.set(code, {scope:scope, retryAt:Date.now()+30000});
+          }
+          if (best && (fetched || typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            budgetRetrievals.set(code, best.savedAt);
+          }
+        }
+        if (fetched && (consumer ? consumer.save(cacheKey, best) : writeJson(cacheKey, best))) {
+          window.dispatchEvent(new Event('travelmate:currency-rates-updated'));
+        }
+        present(best, !fetched);
       }
-      present(best, !fetched);
     }
   }
   function ratePublishedAt(date) {
@@ -431,16 +447,18 @@
     if (!/^[A-Z]{3}$/.test(code || '')) return;
     var route = location.pathname + location.search, lease = budgetLease;
     function current() {
-      return lease === budgetLease && document.body?.dataset.tripView === 'budget' &&
-        route === location.pathname + location.search && reader.same(scope, reader.context());
+      if (lease !== budgetLease || reader !== window.TravelMateBudgetRead || document.body?.dataset.tripView !== 'budget' ||
+          route !== location.pathname + location.search || !reader.same(scope, reader.context())) return false;
+      var live = reader.snapshot();
+      return reader.same(scope, live) && (live.localCurrency || live.currency) === code;
     }
     return loadCanonicalRate({
       scope: JSON.stringify([lease, scope.ownerId, scope.userId, scope.tripId, scope.epoch, scope.generation, route, code]),
       code: code,
       reconnected: reconnected === true,
       current: current,
+      // commitQuote verifies this lease before its final cache comparison.
       save: function (key, quote) {
-        if (!current()) return false;
         try { localStorage.setItem(key, JSON.stringify(quote)); return true; }
         catch (error) { return false; }
       }

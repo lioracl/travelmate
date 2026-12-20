@@ -506,3 +506,115 @@ test('32 • without an identified local currency the owner selects a pair expli
  assert.equal(b.at('.b40-result').dataset.quoteState,'unavailable');
  assert.equal(b.server.writes.length,0);
 });
+
+async function delayedFx(t,date) {
+  const {fixed}=require('../tm22/budget-runtime.cjs');
+  const gate=require('../tm22/runtime.cjs').pause();
+  const f=await openBudget(t,{quote:{...quote,date:'2026-12-16',savedAt:fixed-86400000}});
+  let calls=0,changes=0;
+  f.win.document.currentScript={dataset:{travelmateFxOnly:'true'}};
+  f.win.fetch=async()=>{calls++;await gate.wait();return {ok:true,json:async()=>({
+    result:'success',base_code:'EUR',time_last_update_utc:date,rates:{...quote.rates,CZK:22}
+  })};};
+  f.win.addEventListener('travelmate:currency-rates-updated',()=>changes++);
+  f.load('assets/trip-experience.js');
+  const refreshing=f.win.TravelMateFx.refreshBudget();
+  await gate.started;
+  const key='travelmate-eur-rates:CZK';
+  return {...f,key,fixed,read:()=>f.storage.get(key),complete:async()=>{
+    gate.resume();await refreshing;assert.equal(calls,1);
+    assert.equal(f.server.writes.length,0);
+    return changes;
+  }};
+}
+for (const [name,posted,other,expected] of [
+  ['a later publication already in storage','2026-12-16','2026-12-17',29],
+  ['a concurrent replacement of equal publication time','2026-12-17','2026-12-17',29],
+  ['an earlier publication already in storage','2026-12-17','2026-12-15',22],
+  ['a future publication is rejected','2026-12-17','2026-12-19',22],
+  ['a broken publication is rejected','2026-12-17','2026-02-29',22]
+]) test('A4 FX overlapping refresh respects '+name,async t=>{
+  const f=await delayedFx(t,posted);
+  const fromOtherTab=JSON.stringify({...quote,date:other,savedAt:f.fixed-1,rates:{...quote.rates,CZK:29}});
+  f.storage.set(f.key,fromOtherTab);
+  const updates=await f.complete();
+  assert.equal(f.reader.snapshot().limit,75*expected);
+  assert.equal(updates,expected===29?0:1);
+  if(expected===29) assert.equal(f.read(),fromOtherTab);
+  else assert.equal(JSON.parse(f.read()).date,posted);
+});
+for(const cause of ['destination currency','lost finance projection','replaced reader']){
+  test('A4 pending quote cannot publish after '+cause+' changes within the same route',async t=>{
+    const f=await delayedFx(t,quote.date);
+    const prior=f.read();
+    if(cause==='destination currency'){
+      const get=f.store.getRouteTrip;
+      f.win.TravelMateTripStore={...f.store,getRouteTrip:(...args)=>({...get(...args),country:'Japan'})};
+      assert.equal(f.reader.snapshot().localCurrency,'JPY');
+    } else if(cause==='lost finance projection'){
+      f.win.TravelMateCloud={...f.cloud,budgetProjectionState:()=> 'restricted'};
+      assert.equal(f.reader.snapshot().mode,'restricted');
+    } else f.win.TravelMateBudgetRead={...f.reader};
+    assert.equal(await f.complete(),0);
+    assert.equal(f.read(),prior);
+  });
+}
+
+for(const tab of ['15','32'])test('A4 mounted '+tab+' observes trusted peer EUR quotes and ignores payloads',async t=>{
+  const b=await openBudget(t,{row:{country:'Czechia'}});
+  if(tab==='32') {
+    b.show(tab);
+    b.fill({fxAmount:100});await b.field('fxAmount').emit('input');
+  }
+  const rendered=()=>b.at(tab==='15'?'[data-b15-limit]':'.b40-result').textContent;
+  const initial=rendered();
+  b.setQuote({...quote,rates:{...quote.rates,CZK:20}});
+  const update={type:'storage',key:'travelmate-eur-rates:CZK',isTrusted:true,storageArea:b.win.localStorage,
+    newValue:JSON.stringify({...quote,rates:{CZK:7,ILS:100}})};
+  for (const other of [{isTrusted:false},{storageArea:{}},{key:'travelmate-eur-rates:JPY'},{key:'any'}]){
+    b.win.dispatchEvent({...update,...other});
+    assert.equal(rendered(),initial);
+  }
+  b.win.dispatchEvent(update);
+  assert.notEqual(rendered(),initial);
+  if(tab==='32'){
+    assert.match(rendered(),/1 CZK = 0\.2 ILS/);assert.equal(b.field('fxAmount').value,'100');
+    assert.equal(b.field('direction').value,'CZK:ILS');
+  } else assert.ok(rendered().includes(b.reader.money(1500,'CZK')));
+  b.setQuote(null);b.win.dispatchEvent({...update,newValue:null});
+  if(tab==='32')assert.equal(b.at('.b40-result').dataset.quoteState,'unavailable');
+  else assert.match(rendered(),/אינה זמינה/);
+  assert.equal(b.server.writes.length,0);
+});
+test('A4 shared FX writer cannot save while the same currency commit is outstanding',async t=>{
+  const f=await delayedFx(t,'2026-12-16');
+  await f.nav.locks.request(f.key,{mode:'exclusive'},async()=>{
+    const prior=f.read();
+    f.final=f.complete();
+    await settle();
+    assert.equal(f.read(),prior);
+    f.storage.set(f.key,JSON.stringify({...quote,rates:{...quote.rates,CZK:30}}));
+  });
+  assert.equal(await f.final,0);
+  assert.equal(f.reader.snapshot().limit,2250);
+});
+
+test('A4 account loss while waiting for the FX commit lock drops the write',async t=>{
+  const f=await delayedFx(t,quote.date), before=f.read();
+  await f.nav.locks.request(f.key,{mode:'exclusive'},async()=>{
+    f.final=f.complete();await settle();
+    f.retire();
+  });
+  assert.equal(await f.final,0);assert.equal(f.read(),before);
+});
+test('A4 lock rejection does not retry or perform a fallback write',async t=>{
+  const f=await delayedFx(t,quote.date), before=f.read();let calls=0;
+  f.nav.locks={request:async()=>{calls++;throw Error('rejected');}};
+  assert.equal(await f.complete(),0);assert.equal(calls,1);assert.equal(f.read(),before);
+});
+test('A4 a public rate still respects a later publication where Web Locks are unavailable',async t=>{
+  const f=await delayedFx(t,'2026-12-16');
+  f.nav.locks=undefined;f.setQuote(quote);
+  const prior=f.read();
+  assert.equal(await f.complete(),0);assert.equal(f.read(),prior);
+});
