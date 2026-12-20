@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 
@@ -39,10 +40,45 @@ test('viewer write rejection exposes a transient accessible read-only notice', (
   const source = read('assets/custom-trip.js');
   const css = read('assets/sync-status.css');
   assert.match(html, /data-sync-write-notice[^>]*role="status"[^>]*aria-live="polite"[^>]*hidden/);
-  assert.match(source, /travelmate:trip-write-forbidden/);
-  assert.match(source, /String\(event\.detail\.id\) !== String\(trip\.id\)/);
-  assert.match(source, /notice\.hidden = false/);
-  assert.match(source, /setTimeout\(function \(\) \{ notice\.hidden = true; \}, 6500\)/);
+  const from=source.indexOf('  function armWriteNotice(');
+  const end=source.indexOf('\n})();',from);
+  assert.ok(from>=0 && end>from);
+  const notice={hidden:true}, delays=[], cancelled=[], listeners=new Map();
+  let refreshes=0;
+  const context={
+    tripEpoch:1,writeForbiddenNoticeTimer:0,cancelNoticeExpiry:null,
+    window:{addEventListener:(name,handler)=>listeners.set(name,handler)},
+    document:{querySelector:selector=>selector==='[data-sync-write-notice]'?notice:null},
+    localTrip:()=>({id:'shared-id',ownerId:'A'}), currentTripContext:()=>true,
+    refreshOverviewFromStore:()=>{refreshes++;},
+    setTimeout(callback,ms){delays.push({callback,ms});return delays.length;},
+    clearTimeout:id=>cancelled.push(id)
+  };
+  vm.runInNewContext(source.slice(from,end),context);
+  const emit=listeners.get('travelmate:trip-write-forbidden');
+  assert.equal(typeof emit,'function');
+  emit({detail:{id:'some-other-trip',ownerId:'A'}});
+  emit({detail:{id:'shared-id',ownerId:'B'}});
+  assert.equal(notice.hidden,true);
+  assert.equal(refreshes,0);
+  assert.equal(delays.length,0);
+
+  emit({detail:{id:'shared-id',ownerId:'A'}});
+  assert.equal(notice.hidden,false);
+  assert.equal(refreshes,1);
+  assert.equal(delays[0].ms,6500);
+  delays[0].callback();
+  assert.equal(notice.hidden,true);
+
+  emit({detail:{id:'shared-id',ownerId:'A'}});
+  context.tripEpoch++;
+  emit({detail:{id:'shared-id',ownerId:'A'}});
+  assert.equal(notice.hidden,false);
+  assert.ok(cancelled.includes(2));
+  delays[1].callback();
+  assert.equal(notice.hidden,false);
+  delays[2].callback();
+  assert.equal(notice.hidden,true);
   assert.match(css, /\.trip-sync-write-notice/);
   assert.doesNotMatch(css, /\.trip-sync-write-notice[^}]*!important/);
 });
