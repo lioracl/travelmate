@@ -113,3 +113,11 @@ test('Q07 moving past the active grant hides the daily summary as well as indivi
   assert.equal(retired.expensesReady,false);assert.equal(retired.expenses.length,0);
   assert.equal(retired.smartSummary,undefined);assert.equal(retired.day,undefined);
 });
+
+test('fresh admitted quote skips redundant network retrieval while remaining available for pricing',async t=>{
+  const f=await fx(t,quote);
+  await f.refresh();
+  assert.equal(f.attempts.length,0);
+  assert.equal(f.reader.snapshot().fxQuoteStatus,'current');
+  assert.equal(f.reader.snapshot().quote.rates.CZK,quote.rates.CZK);
+});

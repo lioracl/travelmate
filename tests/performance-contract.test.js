@@ -127,10 +127,10 @@ test('trip feature loader inherits the active asset version and keeps heavy stru
   assert.doesNotMatch(source, /loadStructure|deferredStructureScripts|structureScripts|structureStyles/);
   assert.match(source, /ensureLazyNavigation\(\)/);
   assert.match(source, /dynamicSectionViews=\{transport:true,getaways:true,group:true,memories:true\}/);
-  assert.match(source, /memories:\{styles:\['trip-experience\.css','trip-replay\.css'\],scripts:\['trip-context\.js','trip-analytics\.js','trip-experience\.js','trip-replay\.js'\]\}/);
-  assert.match(source, /summary:\{styles:\['trip-experience\.css','trip-replay\.css'\],scripts:\['trip-context\.js','trip-analytics\.js','trip-experience\.js','trip-replay\.js'\]\}/);
+  assert.match(source, /memories:\{styles:\['trip-experience\.css','trip-replay\.css'\],scripts:\['trip-context\.js','trip-analytics\.js','currency-metadata\.js','trip-experience\.js','trip-replay\.js'\]\}/);
+  assert.match(source, /summary:\{styles:\['trip-experience\.css','trip-replay\.css'\],scripts:\['trip-context\.js','trip-analytics\.js','currency-metadata\.js','trip-experience\.js','trip-replay\.js'\]\}/);
   assert.match(source, /baseStyles=\[[^\]]*'ai-assistant\.css'/);
-  assert.match(source, /assistant:\{styles:\['smart-hub\.css'\],scripts:\['settings-preferences\.js','voice-providers\.js','mate-voice\.js','trip-context\.js','ai-assistant\.js','smart-hub\.js'\]\}/);
+  assert.match(source, /assistant:\{styles:\['ai-assistant\.css','smart-hub\.css'\],scripts:\['settings-preferences\.js','voice-providers\.js','mate-voice\.js','trip-context\.js','ai-assistant\.js','smart-hub\.js'\]\}/);
   assert.match(source, /account:\{styles:\['profile-wizard\.css','security-center\.css','admin-center\.css'\],scripts:\['settings-preferences\.js','voice-providers\.js','mate-voice\.js','learned-preferences\.js','learned-profile\.js','learned-profile-ui\.js','profile-wizard\.js','security-center\.js','admin-center\.js'\]\}/);
   assert.doesNotMatch(source, /scheduleIdleFeature\('assistant'/);
   assert.doesNotMatch(source, /scheduleIdleFeature\('account',4200\)/);
@@ -159,7 +159,7 @@ test('successful feature readiness is memoized without blocking failure retries'
 test('failed dynamic assets are evicted and do not announce a ready feature', () => {
   const source = fs.readFileSync(path.join(root, 'assets/app.js'), 'utf8');
   assert.match(source, /style\.onerror=function\(\)\{[^}]*style\.remove\(\);delete loadedStyles\[file\];resolve\(false\)/);
-  assert.match(source, /script\.onerror=function\(\)\{[^}]*script\.remove\(\);delete loadedScripts\[file\];resolve\(false\)/);
+  assert.match(source, /script\.onerror=function\(\)\{[^}]*script\.remove\(\);delete loadedScripts\[key\];resolve\(false\)/);
   assert.match(source, /if\(results\.some\(function\(result\)\{return result===false\}\)\)return false/);
   assert.match(source, /if\(ready===false\)return false;[\s\S]*travelmate:feature-ready/);
   assert.match(source, /loadFeature\('about'\)\.then\(function\(ready\)\{if\(ready===false\)return;button\.removeAttribute\('data-lazy-about'\)/);
@@ -245,7 +245,7 @@ test('currency rates prefer browser-compatible providers before the legacy Frank
 
 
 test('fresh cached currency rates skip a redundant network refresh', () => {
-  assert.match(tripExperience, /renderCurrency\(\); renderCurrencyConverter\(\); return; \}/);
+  assert.match(tripExperience, /if \(cached && Date\.now\(\) - cached\.savedAt < 43200000 && !rateIsStale\(ratePublishedAt\(cached\.date\), Date\.now\(\)\)\) \{\s*return present\(cached, false\);/);
 });
 
 
@@ -320,7 +320,7 @@ test('auto planner coalesces mutation enhancement work into one animation frame'
 
 test('service worker clones responses before returning them and keeps cache writes alive', () => {
   assert.match(serviceWorker, /function persistResponse\(event,request,response\)/);
-  assert.match(serviceWorker, /const copy=response\.clone\(\);\s*const task=caches\.open\(CACHE_NAME\)\.then\(cache=>cache\.put\(request,copy\)\)/);
+  assert.match(serviceWorker, /const copy=response\.clone\(\);\s*(?:\/\/[^\n]*\n\s*)?const task=caches\.open\(CACHE_NAME\)\.then\(cache=>cache\.put\(request,copy\)\)/);
   assert.match(serviceWorker, /event\.waitUntil\(task\)/);
   assert.match(serviceWorker, /persistResponse\(event,request,response\)/);
 });

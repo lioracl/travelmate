@@ -579,15 +579,25 @@
     var euros = amount / rate;
     return Number.isFinite(euros) ? euros : null;
   }
+  function budgetEditorDisplay(euros) {
+    if (typeof euros !== 'number' || !Number.isFinite(euros) || euros < 0) return '';
+    if (state.localCurrency === 'EUR' || euros === 0) return euros;
+    var rawRate = state.rates?.[state.localCurrency];
+    if (typeof rawRate !== 'number' && (typeof rawRate !== 'string' || !rawRate.trim())) return '';
+    var rate = Number(rawRate), value = euros * rate;
+    // Never prefill a local amount with an EUR fallback or an unusable quote.
+    return rate > 0 && Number.isFinite(value) && value > 0 && budgetEditorEuros(value) !== null ? value : '';
+  }
+
   function createTotalBudgetEditor() {
     var section = document.getElementById('budget'); var hero = section && section.querySelector('.budget-hero');
     if (!hero || hero.querySelector('[data-total-budget-form]')) return;
     var form = document.createElement('form'); form.className = 'total-budget-editor'; form.dataset.totalBudgetForm = '';
-    form.innerHTML = '<label><span>עריכת התקציב הכולל</span><div><b>' + escapeHtml(state.localCurrency) + '</b><input name="total" type="number" min="0" step="1" inputmode="decimal" required><button type="submit"><i class="fa-solid fa-check"></i> שמירה</button></div><small>התקציב הוא מסגרת בלבד. הגרפים יישארו ריקים עד שתזין הוצאה בפועל.</small></label>';
+    form.innerHTML = '<label><span>עריכת התקציב הכולל</span><div><b>' + escapeHtml(state.localCurrency) + '</b><input name="total" type="number" min="0" step="any" inputmode="decimal" required><button type="submit"><i class="fa-solid fa-check"></i> שמירה</button></div><small>התקציב הוא מסגרת בלבד. הגרפים יישארו ריקים עד שתזין הוצאה בפועל.</small></label>';
     var modePicker = document.createElement('fieldset'); modePicker.className = 'budget-limit-mode';
     modePicker.innerHTML = '<legend>\u05e1\u05d5\u05d2 \u05d4\u05ea\u05e7\u05e6\u05d9\u05d1</legend><label><input type="radio" name="budgetMode" value="limited"><span><i class="fa-solid fa-wallet"></i><b>\u05ea\u05e7\u05e6\u05d9\u05d1 \u05de\u05d5\u05d2\u05d3\u05e8</b><small>\u05de\u05e2\u05e7\u05d1 \u05d0\u05d7\u05e8 \u05d1\u05d9\u05e6\u05d5\u05e2 \u05de\u05d5\u05dc \u05e1\u05db\u05d5\u05dd \u05d9\u05e2\u05d3</small></span></label><label><input type="radio" name="budgetMode" value="unlimited"><span><i class="fa-solid fa-infinity"></i><b>\u05dc\u05dc\u05d0 \u05d4\u05d2\u05d1\u05dc\u05d4</b><small>\u05d4\u05e1\u05db\u05d5\u05dd \u05d4\u05de\u05e6\u05d8\u05d1\u05e8 \u05e2\u05d5\u05dc\u05d4 \u05e2\u05dd \u05db\u05dc \u05d4\u05d5\u05e6\u05d0\u05d4</small></span></label>';
     form.prepend(modePicker);
-    var euros = experienceBudgetDeclared(state.trip) ? Number(state.trip.budget) : Number(state.trip.budget || inferBudget()); form.total.value = Math.round(state.localCurrency === 'EUR' ? euros : localFromEuros(euros));
+    var euros = experienceBudgetDeclared(state.trip) ? Number(state.trip.budget) : Number(state.trip.budget || inferBudget()); form.total.value = budgetEditorDisplay(euros);
     var settingsToggle = document.createElement('button'); settingsToggle.type = 'button'; settingsToggle.className = 'budget-settings-toggle'; settingsToggle.innerHTML = '<i class="fa-solid fa-sliders"></i><span>הגדרות תקציב</span><i class="fa-solid fa-chevron-down"></i>';
     var compactBudget = Boolean(window.matchMedia && window.matchMedia('(max-width:620px)').matches); form.hidden = compactBudget; settingsToggle.hidden = !compactBudget; settingsToggle.setAttribute('aria-expanded', String(!compactBudget)); settingsToggle.onclick = function () { form.hidden = !form.hidden; settingsToggle.setAttribute('aria-expanded', String(!form.hidden)); settingsToggle.classList.toggle('open', !form.hidden); if (!form.hidden) form.querySelector('input:not([type="radio"])').focus(); };
     hero.append(settingsToggle, form);
@@ -674,7 +684,7 @@
       } catch (error) { reject(error); }
     };
   }
-  function updateTotalBudgetEditor() { var form = document.querySelector('[data-total-budget-form]'); if (!form || document.activeElement === form.total) return; if (form.elements.budgetMode) form.elements.budgetMode.value = state.budgetUnlimited ? 'unlimited' : 'limited'; form.classList.toggle('is-unlimited', state.budgetUnlimited); form.total.disabled = state.budgetUnlimited; form.total.required = !state.budgetUnlimited; var euros = Number(state.trip && state.trip.budget || 0); var value = state.localCurrency === 'EUR' ? euros : localFromEuros(euros); if (experienceBudgetDeclared(state.trip) || value || !form.total.value) form.total.value = Math.round(value || euros); }
+  function updateTotalBudgetEditor() { var form = document.querySelector('[data-total-budget-form]'); if (!form || document.activeElement === form.total) return; if (form.elements.budgetMode) form.elements.budgetMode.value = state.budgetUnlimited ? 'unlimited' : 'limited'; form.classList.toggle('is-unlimited', state.budgetUnlimited); form.total.disabled = state.budgetUnlimited; form.total.required = !state.budgetUnlimited; var euros = Number(state.trip && state.trip.budget || 0); var value = budgetEditorDisplay(euros); if (value === '' || experienceBudgetDeclared(state.trip) || value || !form.total.value) form.total.value = value; }
 
   function createCurrencyConverter() {
     var section = document.getElementById('budget'); if (!section || section.querySelector('[data-currency-converter]')) return;
@@ -1704,7 +1714,7 @@
     mirrorNames.forEach(function (name) { writeJson(storageKey(name), mirrors[name]); });
     if (legacyBudget) document.querySelectorAll('[data-budget]').forEach(function (node) { node.dataset.euroAmount = String(Number(incoming.budget || 0)); });
     document.querySelectorAll('[data-currency-insight]').forEach(function (node) { node.dataset.euros = String(Number(incoming.budget || 0)); });
-    var budgetForm = document.querySelector('[data-total-budget-form]'); if (budgetForm) budgetForm.total.value = Math.round(state.localCurrency === 'EUR' ? Number(incoming.budget || 0) : localFromEuros(incoming.budget));
+    var budgetForm = document.querySelector('[data-total-budget-form]'); if (budgetForm) budgetForm.total.value = budgetEditorDisplay(Number(incoming.budget || 0));
     renderLocalBudgetTotals();
     renderCurrency(); renderExpenseList(); renderBudgetColumns(); renderMemories(); renderAlbumActions(); renderSummary(); renderBudgetCharts();
     var albumForm = document.querySelector('[data-album-form]'); if (albumForm) albumForm.url.value = state.albumUrl;
