@@ -13,10 +13,13 @@ test('skip links target focusable main content on every entry point', () => {
   });
 });
 
-test('Navo restores launcher focus before history-backed close', () => {
+test('Mate restores eligible launcher focus after history-backed close', () => {
   const source = read('assets/ai-assistant.js');
   assert.match(source, /history\.back\(\);/);
-  assert.match(source, /requestAnimationFrame\(function \(\) \{ if \(document\.contains\(ui\.orb\)\) ui\.orb\.focus\(\); \}\)/);
+  assert.match(source, /popstate[\s\S]*?if \(state\.open && !\(history\.state && history\.state\.travelMateOverlay === 'ai'\)\) \{ setOpen\(false, true\); \}/);
+  assert.match(source, /else \{ unlockPageScroll\(\); if \(document\.contains\(ui\.orb\)\) restoreNativeFocus\(\); \}/);
+  assert.match(source, /token!==mateOpenToken[\s\S]*state\.open\|\|!ui\.panel\.hidden/);
+  assert.match(source, /if\(eligible\(ui\.orb\)\)ui\.orb\.focus\(\)/);
 });
 
 

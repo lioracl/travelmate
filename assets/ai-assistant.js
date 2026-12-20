@@ -760,11 +760,20 @@
     var token=mateOpenToken,generation=state.lifecycleGeneration,owner=lifecycleUserId,route=location.href,target=nativeOpenTrigger;
     Promise.resolve().then(function(){
       if(token!==mateOpenToken||generation!==state.lifecycleGeneration||owner!==lifecycleUserId||route!==location.href||state.open||!ui.panel.hidden)return;
-      if(target&&target!==document.body&&target!==document.documentElement&&target.isConnected&&target.getClientRects().length){
+      var other = document.activeElement?.closest?.('[aria-modal="true"],dialog[open]');
+      if (other && other !== ui.panel && !ui.panel.contains(other) &&
+          !other.closest('[hidden],[inert],[aria-hidden="true"],.modal-backdrop:not(.open)') &&
+          other.getClientRects().length && getComputedStyle(other).visibility === 'visible') return;
+      function eligible(node) {
+        return node && node !== document.body && node !== document.documentElement && node.isConnected &&
+          !node.matches?.(':disabled') && !node.closest?.('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') &&
+          node.getClientRects().length && (typeof getComputedStyle !== 'function' || getComputedStyle(node).visibility === 'visible');
+      }
+      if(eligible(target)){
         target.focus();
         if(document.activeElement===target)return;
       }
-      if(ui.orb&&ui.orb.isConnected&&ui.orb.getClientRects().length)ui.orb.focus();
+      if(eligible(ui.orb))ui.orb.focus();
     });
   }
   function setOpen(open, fromHistory, admit) {
