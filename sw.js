@@ -190,9 +190,6 @@ async function networkFirst(request,event,ignoreSearch){
   }
 }
 async function cacheFirstVersioned(request,event){
-  const hit=await caches.match(request,{cacheName:CACHE_NAME});
-  if(hit)return hit;
-
   const url=new URL(request.url);
   const version=url.searchParams.get('v')||'';
   const assetBase=new URL('./assets/',self.location.href);
@@ -201,7 +198,14 @@ async function cacheFirstVersioned(request,event){
       /^[a-z0-9_.-]+\.(?:js|css)$/i.test(url.pathname.slice(assetBase.pathname.length))){
     const prior=await caches.match(request,{cacheName:RELEASE_CACHE_PREFIX+version});
     if(prior)return prior;
+    // The origin serves the current deployment, not an immutable old build.
+    // Never label new executable bytes (or a current-cache alias) as an older SHA.
+    return new Response('Requested build is no longer cached. Refresh TravelMate.',{
+      status:503,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'}
+    });
   }
+  const hit=await caches.match(request,{cacheName:CACHE_NAME});
+  if(hit)return hit;
   const response=await fetch(request,{cache:'no-store'});
   persistResponse(event,request,response);
   return response;

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 
 const root = path.resolve(__dirname, '..');
 const htmlEntries = [
@@ -12,6 +13,14 @@ const htmlEntries = [
   'trip/italy-2028/index.html',
   'trip/japan-2027/index.html'
 ];
+
+function localAssetPath(dir, ref) {
+  const resolved = fileURLToPath(new URL(ref, pathToFileURL(dir + path.sep)));
+  const relative = path.relative(root, resolved);
+  assert.ok(relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative),
+    'asset reference escapes repository: ' + ref);
+  return resolved;
+}
 
 function localAssetRefs(source) {
   return [...source.matchAll(/(?:src|href)=["']([^"'#]+)["']/g)]
@@ -32,7 +41,7 @@ test('entry points reference existing local assets and one cache version', () =>
 
     for (const ref of localAssetRefs(source)) {
       const [pathname, query = ''] = ref.split('?');
-      assert.ok(fs.existsSync(path.resolve(dir, pathname)), entry + ' missing asset: ' + ref);
+      assert.ok(fs.existsSync(localAssetPath(dir, pathname)), entry + ' missing asset: ' + ref);
       const version = new URLSearchParams(query).get('v');
       if (version) versions.add(version);
     }
@@ -46,7 +55,7 @@ test('service-worker core paths all exist', () => {
   const paths = [...sw.matchAll(/'\.\/([^']+)'/g)].map((match) => match[1]);
   assert.ok(paths.length > 0, 'service worker core path list is empty');
   for (const item of paths) {
-    assert.ok(fs.existsSync(path.join(root, item)), 'service worker missing core path: ' + item);
+    assert.ok(fs.existsSync(localAssetPath(root, item)), 'service worker missing core path: ' + item);
   }
 });
 
@@ -78,4 +87,13 @@ test('every entry point exposes PWA metadata without waiting for lazy features',
     assert.match(source, /<meta name="theme-color" content="#12383F">/);
     assert.match(source, /<link rel="manifest" href="(?:\.\.\/\.\.\/)?manifest\.webmanifest">/);
   }
+});
+
+test('URL-encoded local paths resolve to their real filename without accepting absent assets or escape paths', () => {
+  const encoded = 'assets/vendor/rubik/2.300-8b0a1d0f5983/Rubik%5Bwght%5D.ttf';
+  const decoded = localAssetPath(root, encoded);
+  assert.equal(path.basename(decoded), 'Rubik[wght].ttf');
+  assert.ok(fs.existsSync(decoded));
+  assert.equal(fs.existsSync(localAssetPath(root, encoded.replace('wght', 'missing'))), false);
+  assert.throws(() => localAssetPath(root, '../outside.txt'), /escapes repository/);
 });
