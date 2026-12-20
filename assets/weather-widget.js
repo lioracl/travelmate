@@ -349,7 +349,14 @@
       if (cachedForecast) return cachedForecast;
       throw new Error('forecast-offline-unavailable');
     }
-    if (!force && cachedForecast && Array.isArray(cached.data.hourly?.time) &&
+    // A legacy or partial hourly cache is display-only fallback, not fresh routing evidence.
+    var hourlyCache = cachedForecast && cached.data.hourly;
+    var hourlyComplete = Array.isArray(hourlyCache?.time) && hourlyCache.time.length > 0 &&
+      hourlyCache.time.every(function (time) { return typeof time === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time); }) &&
+      ['weather_code','precipitation_probability','temperature_2m','wind_speed_10m'].every(function (key) {
+        return Array.isArray(hourlyCache[key]) && hourlyCache[key].length === hourlyCache.time.length;
+      });
+    if (!force && cachedForecast && hourlyComplete &&
         Number.isFinite(cachedForecast.retrievedAt) && age >= 0 && age < forecastCacheLifetime) return cachedForecast;
     var fields = 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,uv_index_max';
     var current = 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day';
