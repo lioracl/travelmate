@@ -502,3 +502,86 @@ test('L3 • 10 the visible count remains part of the accessible command name',(
  more.click();f.chip('shopping').click();more.click();
  assert.ok(more['aria-label'].includes(more.children.at(-1).textContent));
 });
+
+function lazyPlaces({initial=false,cache=false,mounted=false}={}){
+ const observed=[],localObservers=[],nodes=[],lookups=[],effects=[];
+ const window={addEventListener(){},dispatchEvent(e){effects.push(e.type);}};
+ function element(){
+  const queries=new Map();
+  return {nodeType:1,isConnected:true,dataset:{},style:{},value:'',classList:{toggle(){},add(){},remove(){},contains:()=>false},
+   querySelector(k){if(!queries.has(k))queries.set(k,element());return queries.get(k);},
+   querySelectorAll(){return [];},setAttribute(k,v){this[k]=v;},toggleAttribute(){},listeners:[],
+   append(){},appendChild(){},insertAdjacentElement(){},insertAdjacentHTML(){},before(){},after(){},
+   replaceChildren(){},addEventListener(k){this.listeners.push(k);},matches:()=>false,closest(){return null;}};
+ }
+ const doc={nodeType:9,currentScript:{dataset:{travelmateNearbyCacheOnly:String(cache)}},documentElement:element(),
+  getElementById:()=>null,querySelectorAll(k){lookups.push(k);return nodes;},createElement:element,
+  querySelector:k=>{lookups.push(k);return nodes.find(n=>!k.includes('initialized') || n.dataset.nearbyInitialized==='true')||null;}};
+ function panel(isConnected=true,missing=''){
+  const n=element();n.isConnected=isConnected;n.missing=missing;n.matches=k=>k==='[data-nearby-places]';
+  const select=n.querySelector.bind(n);
+  n.querySelector=k=>n.missing && k==='[data-nearby-'+n.missing+']'?null:select(k);
+  n.closest=k=>n.matches(k)?n:null;
+  n.ownerDocument=doc;n.firstElementChild=element();
+  if(isConnected)nodes.push(n);return n;
+ }
+ if(initial){const p=panel();if(mounted)p.dataset.nearbyInitialized='true';}
+ class Observer{
+  constructor(cb){this.update=cb;}
+  observe(root){this.root=root;(root===doc.documentElement?observed:localObservers).push(this);}
+  disconnect(){this.stopped=true;}
+ }
+ function add(target,...addedNodes){
+  observed.forEach(o=>{if(!o.stopped)o.update([{target,addedNodes}]);});
+ }
+ const env={window,document:doc,MutationObserver:Observer,navigator:{onLine:false},
+  CustomEvent:class{constructor(type){this.type=type;}},location:{pathname:'/trip/italy-2028/',search:'?id=one'},
+  URL,URLSearchParams,fetch(){assert.fail('no network');}};
+ vm.runInNewContext(read('assets/nearby.js'),env);
+ return {window,doc,nodes,panel,add,element,observed,localObservers,lookups,effects};
+}
+test('L4 • delayed Places does not bind a removed subtree instead of the live panel',()=>{
+ const h=lazyPlaces(),lost=h.panel(false);
+ h.add(h.doc.documentElement,lost);
+ assert.equal(lost.dataset.nearbyInitialized,undefined);assert.equal(h.observed[0].stopped,undefined);
+ const current=h.panel();h.add(h.doc.documentElement,current);
+ assert.equal(current.dataset.nearbyInitialized,'true');assert.equal(h.observed[0].stopped,true);
+ assert.equal(current.listeners.filter(n=>n==='nearby:search').length,1);
+});
+for(const missing of ['category','map-shell','map-button','status','results','radius','search','map-search','map','map-hint']){
+ test('L4 • wait for all mounted controls and initialize exactly once: '+missing,()=>{
+  const h=lazyPlaces(),p=h.panel(true,missing);
+  h.add(h.doc.documentElement,p);
+  assert.equal(p.dataset.nearbyInitialized,undefined);assert.equal(p.listeners.length,0);
+  const controls=h.element();controls.closest=k=>p.closest(k);
+  p.missing='';h.add(controls,h.element(),h.element());
+  assert.equal(p.dataset.nearbyInitialized,'true');assert.equal(h.observed[0].stopped,true);
+  assert.equal(h.window.TravelMateNearby.init(h.doc),0);
+  assert.equal(p.listeners.filter(k=>k==='nearby:search').length,1);
+ });
+}
+test('L4 • cache-only script never searches the document, mounts a panel or installs an observer',()=>{
+ const h=lazyPlaces({initial:true,cache:true});
+ assert.equal(h.nodes[0].dataset.nearbyInitialized,undefined);
+ assert.equal(h.lookups.length,0);assert.equal(h.observed.length,0);
+ assert.equal(typeof h.window.TravelMateNearby.readDestinationCache,'function');
+});
+test('L4 • existing panel and a previously bound panel do not need a document-wide observer',()=>{
+ for(const mounted of [false,true]){
+  const h=lazyPlaces({initial:true,mounted});
+  assert.equal(h.nodes[0].dataset.nearbyInitialized,'true');assert.equal(h.observed.length,0);
+  assert.equal(h.localObservers.length,mounted?0:1);
+  if(!mounted)assert.equal(h.localObservers[0].root,h.nodes[0].querySelector('[data-nearby-status]'));
+  assert.equal(h.nodes[0].listeners.filter(n=>n==='nearby:search').length,mounted?0:1);
+ }
+});
+
+test('L4 • explicit local init racing the delayed observer retires its document listener and keeps status updates',()=>{
+ const h=lazyPlaces(),panel=h.panel();
+ assert.equal(h.window.TravelMateNearby.init(panel),1);
+ h.add(h.doc.documentElement,panel);
+ assert.equal(h.observed[0].stopped,true);
+ assert.equal(h.localObservers.length,1);const status=panel.querySelector('[data-nearby-status]');
+ status.textContent='נמצא מקום אחד';h.localObservers[0].update();assert.equal(status.dataset.state,'success');
+ assert.equal(panel.listeners.filter(n=>n==='nearby:search').length,1);
+});

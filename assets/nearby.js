@@ -500,8 +500,12 @@
   }
 
   function initNearbyPanel(panel) {
-    if (!panel || panel.dataset.nearbyInitialized === 'true') return;
-    if (!panel.querySelector('[data-nearby-category]') || !panel.querySelector('[data-nearby-map-shell]')) return;
+    if (!panel || panel.isConnected===false || (panel.ownerDocument && panel.ownerDocument!==document) ||
+        panel.dataset.nearbyInitialized === 'true') return;
+    // The category and map container can arrive before their children. Do not
+    // replace fields or install listeners until the whole local surface exists.
+    if (!['category','map-shell','map-button','map','map-search','map-hint','radius','status','results','search']
+        .every(key=>panel.querySelector('[data-nearby-'+key+']'))) return;
     panel.dataset.nearbyInitialized = 'true';
     panel.dataset.categoryRegistryCount = String(categoryRegistry.length);
     var controls=enhanceSearchControls(panel),gpsButton=panel.querySelector('[data-nearby-search]'),mapButton=panel.querySelector('[data-nearby-map-button]'),radiusSelect=panel.querySelector('[data-nearby-radius]'),mapShell=panel.querySelector('[data-nearby-map-shell]'),mapElement=panel.querySelector('[data-nearby-map]'),mapSearch=panel.querySelector('[data-nearby-map-search]'),mapHint=panel.querySelector('[data-nearby-map-hint]'),status=panel.querySelector('[data-nearby-status]'),results=panel.querySelector('[data-nearby-results]'),resultsRegion=document.createElement('section'),freeForm=controls.form,placeNameSearchInput=freeForm.querySelector('[data-nearby-place-name-input]'),categorySelect=panel.querySelector('[data-nearby-category]'),initialCategory=categoryByKey[categorySelect.value]&&categorySelect.value!=='all'?categorySelect.value:'',selectedCategoryKeys=initialCategory?[initialCategory]:[],selectedSearchMode='destination',searchLocationContext={type:'destination',label:panel.dataset.destinationName||'עיר היעד',point:null},map,centerMarker,userMarker,poiMarkers=[],selectedPoint,lastPoint,lastGps,searchSequence=0,destinationSequence=0,gpsRequestPending=false,currentSearchController,currentPlaces=[],manualMode=false,manualSelectionSequence=0,detailSelectionSequence=0;
@@ -710,15 +714,28 @@
     return initialized;
   }
   var cacheOnly = document.currentScript?.dataset.travelmateNearbyCacheOnly==='true';
-  if (!cacheOnly && !initNearbyPanels(document)) {
-    var nearbyInitObserver = new MutationObserver(function (mutations) {
-      var initialized = 0;
-      mutations.forEach(function (mutation) {
-        mutation.addedNodes.forEach(function (node) { initialized += initNearbyPanels(node); });
+  if (!cacheOnly) {
+    var nearbyInitializedCount = initNearbyPanels(document);
+    if (!nearbyInitializedCount) {
+      var nearbyInitObserver = new MutationObserver(function (mutations) {
+        var initialized = 0;
+        var pending = new Set();
+        mutations.forEach(function (mutation) {
+          if (!mutation.addedNodes.length) return;
+          var panel=mutation.target.closest?.('[data-nearby-places]');
+          if (panel) pending.add(panel);
+          mutation.addedNodes.forEach(function (node) {
+            if(node.isConnected!==false) initialized += initNearbyPanels(node);
+          });
+        });
+        pending.forEach(function (panel) {
+          if (initNearbyPanel(panel)) initialized++;
+        });
+        if (initialized) nearbyInitObserver.disconnect();
       });
-      if (initialized) nearbyInitObserver.disconnect();
-    });
-    nearbyInitObserver.observe(document.documentElement, { childList: true, subtree: true });
+      if (!document.querySelector?.('[data-nearby-places][data-nearby-initialized="true"]'))
+        nearbyInitObserver.observe(document.documentElement, { childList: true, subtree: true });
+    }
   }
   function destinationQuery(point, category, radius, term) {
     if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lon) ||
@@ -760,7 +777,11 @@
     categories: categoryRegistry,
     readDestinationCache:readDestinationCache,
     lookupDestination:lookupDestination,
-    init: initNearbyPanels,
+    init: function(root) {
+      var initialized = initNearbyPanels(root);
+      if (initialized && nearbyInitObserver) nearbyInitObserver.disconnect();
+      return initialized;
+    },
     resolveMedia: function (place) { return enrichWikidata(Object.assign({}, place || {})); },
     invalidateMedia: function (place) { var key = place && (place.id || place.wikidata || place.wikipedia || place.wikipediaUrl || place.name); if (key) placeMediaCache.delete(key); }
   };
