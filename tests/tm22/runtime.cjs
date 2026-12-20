@@ -129,12 +129,12 @@ async function runtime(t,server=ledger(),options={}) {
   win.window=win;
   const ctx=vm.createContext(win);
   function load(rel){vm.runInContext(read(rel),ctx,{filename:rel});}
-  if(options.observeSaveChains){
+  if(options.observeSyncQueues){
     const cloudSource=read('assets/cloud-sync.js');
     const exportMarker='  window.TravelMateCloud = {';
     assert.equal(cloudSource.split(exportMarker).length,2);
     vm.runInContext(cloudSource.replace(exportMarker,
-      '  window.readSaveChainCount = function () { return saveChains.size; };\n'+exportMarker),ctx,{filename:'assets/cloud-sync.js'});
+      '  window.readSyncQueueCounts = function () { return {saves:saveChains.size,full:fullSyncPromises.size}; };\n'+exportMarker),ctx,{filename:'assets/cloud-sync.js'});
   } else {
     load('assets/cloud-sync.js');
   }

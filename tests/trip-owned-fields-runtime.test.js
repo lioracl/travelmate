@@ -1,4 +1,5 @@
 'use strict';
+const {runtime:authorizedRuntime,ledger,trip}=require('./tm22/runtime.cjs');
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function runtime(){
  const storage=new Map([['travelmate-active-user','owner'],['travelmate-trips',JSON.stringify([{id:'trip',ownerId:'owner',activities:[{id:'a',title:'OLD',time:'10:00'}],savedPlaces:[],budget:1000,expenses:[],memories:[]}])]]);
@@ -8,17 +9,42 @@ function runtime(){
 }
 const copy=value=>JSON.parse(JSON.stringify(value));
 function save(store,draft,baseline,fields){return store.saveTripFields(draft,baseline,fields,{userId:'owner'});}
-test('Budget save preserves newer Plan and Memories fields',()=>{
- const {store}=runtime(),baseline=copy(store.getTrip('trip')),draft=copy(baseline);
- store.updateTrip('trip',t=>{t.activities[0].title='NEW';t.memories=[{id:'m',note:'new memory'}];return t});draft.budget=500;
- const saved=save(store,draft,baseline,['budget','memories','expenses']);
- assert.equal(saved.activities[0].title,'NEW');assert.equal(saved.memories[0].note,'new memory');assert.equal(saved.budget,500);
+async function projectedTrip(t) {
+ const original=trip('owned-fields','A',{memories:[]});
+ const c=await authorizedRuntime(t,ledger([original]));
+ await c.cloud.syncLocalTrips();
+ return {c,original,baseline:c.disk(original.id)};
+}
+test('Budget save preserves newer Plan and Memories fields',async t=>{
+ const {c,original,baseline}=await projectedTrip(t);
+ const remote={...original,activities:[{...original.activities[0],title:'NEW'}],memories:[{id:'m',note:'new memory'}]};
+ c.server.set(remote,5);
+ await c.cloud.syncLocalTrips();
+ assert.equal(c.disk(original.id).cloudRevision,5);
+ const saved=await c.store.saveTripFields({...baseline,budget:500},baseline,['budget','memories','expenses'],{
+   userId:'A',generation:c.cloud.currentIdentityGeneration(),delay:90000
+ });
+ assert.equal(saved.activities[0].title,'NEW');
+ assert.equal(saved.memories[0].note,'new memory');
+ assert.equal(saved.budget,500);
+ assert.deepEqual(c.backup(original.id),c.disk(original.id));
 });
-test('Memories save preserves newer Budget and Plan',()=>{
- const {store}=runtime(),baseline=copy(store.getTrip('trip')),draft=copy(baseline);
- store.updateTrip('trip',t=>{t.budget=700;t.expenses=[{id:'e',amount:5}];t.activities[0].title='NEW';return t});draft.memories.push({id:'m',note:'memory'});
- const saved=save(store,draft,baseline,['budget','expenses','memories']);assert.equal(saved.budget,700);assert.equal(saved.expenses[0].amount,5);assert.equal(saved.activities[0].title,'NEW');assert.equal(saved.memories.length,1);
+test('Memories save preserves newer Budget and Plan',async t=>{
+ const {c,original,baseline}=await projectedTrip(t);
+ c.server.set({...original,activities:[{...original.activities[0],title:'NEW'}],budget:700,expenses:[{id:'e',amount:5}]},5);
+ await c.cloud.syncLocalTrips();
+ assert.equal(c.disk(original.id).cloudRevision,5);
+ const saved=await c.store.saveTripFields({...baseline,memories:[{id:'m',note:'memory'}]},baseline,['budget','expenses','memories'],{
+   userId:'A',generation:c.cloud.currentIdentityGeneration(),delay:90000
+ });
+ assert.equal(saved.budget,700);
+ assert.equal(saved.expenses[0].amount,5);
+ assert.equal(saved.activities[0].title,'NEW');
+ assert.equal(saved.memories.length,1);
+ assert.equal(saved.memories[0].note,'memory');
+ assert.deepEqual(c.backup(original.id),c.disk(original.id));
 });
+
 test('retained Plan patches an edited field and preserves realtime record edits/additions',()=>{
  const {store}=runtime(),baseline=copy(store.getTrip('trip')),draft=copy(baseline);
  store.updateTrip('trip',t=>{t.activities=[{id:'a',title:'NEW',time:'10:00'},{id:'b',title:'remote'}];t.budget=800;return t});draft.activities[0].time='11:00';

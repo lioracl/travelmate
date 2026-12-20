@@ -1,3 +1,4 @@
+const {openBudget,settle}=require('./tm22/budget-runtime.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -135,12 +136,20 @@ test('actual submit records input through canonical store and cloud queue stub',
   h.window.harness.refresh({ userId: 'A', trip: saved });
   assert.deepEqual(JSON.parse(JSON.stringify(h.state.trip.budgetFx)), saved.budgetFx);
 });
-test('actual EUR submit persists identity offline via canonical fallback', () => {
-  const h = editorHarness('EUR', false); h.submit('limited', '125');
-  assert.equal(h.roundtrip().budget, 125);
-  assert.equal(h.roundtrip().budgetFx.source, 'identity');
-  assert.equal(h.roundtrip().budgetFx.eurToEnteredCurrencyRate, 1);
+test('actual EUR submit persists identity offline via canonical fallback', async t => {
+  const h=await openBudget(t,{row:{budgetCurrency:'EUR'},quote:null,offline:true});
+  h.configure(125);
+  await h.submit();
+  await settle();
+  const saved=h.disk();
+  assert.equal(saved.budget,125,h.status());
+  assert.equal(saved.budgetFx.source,'identity');
+  assert.equal(saved.budgetFx.eurToEnteredCurrencyRate,1);
+  assert.equal(saved.budgetFx.rateDate,null);
+  assert.deepEqual(h.backup().budgetFx,saved.budgetFx);
+  assert.equal(h.server.writes.length,0);
 });
+
 test('actual unlimited submit preserves budget and provenance offline', () => {
   const h = editorHarness('CZK', false); h.submit('unlimited', '');
   assert.equal(h.roundtrip().budget, 500);
@@ -157,35 +166,24 @@ test('changed active account cannot mutate previous owner budget or metadata', (
   assert.equal(JSON.stringify(h.state.trip), before); assert.equal(h.queued.length, 0);
 });
 
-test('actual Cloud Sync RPC stub preserves budgetFx through save and remote canonical read', async () => {
-  const h = editorHarness();
-  Object.assign(h.state, { rates: { CZK: 25 }, rateSource: 'Controlled FX mock', rateDate: '2026-10-12' });
-  h.submit('limited', '250');
-  const trip = h.roundtrip(), data = new Map([['travelmate-active-user', 'A']]);
-  const localStorage = { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)), removeItem: k => data.delete(k) };
-  let sent;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'A' } } } }) },
-    rpc: async (name, args) => {
-      assert.equal(name, 'save_travel_trip');
-      sent = JSON.parse(JSON.stringify(args.p_trip));
-      return { data: [{ result_status: 'saved', result_revision: 1, result_updated_at: '2026-10-13' }] };
-    },
-    from: () => ({ select() { return this; }, eq() { return this; }, order() { return this; }, async limit() {
-      return { data: [{ id: 'same', user_id: 'A', budget: sent.budget, payload: sent, revision: 2, updated_at: '2026-10-14' }] };
-    } })
-  };
-  const window = { __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../assets/cloud-sync.js'), 'utf8'), {
-    window, localStorage, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    document: {}, console, setTimeout, clearTimeout, AbortController, CustomEvent: function () {}
-  });
-  await window.TravelMateCloud.saveTrip(trip, 'A');
-  assert.deepEqual(sent.budgetFx, trip.budgetFx);
-  const remote = await window.TravelMateCloud.getTrip('same', 'A');
-  assert.deepEqual(JSON.parse(JSON.stringify(remote.budgetFx)), trip.budgetFx);
-  assert.equal(remote.budget, 10);
-  assert.equal(remote.budgetUnlimited, false);
+test('actual Cloud Sync RPC stub preserves budgetFx through save and remote canonical read', async t => {
+  const h=await openBudget(t);
+  h.configure(250);
+  await h.submit();
+  await settle();
+  const local=h.disk();
+  assert.equal(local.budget,10,h.status());
+  assert.equal(local.budgetFx.enteredAmount,250);
+  assert.equal(local.budgetUnlimited,false);
+  await h.cloud.syncLocalTrips();
+  const calls=h.server.calls.filter(call=>call.name==='wp_a_save_trip');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].args.p_owner_id,'A');
+  assert.deepEqual(calls[0].args.p_trip.budgetFx,local.budgetFx);
+  const remote=await h.cloud.getTrip('one','A');
+  assert.deepEqual(JSON.parse(JSON.stringify(remote.budgetFx)),local.budgetFx);
+  assert.equal(remote.budget,10);
+  assert.equal(remote.budgetUnlimited,false);
 });
 
 test('authorized collaborator can save a shared-owner budget in the loaded account context', () => {
