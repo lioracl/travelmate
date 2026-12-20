@@ -214,3 +214,136 @@ for(const when of ['before','in lock','undo'])test('B1 candidate journal after m
   }else assert.deepEqual(b.journal(),before);
   assert.equal(b.server.writes.length,0);
 });
+
+const calendar=require('../../assets/calendar-export.js');
+const place={id:'p',date:today,name:'שוק הלילה',time:'23:40',duration:45,scheduleMode:'planned',notes:'PRIVATE'};
+function calendarUI(extra={},options={}){
+  const {doc}=mount('06'),downloads=[],frames=[];
+  const model={trip:trip('one','A',{activities:[],savedPlaces:[copy(place)],...extra}),userId:'A',generation:3,epoch:1};
+  doc.body.dataset.screenId='06';doc.body.dataset.tripView='plan';
+  doc.addEventListener=doc.body.addEventListener.bind(doc.body);
+  const create=doc.createElement;
+  doc.createElement=tag=>{
+    const n=create(tag),query=n.querySelector.bind(n);
+    n.querySelector=s=>query(s.replace(' > ',' '));
+    return n;
+  };
+  const trigger=doc.createElement('button');doc.body.append(trigger);
+  const win={document:doc,TravelMatePlanner:{context:()=>copy(model)},TravelMateTripContext:{scheduleMode:x=>x.scheduleMode||'planned'},
+    TravelMateCalendarExport:{...calendar,...options},TravelMateCalendarExportUI:{download:events=>downloads.push(events)},
+    TravelMateHistory:{pushOverlay:(_,fn)=>frames.push(fn),closeOverlay(){}},addEventListener(){}};
+  const code=require('../tm22/runtime.cjs').read('assets/v121-plan-activity.js');
+  function source(begin,end){
+    const from=code.indexOf(begin),to=code.indexOf(end,from+begin.length);
+    assert.ok(from>=0&&to>from,begin);return code.slice(from,to);
+  }
+  const scope={window:win,document:doc,navigator:{onLine:false},AbortController,selectedDate:today,active:null,planHeaderSync:null};
+  require('node:vm').runInNewContext(source(' function el(', ' function savedPlacePicker(')+
+    source(' function uniquePlanRecord(', ' function linkedPlanPlace(')+
+    source(' function deriveCalendarItem(', ' function savedPlacePlanContext(')+
+    source(' function openTripCalendar(', ' var selectedDate='),scope);
+  const at=selector=>doc.querySelector(selector);
+  const button=label=>doc.querySelectorAll('button').find(n=>n.textContent===label);
+  const open=(direct=false)=>scope.openTripCalendar(trigger,direct);
+  return {doc,scope,at,button,open,downloads,model,back:()=>frames.at(-1)()};
+}
+test('B2 44 shows scheduled unlinked places on the correct calendar day before export (leap day)',async()=>{
+  const b=calendarUI();b.open();
+  assert.match(text(b.at('.v121-calendar-agenda')),/שוק הלילה/);
+  assert.doesNotMatch(text(b.at('.v121-calendar-agenda')),/אין פעילויות|PRIVATE/);
+  const selected=b.at('.v121-calendar-grid').querySelectorAll('button').find(x=>x.getAttribute('aria-pressed')==='true');
+  assert.ok(selected.hasAttribute('data-has-activities'));
+  assert.equal(b.at('.v121-calendar-agenda').querySelectorAll('button').length,0,'a place cannot use the activity editor');
+  const download=b.button('ייצוא ליומן');assert.ok(!download.disabled);download.click();
+  await until(()=>!b.button('הורדת קובץ ICS').disabled,'prepared ICS');
+  b.button('הורדת קובץ ICS').click();const [event]=b.downloads[0];
+  assert.equal(event.start,'20280229T234000');assert.equal(event.end,'20280301T002500');
+  assert.equal(event.uid,(await calendar.deriveEvent({id:'one'},{...place,id:JSON.stringify(['place','p'])})).uid);
+  assert.ok(!calendar.buildIcs(b.downloads[0]).includes('PRIVATE'));
+  b.back();assert.equal(b.doc.activeElement,b.button('ייצוא ליומן'));
+});
+test('B2 activities and scheduled places share chronological order, linked and flexible places stay excluded',()=>{
+  const b=calendarUI({activities:[{id:'a',title:'Late',date:today,time:'15:00',savedPlaceId:'link'}],
+    savedPlaces:[{...place,time:'10:00'},{...place,id:'link',name:'duplicate'},{...place,id:'flex',name:'Floating',scheduleMode:'flexible'}]});
+  b.open();const line=text(b.at('.v121-calendar-agenda'));
+  assert.match(line,/שוק הלילה.*Late/);assert.doesNotMatch(line,/duplicate|Floating/);
+  assert.equal(b.at('.v121-calendar-agenda').querySelectorAll('button').length,1);
+});
+test('B2 export cancels when dates no longer contain the selected day during async preparation',async()=>{
+  const gate=pause(),b=calendarUI({activities:entries(today,'A'),savedPlaces:[]},{async deriveEvent(...args){await gate.wait();return calendar.deriveEvent(...args);}});
+  b.open(true);await gate.started;b.model.trip.start=tomorrow;gate.resume();
+  await until(()=>!text(b.doc.body).includes('מכין את פרטי'),'preparation settled');
+  assert.ok(b.button('הורדת קובץ ICS').disabled);
+  b.button('הורדת קובץ ICS').click();assert.equal(b.downloads.length,0);
+  assert.match(text(b.doc.body),/השתנתה/);
+});
+test('B2 multiple rows with the same ICS identity do not silently overwrite each other',async()=>{
+  const b=calendarUI({activities:[{...place,id:'a',title:'first'},{...place,id:'a',title:'second',time:'13:10'}],savedPlaces:[]});
+  b.open(true);
+  await until(()=>!text(b.doc.body).includes('מכין את פרטי'),'export validation');
+  assert.ok(b.button('הורדת קובץ ICS').disabled);assert.ok(b.at('[data-wave-google-event]').disabled);
+  assert.match(text(b.doc.body),/כפול|זהות|מזהה/);
+  assert.equal(b.downloads.length,0);
+});
+test('B2 explicit offline ICS does not send data and rejects a changed day snapshot',async()=>{
+  const b=calendarUI({activities:[{...place,id:'p',title:'A',time:'01:00'}]});b.open(true);
+  await until(()=>!b.button('הורדת קובץ ICS').disabled,'ICS prepared');
+  assert.equal(b.downloads.length,0);assert.ok(b.button('Google Calendar').disabled);
+  b.button('הורדת קובץ ICS').click();
+  const events=b.downloads[0];
+  assert.equal(events.length,2);assert.notEqual(events[0].uid,events[1].uid);
+  assert.equal(events[0].uid,(await calendar.deriveEvent({id:'one'},b.model.trip.activities[0])).uid);
+  b.model.trip.savedPlaces[0].time='21:00';b.button('הורדת קובץ ICS').click();
+  assert.equal(b.downloads.length,1);assert.ok(b.button('הורדת קובץ ICS').disabled);
+});
+
+test('B2 foreign rows are absent in both agenda and local calendar, not exported or named',async()=>{
+  const b=calendarUI({activities:[{...place,title:'private-other',ownerId:'B'}],
+    savedPlaces:[place,{...place,name:'other-place',id:'ab',tripId:'other'}]});
+  b.open();assert.doesNotMatch(text(b.doc.body),/private-other|other-place/);
+  b.button('ייצוא ליומן').click();
+  await until(()=>!b.button('הורדת קובץ ICS').disabled,'allowed place');
+  b.button('הורדת קובץ ICS').click();assert.equal(b.downloads[0].length,1);
+  assert.equal(b.downloads[0][0].title,place.name);
+});
+test('B2 stale detail button must not export a replacement occupying the same ID',async()=>{
+  const b=calendarUI();let row=place;
+  const btn=b.scope.singleCalendarControl(b.doc.body,()=>b.scope.calendarRecord('place','one',row),()=>true);
+  row={...place,date:tomorrow,name:'different meeting'};
+  btn.click();await until(()=>!btn.getAttribute('aria-busy'),'read settled');
+  assert.equal(b.downloads.length,0);assert.match(text(b.doc.body),/השתנ|כבר לא/);
+});
+test('B2 pending focused event export cannot leak a stale result and stays single-flight',async()=>{
+  const gate=pause();let calls=0;
+  const b=calendarUI({},{async deriveEvent(...args){calls++;await gate.wait();return calendar.deriveEvent(...args);}});
+  let row=place;
+  const btn=b.scope.singleCalendarControl(b.doc.body,()=>b.scope.calendarRecord('place','one',row),()=>true);
+  btn.click();btn.click();await gate.started;row={...place,time:'21:00'};gate.resume();
+  await until(()=>!btn.getAttribute('aria-busy'),'settled');
+  assert.equal(b.downloads.length,0);assert.equal(calls,1);assert.match(text(b.doc.body),/השתנ|כבר לא/);
+});
+test('B2 same day button can download exactly the shown event, with no private fields',async()=>{
+  const b=calendarUI();
+  const btn=b.scope.singleCalendarControl(b.doc.body,()=>b.scope.calendarRecord('place','one',place),()=>true);
+  btn.click();await until(()=>b.downloads.length,'single ICS');
+  assert.equal(b.downloads[0].title,place.name);
+  assert.equal(b.downloads[0].uid,(await calendar.deriveEvent({id:'one'},{...place,id:JSON.stringify(['place','p'])})).uid);
+  assert.doesNotMatch(calendar.buildIcs(b.downloads[0]),/PRIVATE/);
+});
+
+test('B2 detail rendering and the initial ICS read cannot bind different versions of the same ID',async()=>{
+  const b=calendarUI(),displayed=b.scope.calendarRecord('activity','one',{...place,title:'displayed'});
+  const current=b.scope.calendarRecord('activity','one',{...place,title:'replacement',time:'14:10'});
+  const btn=b.scope.singleCalendarControl(b.doc.body,()=>current,()=>true,displayed);
+  btn.click();await until(()=>!btn.getAttribute('aria-busy'),'render binding');
+  assert.equal(b.downloads.length,0);
+  assert.match(text(b.doc.body),/השתנ|כבר לא/);
+});
+
+test('B2 a foreign activity reference cannot remove a legitimate owned place from agenda and export',async()=>{
+  const b=calendarUI({activities:[{id:'elsewhere',tripId:'another',savedPlaceId:'p',date:today,time:'11:00',title:'NOT ADMITTED'}]});
+  b.open();assert.match(text(b.at('.v121-calendar-agenda')),/שוק הלילה/);assert.doesNotMatch(text(b.doc.body),/NOT ADMITTED/);
+  b.button('ייצוא ליומן').click();await until(()=>b.button('הורדת קובץ ICS')&&!b.button('הורדת קובץ ICS').disabled,'place from owned agenda');
+  b.button('הורדת קובץ ICS').click();
+  assert.equal(b.downloads[0].length,1);assert.equal(b.downloads[0][0].title,place.name);
+});

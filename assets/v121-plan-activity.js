@@ -698,9 +698,10 @@
    if(!current(c))return null;
    const latest=context().trip;
    if(String(latest.ownerId||'')!==String(c.trip.ownerId||''))return null;
-   const matches=(latest.activities||[]).filter(row=>String(row.id)===String(id));
-   return matches.length===1?calendarRecord('activity',latest.id,matches[0]):null;
-  },()=>live(a,tools));
+   const row=uniquePlanRecord(latest.activities,id);
+   return row && belongsToPlan(row,latest) && planDates(latest).includes(row.date)
+    ? calendarRecord('activity',latest.id,row) : null;
+  },()=>live(a,tools),calendarRecord('activity',c.trip.id,item));
   const facts=el('dl','v121-activity-facts'), route=routeInfo(c.trip,item);
   appendPlanFact(facts,'tag','סוג הפעילות',item.category||'לא הוזן');
   appendPlanFact(facts,'hourglass-half','משך מתוכנן',item.duration?item.duration+' דקות':'לא הוזן');
@@ -921,18 +922,23 @@ else if(detailCurrent(note)){
   return api.deriveEvent({id:String(tripId)}, {...record,
    id:kind==='place' && id ? JSON.stringify(['place',id]) : id});
  }
- function singleCalendarControl(container, read, isCurrent) {
+ function singleCalendarControl(container, read, isCurrent, original=read()) {
   let downloading = false;
   const feedback=el('small');
   feedback.setAttribute('role','status');
+  const expected=JSON.stringify(original);
+  function currentItem(){
+   if(!isCurrent())return false;
+   if(JSON.stringify(read())===expected)return true;
+   feedback.textContent='פרטי האירוע השתנו. יש לפתוח אותו מחדש לפני ההורדה.';
+   return false;
+  }
   const control=btn('הורדת ICS לפריט הזה',async function(){
-   const original=read();
-   if(!original || !isCurrent() || control.disabled || downloading) return;
+   if(!original || control.disabled || downloading || !currentItem()) return;
    downloading = true;
    control.setAttribute('aria-busy','true');
    try {
     if(!window.TravelMateCalendarExportUI?.download) await window.TravelMateFeatures?.load('plan');
-    const currentItem=()=>isCurrent() && JSON.stringify(read())===JSON.stringify(original);
     if(!currentItem()) return;
     const api=window.TravelMateCalendarExport, exporter=window.TravelMateCalendarExportUI;
     const {record}=original;
@@ -953,7 +959,7 @@ else if(detailCurrent(note)){
    }
   });
   control.dataset.waveSingleIcs='';
-  const initial=read()?.record;
+  const initial=original?.record;
   const api=window.TravelMateCalendarExport;
   control.disabled=!(initial && (api?.eligible(initial) ?? Boolean(initial.date && initial.time &&
     !['flexible','free','window','time-window','time_window'].includes(initial.scheduleMode))));
@@ -965,12 +971,18 @@ else if(detailCurrent(note)){
   return {kind,tripId,record:{id:item.id,title:item.title,name:item.name,date:item.date,time:item.time,duration:item.duration,
    scheduleMode:item.scheduleMode,timingMode:item.timingMode,flexibility:item.flexibility,locationName:item.locationName,address:item.address}};
  }
- function calendarDayItems(trip,day) {
-  const activities=(trip.activities||[]).filter(item=>item?.date===day)
-   .map(item=>calendarRecord('activity',trip.id,item,true));
-  const places=(trip.savedPlaces||[]).filter(item=>item?.date===day && legacyScheduledPlace(trip,item.id)===item)
-   .map(item=>calendarRecord('place',trip.id,item));
+ function calendarRows(trip,day){
+  const dates=planDates(trip);
+  const owned=item=>item && belongsToPlan(item,trip);
+  const schedule={activities:(trip.activities||[]).filter(owned),savedPlaces:(trip.savedPlaces||[]).filter(owned)};
+  const onDate=item=>!day || item.date===day;
+  const activities=schedule.activities.filter(onDate).map(record=>({kind:'activity',record}));
+  const places=schedule.savedPlaces.filter(item=>onDate(item) && legacyScheduledPlace(schedule,item.id,dates)===item)
+   .map(record=>({kind:'place',record}));
   return activities.concat(places).sort((left,right)=>String(left.record.time||'').localeCompare(String(right.record.time||'')));
+ }
+ function calendarDayItems(trip,day) {
+  return calendarRows(trip,day).map(({kind,record})=>calendarRecord(kind,trip.id,record,kind==='activity'));
  }
  var savedActivityFocus=null, planActionFocus=null, legacyPlaceVisit=null;
  function planDates(trip) {
@@ -1116,8 +1128,9 @@ else if(detailCurrent(note)){
    }, true);
   }
   function renderCalendar(focus) {
-   if (!current(scope) || document.body.dataset.tripView !== 'plan') return;
-   var trip = context().trip;
+   const latest = context();
+   if (!sameProjection(scope,latest) || latest.trip.ownerId!==scope.trip.ownerId || document.body.dataset.tripView !== 'plan') return;
+   var trip = latest.trip;
    var eligibleDays = new Set(planDates(trip));
    var body = shell('44', 'לוח השנה של הטיול', trip, trigger);
    var a = active;
@@ -1139,26 +1152,33 @@ else if(detailCurrent(note)){
    for (var space = 0; space < month.getUTCDay(); space++) grid.append(el('span'));
    var count = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth()+1, 0)).getUTCDate();
    var selectedButton;
-   var activities = trip.activities || [];
+   var rows = calendarRows(trip), occupied = new Set(rows.map(item=>item.record.date));
    for (let day = 1; day <= count; day++) {
     let key = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), day)).toISOString().slice(0,10);
     let button = btn(String(day), () => { selected = key; renderCalendar('day'); }, '', a);
     button.setAttribute('aria-label', formatDay(key));
     button.setAttribute('aria-pressed', String(selected === key));
-    if (activities.some(activity => activity.date === key)) button.dataset.hasActivities = '';
+    if (occupied.has(key)) button.dataset.hasActivities = '';
     if (selected === key) selectedButton = button;
     grid.append(button);
    }
    var agenda = el('section', 'v121-activity-card v121-calendar-agenda');
    agenda.append(el('h2','',formatDay(selected)));
-   var daily = activities.filter(activity => activity.date === selected)
-    .sort((left, right) => String(left.time || '').localeCompare(String(right.time || '')));
+   var daily = rows.filter(item=>item.record.date===selected);
    if (!daily.length) {
     var empty = el('p', '', 'אין פעילויות שמורות ביום הזה');
     empty.setAttribute('role','status');
     agenda.append(empty);
    }
-   daily.forEach(activity => {
+   daily.forEach(({kind,record:activity}) => {
+    if(kind==='place'){
+     // A saved place can be exported, but does not belong in the activity editor.
+     const place=el('article','v121-calendar-place'), time=el('bdi','',activity.time);
+     time.dir='ltr';
+     place.append(icon('location-dot'),el('strong','',activity.name),el('small','','מקום שמור'),time);
+     agenda.append(place);
+     return;
+    }
     var item = btn('', () => renderEvent(activity), '', a);
     item.dataset.calendarActivity = String(activity.id);
     item.append(icon('calendar-days'),el('strong','',activity.title || 'פעילות'), el('small','',activity.time || 'ללא שעה'),icon('chevron-left'));
@@ -1175,7 +1195,7 @@ else if(detailCurrent(note)){
    body.append(header, grid, agenda, add);
    var exportButton = btn('ייצוא ליומן', renderExport, '', a);
    var exportApi = window.TravelMateCalendarExport;
-   exportButton.disabled = !exportApi || !calendarDayItems(trip,selected).some(item=>exportApi.eligible(item.record));
+   exportButton.disabled = !exportApi || !eligibleDays.has(selected) || !daily.some(item=>exportApi.eligible(item.record));
    body.append(exportButton);
    setBack('חזרה לתוכנית', () => retire());
    a.back = () => retire();
@@ -1190,11 +1210,12 @@ else if(detailCurrent(note)){
    }
   }
   function renderExport() {
-   if (!current(scope)) return;
+   const visit=context();
+   if (!sameProjection(scope,visit) || visit.trip.ownerId!==scope.trip.ownerId || document.body.dataset.tripView!=='plan') return;
    var api = window.TravelMateCalendarExport, exporter = window.TravelMateCalendarExportUI;
    if (!api || !exporter) return;
-   const {trip}=context(), entries=calendarDayItems(trip,selected);
-   const snapshot=JSON.stringify(entries);
+   const {trip}=visit, entries=calendarDayItems(trip,selected);
+   const snapshot=JSON.stringify(entries), planDay=selectedDate;
    var body = shell('45', 'ייצוא ליומן', trip, trigger);
    var a = active;
    var card = el('section','v121-activity-card'), actions = el('section','v121-activity-card');
@@ -1210,8 +1231,10 @@ else if(detailCurrent(note)){
    });
    function stillCurrent(){
     if(!live(a,body))return false;
-    const latest=context().trip;
-    if(latest.ownerId===trip.ownerId && JSON.stringify(calendarDayItems(latest,selected))===snapshot)return true;
+    const latest=context()?.trip;
+    if(document.body.dataset.tripView==='plan' && selectedDate===planDay &&
+       latest?.ownerId===trip.ownerId && latest?.id===trip.id && planDates(latest).includes(selected) &&
+       JSON.stringify(calendarDayItems(latest,selected))===snapshot)return true;
     download.disabled=true;
     google.disabled=true;
     choice.disabled=true;
@@ -1263,6 +1286,11 @@ else if(detailCurrent(note)){
    Promise.all(entries.filter(({record})=>api.eligible(record)).map(item=>deriveCalendarItem(api,item))).then(result=>{
     if(!stillCurrent())return;
     events = result.filter(Boolean);
+    // Two events with one UID may silently replace each other on import.
+    if (new Set(events.map(event=>event.uid)).size!==events.length) {
+     status.textContent='נמצאו אירועים עם מזהה כפול. הייצוא נעצר כדי למנוע החלפת אירוע ביומן.';
+     return;
+    }
     events.forEach((event,index)=>{
      const time=event.start.slice(9,11)+':'+event.start.slice(11,13);
      const option=el('option','',time+' · '+event.title);option.value=String(index);choice.append(option);
