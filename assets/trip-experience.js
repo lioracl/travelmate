@@ -171,7 +171,7 @@
   function safeExpenses() { return state.expenses.map(function (expense) { var copy = Object.assign({}, expense); delete copy.receiptData; return copy; }); }
   // Inline bytes belong only to the existing owner-scoped local mirror.
   // Canonical metadata and every cloud save continue to use safeExpenses().
-  function saveTripData(admitCompletion, receiptOnly, albumUrl, memoriesOnly) {
+  function saveTripData(admitCompletion, receiptOnly, albumUrl, memoriesOnly, budgetWriteCurrent) {
     if (!experienceAvailable || !state.trip || experienceAccountId !== String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '')) return;
     var context = experienceContext(), store = window.TravelMateTripStore;
     function editedTrip() {
@@ -181,6 +181,7 @@
         memories: state.memories.filter(row => !localTextRow(row)), photoAlbumUrl: state.albumUrl, currencyFee: state.fee,
         secondaryCurrency: state.secondaryCurrency, budgetUnlimited: state.budgetUnlimited });
     }
+    if (budgetWriteCurrent && !budgetWriteCurrent()) { var retired = new Error('BUDGET_QUOTE_RETIRED'); retired.localWriteOutcome = 'NOT_WRITTEN'; throw retired; }
     var draft = editedTrip(), submitted = JSON.stringify(draft);
     if (!new URLSearchParams(location.search).get('id')) {
       state.trip = draft;
@@ -220,8 +221,10 @@
         : store.saveTripFields(draft, baselineAtSubmit, ['expenses'], binding.options);
       return committed && typeof committed.then === 'function' ? committed.then(adopt) : adopt(committed);
     }
-    var fields = memoriesOnly ? ['memories'] : albumUrl !== undefined ? ['photoAlbumUrl'] : ['expenses', 'budgetCategories', 'memories', 'photoAlbumUrl', 'currencyFee', 'secondaryCurrency', 'budgetUnlimited', 'budgetSpecified', 'budget', 'budgetFx'];
-    var saved = store.saveTripFields(draft, experienceBaseline, fields, binding?.options || {userId:experienceAccountId});
+    var fields = budgetWriteCurrent ? ['budget','budgetFx','budgetUnlimited','budgetSpecified'] : memoriesOnly ? ['memories'] : albumUrl !== undefined ? ['photoAlbumUrl'] : ['expenses', 'budgetCategories', 'memories', 'photoAlbumUrl', 'currencyFee', 'secondaryCurrency', 'budgetUnlimited', 'budgetSpecified', 'budget', 'budgetFx'];
+    var saveOptions = binding?.options || {userId:experienceAccountId};
+    if (budgetWriteCurrent) saveOptions = Object.assign({}, saveOptions, {budgetWriteCurrent:budgetWriteCurrent});
+    var saved = store.saveTripFields(draft, experienceBaseline, fields, saveOptions);
     return saved && typeof saved.then === 'function' ? saved.then(adopt) : adopt(saved);
   }
 
@@ -579,6 +582,14 @@
     var euros = amount / rate;
     return Number.isFinite(euros) ? euros : null;
   }
+  function budgetQuoteCurrent(fx, euros) {
+    if (!fx || state.localCurrency !== fx.enteredCurrency ||
+        budgetEditorEuros(fx.enteredAmount) !== euros) return false;
+    if (fx.enteredCurrency === 'EUR' || fx.enteredAmount === 0) return true;
+    return Number(state.rates[fx.enteredCurrency]) === fx.eurToEnteredCurrencyRate &&
+      state.rateDate === fx.rateDate && state.rateRetrievedAt === fx.retrievedAt &&
+      state.rateSource === fx.source && (state.rateSourceUrl || null) === fx.sourceUrl;
+  }
   function budgetEditorDisplay(euros) {
     if (typeof euros !== 'number' || !Number.isFinite(euros) || euros < 0) return '';
     if (state.localCurrency === 'EUR' || euros === 0) return euros;
@@ -678,7 +689,10 @@
       }
       form.budgetPending = true;
       try {
-        var result = saveTripData(function () { return currentBudgetContext() && state.trip === editingTrip; });
+        var quoteAtSubmit = unlimited ? null : Object.freeze(Object.assign({}, state.trip.budgetFx));
+        var result = saveTripData(function () { return currentBudgetContext() && state.trip === editingTrip; }, false, undefined, false, function () {
+          return currentBudgetContext() && state.trip === editingTrip && (unlimited || budgetQuoteCurrent(quoteAtSubmit,euroValue));
+        });
         if (result && typeof result.then === 'function') return result.then(finish, reject);
         finish(result);
       } catch (error) { reject(error); }

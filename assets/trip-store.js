@@ -919,6 +919,12 @@
     if (fields.indexOf('budgetSpecified') !== -1 && trip && Object.prototype.hasOwnProperty.call(trip, 'budgetSpecified') && typeof trip.budgetSpecified !== 'boolean') throw new Error('INVALID_TRIP_FIELD');
     if (!trip || !baseline || String(trip.id) !== String(baseline.id) || String(trip.ownerId || '') !== String(baseline.ownerId || '')) return null;
     if (options.userId === undefined || String(options.userId) !== String((window.TravelMateCloud && window.TravelMateCloud.currentUserId ? window.TravelMateCloud.currentUserId() : localStorage.getItem('travelmate-active-user')) || '')) return null;
+    function assertBudgetWriteCurrent() {
+      if (options.budgetWriteCurrent !== undefined && (typeof options.budgetWriteCurrent !== 'function' || options.budgetWriteCurrent() !== true)) {
+        var error = new Error('BUDGET_QUOTE_RETIRED'); error.localWriteOutcome = 'NOT_WRITTEN'; throw error;
+      }
+    }
+    assertBudgetWriteCurrent();
     var saveContext = captureSaveContext();
     assertSaveContext(saveContext, 'NOT_WRITTEN', options);
     var requestedTrip = copy(trip), originalTrip = copy(baseline), requestedFields = fields.slice();
@@ -959,6 +965,7 @@
     }
     return saveFields();
     function saveFields() {
+      assertBudgetWriteCurrent();
       if (saveContext.actor && saveContext.service?.editTripFields && options.queue !== false) {
         var refresh = itinerary?.ordinaryAppend ?
           saveContext.service.refreshAcknowledgedActivityAppend?.(originalTrip,itinerary) : null;
@@ -969,6 +976,7 @@
         });
         return applyFieldsUnderLock();
       }
+      if (options.budgetWriteCurrent && saveContext.actor) { var denied = new Error('BUDGET_AUTHORITY_UNAVAILABLE'); denied.localWriteOutcome = 'NOT_WRITTEN'; throw denied; }
       if (itinerary && saveContext.actor && saveContext.service?.currentSessionLease)
         throw new Error('ITINERARY_AUTHORITY_UNAVAILABLE');
       var strictRows = saveContext.service?.getLocalTripsStrict?.();
@@ -995,7 +1003,7 @@
             var next = applyTripFields(current, requestedTrip, originalTrip, requestedFields);
             unchanged=next===false || Boolean(itinerary && equal(next,current));
             return unchanged ? false : next;
-          }, undefined, itinerary);
+          }, undefined, itinerary, undefined, options.budgetWriteCurrent);
         if (requestedFields.length!==1 || requestedFields[0]!=='activities' || !options.onActivitiesUnchanged) return result;
         function finish(saved) {
           if (unchanged) options.onActivitiesUnchanged();

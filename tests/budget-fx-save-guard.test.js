@@ -6,8 +6,10 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'assets/trip-experience.js'), 'utf8');
 const match = source.match(/  function budgetEditorEuros\(localValue\) \{[\s\S]*?\n  \}/);
 assert.ok(match, 'budgetEditorEuros helper must exist');
+const fxNow=Date.parse('2026-10-12T12:00:00Z');
+class FixtureDate extends Date { static now(){return fxNow;} }
 function convert(state, input) {
-  const context = { state, input, Number, String };
+  const context = { state:{rateRetrievedAt:fxNow-1000,...state}, input, Number, String, Date:FixtureDate };
   vm.runInNewContext(match[0] + '\nresult = budgetEditorEuros(input);', context); return context.result;
 }
 test('EUR identity works offline without an FX quote', () => assert.equal(convert({localCurrency:'EUR',rates:{}}, 125), 125));
@@ -31,14 +33,16 @@ function submitBudget(state, mode, value) {
   assert.ok(handler, 'budget submit handler must exist');
   const calls = { saves: 0, toasts: [] };
   const form = { elements: { budgetMode: { value: mode } }, total: { value } };
+  state.rateRetrievedAt=fxNow-1000;
   const context = {
-    state, form, Number, String, Boolean, experienceAvailable: true, experienceAccountId: '', localStorage: { getItem: () => null },
+    state, form, Number, String, Boolean, Date:FixtureDate, window:{}, location:{pathname:'/trip/custom/',search:'?id=same'}, lifecycleGeneration:0, experienceAvailable: true, experienceAccountId: '', localStorage: { getItem: () => null },
     document: { querySelectorAll: () => [] },
-    saveTripData: () => { calls.saves += 1; },
+    saveTripData: (_admit,_receipt,_album,_memories,current) => { assert.equal(current(),true); calls.saves += 1; return state.trip; },
     renderLocalBudgetTotals: () => {}, renderCurrency: () => {}, renderBudgetCharts: () => {},
     toast: message => calls.toasts.push(message)
   };
-  vm.runInNewContext(match[0] + '\n' + handler[0], context);
+  const quoteGuard=source.slice(source.indexOf('  function budgetQuoteCurrent'),source.indexOf('  function budgetEditorDisplay'));
+  vm.runInNewContext(match[0] + '\n' + quoteGuard + '\n' + handler[0], context);
   form.onsubmit({ preventDefault() {} });
   return calls;
 }
@@ -50,15 +54,16 @@ test('foreign-currency save with missing FX leaves existing budget and mode unch
   assert.equal(calls.saves, 0);
   assert.equal(calls.toasts.length, 1);
 });
-test('valid foreign-currency save records rate source, date, stale flag and EUR value', () => {
-  const state = { trip: { budget: 500 }, localCurrency: 'CZK', rates: { CZK: 25 }, rateDate: '2026-10-12', rateSource: 'Test FX', rateSourceUrl: 'https://example.org/fx', rateStale: true, budgetUnlimited: false };
+test('valid foreign-currency save records fresh rate source, date, provenance and EUR value', () => {
+  const state = { trip: { budget: 500 }, localCurrency: 'CZK', rates: { CZK: 25 }, rateDate: '2026-10-12', rateSource: 'Test FX', rateSourceUrl: 'https://example.org/fx', rateStale: false, budgetUnlimited: false };
   const calls = submitBudget(state, 'limited', '250');
   assert.equal(state.trip.budget, 10);
   assert.equal(state.trip.budgetFx.enteredAmount, 250);
   assert.equal(state.trip.budgetFx.eurToEnteredCurrencyRate, 25);
   assert.equal(state.trip.budgetFx.rateDate, '2026-10-12');
   assert.equal(state.trip.budgetFx.source, 'Test FX');
-  assert.equal(state.trip.budgetFx.stale, true);
+  assert.equal(state.trip.budgetFx.stale, false);
+  assert.equal(state.trip.budgetFx.retrievedAt,fxNow-1000);
   assert.equal(calls.saves, 1);
 });
 test('unlimited mode can be saved offline without a currency quote', () => {

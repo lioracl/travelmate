@@ -1892,11 +1892,11 @@
     return changed;
   }
 
-  async function editTripFields(id, owner, actor, generation, delay, build, placeLineage, itinerary, archiveLineage) {
-    return editTripFieldsUnderLock(id,owner,actor,generation,delay,build,placeLineage,itinerary,true,archiveLineage);
+  async function editTripFields(id, owner, actor, generation, delay, build, placeLineage, itinerary, archiveLineage, budgetWriteCurrent) {
+    return editTripFieldsUnderLock(id,owner,actor,generation,delay,build,placeLineage,itinerary,true,archiveLineage,undefined,budgetWriteCurrent);
   }
 
-  async function editTripFieldsUnderLock(id, owner, actor, generation, delay, build, placeLineage, itinerary, deferSave, archiveLineage, pendingBudget) {
+  async function editTripFieldsUnderLock(id, owner, actor, generation, delay, build, placeLineage, itinerary, deferSave, archiveLineage, pendingBudget, budgetWriteCurrent) {
     return withProjectionLock(actor, generation, async function () {
       function selectCurrent() {
         if (itinerary && !authV2Enabled && owner === actor) {
@@ -1979,6 +1979,9 @@
       assertPlaceAuthority();
       assertItineraryAuthority();
       assertCurrent();
+      if (budgetWriteCurrent !== undefined && (typeof budgetWriteCurrent !== 'function' || budgetWriteCurrent() !== true)) {
+        var retired = cloudError('BUDGET_QUOTE_RETIRED'); retired.localWriteOutcome = 'NOT_WRITTEN'; throw retired;
+      }
       var snapshot = prepareTripSave(cloneTrip(next), false, actor, generation, owner, undefined, itinerary?.smartTripMove);
       if (itinerary?.refreshBudgetAfterAck)
         admittedHeads.get(tripIdentity(snapshot,actor)).budgetLineage = itinerary.lineage;
