@@ -1038,11 +1038,17 @@ else if(detailCurrent(note)){
  var savedActivityFocus=null, planActionFocus=null, legacyPlaceVisit=null;
  function planDates(trip) {
   const days=[];
-  for(let index=0;index<Math.min(60,Number(trip.days||0));index++){
-   const day=new Date(trip.start+'T12:00:00Z');
-   if(!Number.isFinite(day.getTime()))break;
-   day.setUTCDate(day.getUTCDate()+index);
-   days.push(day.toISOString().slice(0,10));
+  const civil=value=>typeof value==='string' && /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value+'T12:00:00Z')) && new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
+  if(!civil(trip.start) || (trip.end!=null && (!civil(trip.end) || trip.end<trip.start)) ||
+     !['number','string'].includes(typeof trip.days) || !/^\d+$/.test(String(trip.days)) ||
+     !Number.isSafeInteger(Number(trip.days)))return days;
+  const date=new Date(trip.start+'T12:00:00Z');
+  for(let index=0;index<Math.min(60,Number(trip.days));index++){
+   const day=date.toISOString().slice(0,10);
+   if(date.getUTCFullYear()>9999 || (trip.end!=null && day>trip.end))break;
+   days.push(day);
+   date.setUTCDate(date.getUTCDate()+1);
   }
   return days;
  }
@@ -1639,13 +1645,12 @@ else if(detailCurrent(note)){
   body.append(counts);
   const nextItems=timed.map(item=>({...item,scheduleMode:modes?.scheduleMode(item)}));
   function openControl(item,label,key) {
-   if(item.id==null || String(item.id)==='' ||
-      (c.trip.activities||[]).filter(x=>String(x.id)===String(item.id)).length!==1)return el('span','',label);
+   if(uniquePlanRecord(c.trip.activities,item.id)!==item)return el('span','',label);
    const control=btn(label,()=>{
     if(!activeDay()||active || !disclosure.open)return;
-    const matches=(context().trip.activities||[]).filter(row=>String(row.id)===String(item.id));
-    if(matches.length===1 && matches[0].date===day)details(item.id,control);
+    details(item.id,control);
    });
+   rowFocusScopes.set(control,{scope:c,day,route:location.href,id:String(item.id),open:true});
    control.dataset.planDayActivity=String(item.id);
    control.dataset.planSummaryFocus=key+':'+String(item.id);
    return control;
@@ -1756,7 +1761,7 @@ else if(detailCurrent(note)){
   };
   return {disclosure,afterAttach,paintNext};
  }
- const rowFocusScopes=new WeakMap();
+ const rowFocusScopes=new WeakMap(), dateFocusScopes=new WeakMap();
  const dayCollapseState=new WeakMap();
  function enhance(){
   var plan=document.querySelector('#plan'),c=context();if(!plan||!c)return;plan.classList.add('v121-plan');var trip=c.trip,dates=planDates(trip);
@@ -1789,6 +1794,10 @@ else if(detailCurrent(note)){
     ? document.activeElement.dataset.planSummaryFocus : null;
   if(sameSummary && document.body.dataset.tripView==='plan')summaryOpen=oldSummary.open;
   const oldControl=document.activeElement, rowFocus=rowFocusScopes.get(oldControl);
+  const oldDate=dateFocusScopes.get(oldControl);
+  const retainDate=oldDate && old?.contains(oldControl) && !active && sameDayScope &&
+    document.body.dataset.tripView==='plan' && oldDate.route===location.href && current(oldDate.scope) &&
+    oldDate.scope.trip.ownerId===c.trip.ownerId && dates.includes(oldDate.day);
   const retainRowFocus=rowFocus && old?.contains(oldControl) && !active &&
     current(rowFocus.scope) && c.trip.ownerId===rowFocus.scope.trip.ownerId &&
     rowFocus.day===selectedDate && rowFocus.route===location.href &&
@@ -1823,7 +1832,7 @@ else if(detailCurrent(note)){
   jumpToday.style.setProperty('--v121-plan-min','44px');
   menu.append(jumpToday);
   menu.append(add,smart,calendar,exportDay,free,flexible);var tools=el('div','v121-plan-trip-controls');tools.dataset.v121PlanTripControls='';title.className='v121-plan-title';header.append(back,tools,title,menu);var image=getComputedStyle(document.querySelector('#overview')).getPropertyValue('--tm-destination-image');if(image&&image!=='none')header.style.backgroundImage='linear-gradient(#ffffff88,#ffffffee),'+image;
-  var chips=el('nav','v121-plan-dates');chips.setAttribute('aria-label','ימי הטיול');dates.forEach(date=>{var d=new Date(date+'T12:00:00Z'),b=btn('',()=>{if(!b.isConnected||root.closest('[inert]')||document.body.dataset.tripView!=='plan'||!current(c))return;selectedDate=date;rememberPlanDay(c,date);enhance();document.querySelector('[data-wave-plan-date="'+date+'"]')?.focus();});b.append(el('small','',new Intl.DateTimeFormat('he-IL',{weekday:'short',timeZone:'UTC'}).format(d)),el('b','',String(d.getUTCDate())),el('small','',new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'}).format(d)));b.setAttribute('aria-pressed',String(date===selectedDate));b.dataset.wavePlanDate=date;chips.append(b);});
+  var chips=el('nav','v121-plan-dates');chips.setAttribute('aria-label','ימי הטיול');dates.forEach(date=>{var d=new Date(date+'T12:00:00Z'),b=btn('',()=>{if(!b.isConnected||root.closest('[inert]')||document.body.dataset.tripView!=='plan'||!current(c))return;selectedDate=date;rememberPlanDay(c,date);enhance();document.querySelector('[data-wave-plan-date="'+date+'"]')?.focus();});b.append(el('small','',new Intl.DateTimeFormat('he-IL',{weekday:'short',timeZone:'UTC'}).format(d)),el('b','',String(d.getUTCDate())),el('small','',new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'}).format(d)));b.setAttribute('aria-pressed',String(date===selectedDate));b.dataset.wavePlanDate=date;dateFocusScopes.set(b,{day:date,route:location.href,scope:c});chips.append(b);});
   var datesWrap=el('div','v121-plan-date-controls');
   function syncDateScroll(){
     var max=Math.max(0,chips.scrollWidth-chips.clientWidth), fromStart=Math.abs(chips.scrollLeft);
@@ -1871,12 +1880,15 @@ else if(detailCurrent(note)){
   paintTodayFocus();
   next.append(copy,icon('chevron-left'));
   var addVisible=btn('+ פעילות',()=>editor(null,addVisible,selectedDate));addVisible.dataset.wavePlanAdd='';actions.append(next,addVisible);var list=el('section','v121-plan-list');list.setAttribute('aria-label','פעילויות ביום שנבחר');
+  if(!selectedDate){
+   for(const control of [add,addVisible,calendar,exportDay,smart,next])control.disabled=true;
+  }
   const activityRows=Array.isArray(trip.activities)?trip.activities:[],activityCounts=new Map();
   for(const row of activityRows){
    const key=String(row?.id??'').trim();
    activityCounts.set(key,(activityCounts.get(key)||0)+1);
   }
-  var dayItems=activityRows.filter(a=>a?.date===selectedDate && belongsToPlan(a,trip) &&
+  var dayItems=activityRows.filter(a=>selectedDate && a?.date===selectedDate && belongsToPlan(a,trip) &&
     ['string','number'].includes(typeof a.id) && String(a.id)!=='' && String(a.id)===String(a.id).trim() &&
     activityCounts.get(String(a.id))===1).sort((a,b)=>String(a.time).localeCompare(String(b.time))),completed=dayItems.filter(a=>a.done).length;
   var progress=el('div','v121-plan-progress'),fill=el('span','v121-plan-progress-fill');progress.setAttribute('role','progressbar');progress.setAttribute('aria-label','התקדמות הפעילויות ביום שנבחר');progress.setAttribute('aria-valuemin','0');progress.setAttribute('aria-valuemax',String(dayItems.length||1));progress.setAttribute('aria-valuenow',String(completed));progress.setAttribute('aria-valuetext',dayItems.length?completed+' מתוך '+dayItems.length+' פעילויות הושלמו':'אין פעילויות ביום שנבחר');fill.style.width=(dayItems.length?completed/dayItems.length*100:0)+'%';progress.append(fill);
@@ -1953,7 +1965,8 @@ else if(detailCurrent(note)){
     const next=[...list.children].find(node=>node.dataset.wavePlanTime>item.time);
     list.insertBefore(row,next||null);
    }
-  if(!list.children.length)list.append(el('p','v121-plan-empty','אין פעילויות שמורות ביום הזה. אפשר להוסיף פעילות.'));
+  if(!list.children.length)list.append(el('p','v121-plan-empty',selectedDate?
+    'אין פעילויות שמורות ביום הזה. אפשר להוסיף פעילות.':'יש לבדוק את תאריכי הטיול לפני עריכת התוכנית.'));
   const day=selectedDate,section=el('details','v121-plan-day-panel');
   section.dataset.wavePlanDaySection=day||'';
   section.open=!collapsedDays.has(day);
@@ -1974,13 +1987,20 @@ else if(detailCurrent(note)){
   root.append(section);
   if(old)old.replaceWith(root);else plan.prepend(root);attachPlanHeader(root,c,tools);
   if(document.body.dataset.tripView==='plan'){
-    var selectedChip=chips.querySelector('[aria-pressed=true]');
+    // A keyboard user can explore dates without selecting one. Keep the focused date visible.
+    var selectedChip=retainDate ? chips.querySelector('[data-wave-plan-date="'+oldDate.day+'"]') :
+      chips.querySelector('[aria-pressed=true]');
     if(selectedChip){
       var strip=chips.getBoundingClientRect(), chip=selectedChip.getBoundingClientRect();
       chips.scrollLeft+=getComputedStyle(chips).direction==='rtl'?chip.right-strip.right:chip.left-strip.left;
     }
   }
   syncDateScroll();
+  if(retainDate && (document.activeElement===document.body || document.activeElement===oldControl) &&
+     !root.closest('[inert],[hidden]')){
+    const replacement=chips.querySelector('[data-wave-plan-date="'+oldDate.day+'"]');
+    if(replacement?.getClientRects().length)replacement.focus({preventScroll:true});
+  }
   if(daily){
    savePlanDay(c,day,summaryOpen);
    daily.afterAttach();

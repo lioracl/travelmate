@@ -299,3 +299,110 @@ test('27 • a fresh calendar in a different month can correct a refused draft w
  assert.equal(c.read().activities[3].title,'מוזיאון יפן');
  assert.equal(c.m.get(active),c.m.get(mirror));assert.equal(form.isConnected,false);
 });
+
+async function day07(t,change){
+ const seed=await open();t.after(()=>seed.stop());
+ changeProjection(seed,(r,tr)=>change(tr,r));
+ const c=await open(new Map(seed.m));t.after(()=>c.stop());
+ assert.equal(c.selected(),day);
+ return c;
+}
+test('07 • missing neighbor row cannot prevent a valid day agenda, progress or detail from reopening',async t=>{
+ const c=await day07(t,tr=>tr.activities.push(null));
+ const count=c.h.find('.v121-plan-progress');
+ assert.equal(count.getAttribute('aria-valuemax'),'1');
+ assert.equal(count.getAttribute('aria-valuenow'),'0');
+ assert.equal(c.note().value,'מקור');assert.deepEqual(ids(c),[]);
+});
+test('07 • a malformed row received after open cannot crash a live agenda action',async t=>{
+ const c=await day07(t,()=>{});const panel=c.h.find('[data-plan-day-summary]');assert.ok(panel);
+ panel.open=true;
+ const control=c.h.find('[data-plan-day-activity="third"]');assert.ok(control);
+ changeProjection(c,(_,trip)=>trip.activities.push(null));
+ control.click();assert.ok(c.h.find('.v121-activity-page'));assert.deepEqual(ids(c),[]);
+});
+test('07 • pending, deleted, foreign and duplicate items stay out of the progress denominator',async t=>{
+ const c=await day07(t,(tr,r)=>tr.activities.push(
+  {...r,id:'past',deleted_at:'past',done:true},{...r,id:'pending',deletePending:true,done:true},
+  {...r,id:'bad',ownerId:'B'},{...r,id:'repeat'},{...r,id:'repeat'},{...r,id:'four',done:true}));
+ const progress=c.h.find('.v121-plan-progress');
+ assert.equal(progress.getAttribute('aria-valuemax'),'2');assert.equal(progress.getAttribute('aria-valuenow'),'1');
+ assert.equal(progress.querySelector('.v121-plan-progress-fill').style.width,'50%');
+ assert.equal(c.h.find('[data-plan-day-field="completed"]').textContent,'1');
+});
+
+for(const [key,change] of Object.entries({
+ 'no active collection':(_,tr)=>tr.activities={}, 'foreign':r=>r.ownerId='B', 'other trip':r=>r.tripId='U',
+ 'ambiguous':(r,tr)=>tr.activities.push({...r,id:' third '}),
+ 'moved':r=>r.date='2026-11-10','pending':r=>r.deletePending=true,'shortened':(_,tr)=>tr.days=1
+}))test('07 • a stale day summary cannot open an invalid row • '+key,async t=>{
+ const c=await day07(t,()=>{});c.h.find('[data-plan-day-summary]').open=true;
+ const control=c.h.find('[data-plan-day-activity="third"]');changeProjection(c,change);
+ control.click();assert.ok(!c.h.find('.v121-activity-page'));assert.deepEqual(ids(c),[]);
+});
+test('07 • a passive plan refresh keeps keyboard focus on the same live date at the same route',async t=>{
+ const c=await day07(t,()=>{}),chip=()=>c.h.find('[data-wave-plan-date="'+day+'"]');
+ const before=chip();before.focus();assert.equal(c.h.document.activeElement===before,true);
+ c.h.emit('travelmate:planner-rendered');
+ assert.equal(c.h.document.activeElement===chip(),true);
+ assert.equal(c.selected(),day);assert.deepEqual(ids(c),[]);
+});
+
+for(const [reason,patch]of Object.entries({
+ 'end moved earlier':trip=>trip.end=trip.start,
+ 'invalid end date':trip=>trip.end='2026-11-31',
+ 'fractional day count':trip=>trip.days=1.5,
+ 'day count alias':trip=>trip.days=[2]
+}))test('07 • a partial rebase never offers an invalid date • '+reason,async t=>{
+ const c=await day07(t,()=>{});
+ changeProjection(c,(_,trip)=>patch(trip));
+ c.h.emit('travelmate:planner-rendered');
+ assert.ok(!c.h.find('[data-wave-plan-date="'+day+'"]'));
+ assert.ok(!c.h.find('[data-wave-activity-id="third"]'));assert.deepEqual(ids(c),[]);
+});
+test('07 → 26 • open summary contact cannot save after switching the selected date',async t=>{
+ const c=await day07(t,()=>{});const panel=c.h.find('[data-plan-day-summary]');panel.open=true;
+ const pick=c.h.find('[data-plan-day-activity="third"]');pick.click();
+ const note=c.h.find('.v121-activity-page').querySelectorAll('input').find(n=>n.type==='text');
+ changeProjection(c,(r,trip)=>{trip.end=trip.start;trip.days=1;});
+ c.h.emit('travelmate:planner-rendered');assert.notEqual(c.selected(),day);
+ note.value='לא לשמור';note.dispatchEvent({type:'change',target:note});await flush();
+ assert.deepEqual(ids(c),[]);assert.equal(c.read().activities[2].notes,'מקור');
+});
+
+test('07 • invalid trip range disables add actions instead of suggesting a save for a retired day',async t=>{
+ const c=await day07(t,()=>{});changeProjection(c,(_,tr)=>tr.end='2026-02-30');c.h.emit('travelmate:planner-rendered');
+ const pane=c.h.find('.v121-plan-native');
+ const buttons=pane.querySelectorAll('[data-wave-plan-add]');
+ assert.ok(buttons.length);assert.ok(buttons.every(n=>n.disabled));assert.match(c.h.find('.v121-plan-empty').textContent,/תאריכי הטיול/);
+ assert.deepEqual(ids(c),[]);
+});
+test('07 • keyboard focus must not migrate into another trip view when the selected date remains the same',async t=>{
+ const c=await day07(t,()=>{});const find=()=>c.h.find('[data-wave-plan-date="'+day+'"]');
+ find().focus();c.h.document.body.dataset.tripView='budget';c.h.emit('travelmate:planner-rendered');
+ assert.equal(c.h.document.activeElement===find(),false);
+});
+
+for(const rtl of [true,false])test('07 • visible focus wins over selected date scroll on passive refresh, without changing selection • '+(rtl?'RTL':'LTR'),async t=>{
+ const c=await day07(t,()=>{});
+ const doc=c.h.document;
+ const other=()=>c.h.find('[data-wave-plan-date="2026-11-10"]');
+ other().focus();
+ const make=doc.createElement;
+ const computed=c.h.sandbox.getComputedStyle;
+ c.h.sandbox.getComputedStyle=n=>Object.assign(computed(n),{direction:rtl?'rtl':'ltr',visibility:'visible'});
+ doc.createElement=tag=>{
+  const n=make(tag),rect=n.getBoundingClientRect.bind(n);
+  n.getBoundingClientRect=()=>{
+   if(n.className==='v121-plan-dates')return {left:0,right:88};
+   if(!n.dataset.wavePlanDate)return rect();
+   const start=n.dataset.wavePlanDate===day?48:0;
+   return rtl?{right:88-start,left:44-start}:{left:start,right:start+44};
+  };
+  return n;
+ };
+ c.h.emit('travelmate:planner-rendered');
+ assert.equal(c.h.document.activeElement===other(),true);
+ assert.equal(c.selected(),day);
+ assert.equal(c.h.find('.v121-plan-dates').scrollLeft,0);
+});
