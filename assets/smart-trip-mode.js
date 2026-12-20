@@ -177,10 +177,17 @@
         render(card,suggestion,read.key);deliverHint()
       }catch(error){if(run===generation)retire()}
     }
+    // Authenticated suggestions are scoped to an in-memory lease. Never persist session identifiers.
+    function hintLineage(){
+      var cloud=win.TravelMateCloud, actor=cloud?.currentUserId?.();
+      if(!actor)return null;
+      var lease=cloud.currentSessionLease?.();
+      return lease?.actor===actor && lease.lineage ? lease.lineage : false;
+    }
     async function deliverHint(){
       var hint=pendingHint,panel=win.document.querySelector('[data-nearby-places]');
       if(panel?.dataset.nearbyInitialized!=='true')return;
-      if(!hint&&visible?.current()){
+      if(!hint && visible?.current() && hintLineage()===null){
         var key='travelmate-smart-place-hint:'+visible.key;
         try{
           var raw=win.sessionStorage.getItem(key);
@@ -188,22 +195,28 @@
           win.sessionStorage.removeItem(key);
           var saved=JSON.parse(raw),age=Date.now()-saved.savedAt;
           if(typeof saved.category!=='string'||!Number.isFinite(age)||age<0||age>600000)return;
-          hint=pendingHint={read:visible,category:saved.category}
+          hint=pendingHint={read:visible,category:saved.category,savedAt:saved.savedAt,lineage:null}
         }catch(error){return}
       }
       if(!hint)return;
       var trip=await hint.read.verify();
       if(hint!==pendingHint)return;
       pendingHint=null;
-      try{win.sessionStorage.removeItem('travelmate-smart-place-hint:'+hint.read.key)}catch(error){}
-      if(trip&&hint.read.current())panel.dispatchEvent(new CustomEvent('travelmate:smart-category',{detail:{category:hint.category}}))
+      if(hint.lineage!==hintLineage())return;
+      if(hint.lineage===null)try{win.sessionStorage.removeItem('travelmate-smart-place-hint:'+hint.read.key)}catch(error){}
+      var elapsed=Date.now()-hint.savedAt;
+      if(trip && hint.read.current() && Number.isFinite(hint.savedAt) && elapsed>=0 && elapsed<=600000 &&
+         panel.isConnected && panel===win.document.querySelector('[data-nearby-places]')){
+        panel.dispatchEvent(new CustomEvent('travelmate:smart-category',{detail:{category:hint.category,savedAt:hint.savedAt}}))
+      }
     }
     win.addEventListener('travelmate:nearby-ready',deliverHint);
+    win.addEventListener('travelmate:nearby-panel-mounted',deliverHint);
     card.addEventListener('click',async function(event){
       var dismiss=event.target.closest('[data-smart-trip-dismiss]'),link=event.target.closest('[data-smart-trip-action]');
       if(!dismiss&&!link)return;
       event.preventDefault();
-      var read=visible,run=generation;
+      var read=visible,run=generation,lineage=hintLineage();
       if(!read?.current()){retire();return}
       var trip=await read.verify();
       if(run!==generation||visible!==read)return;
@@ -215,8 +228,9 @@
       var target=link.getAttribute('href');
       if(!target||!target.startsWith('#'))return;
       if(link.dataset.smartTripCategory){
-        pendingHint={read:read,category:link.dataset.smartTripCategory};
-        try{win.sessionStorage.setItem('travelmate-smart-place-hint:'+read.key,JSON.stringify({category:pendingHint.category,savedAt:Date.now()}))}catch(error){}
+        if(lineage===false || lineage!==hintLineage())return;
+        pendingHint={read:read,category:link.dataset.smartTripCategory,savedAt:Date.now(),lineage:lineage};
+        if(lineage===null)try{win.sessionStorage.setItem('travelmate-smart-place-hint:'+read.key,JSON.stringify({category:pendingHint.category,savedAt:pendingHint.savedAt}))}catch(error){}
       }
       win.location.hash=target;deliverHint()
     });

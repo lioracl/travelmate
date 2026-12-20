@@ -491,12 +491,15 @@
     return {form:form,modeBar:modeBar,chips:chips,drawer:drawer,personalized:personalized,categoryHeading:categoryHeading,categorySearch:categorySearch.querySelector('[data-nearby-category-search]'),searchResults:searchResults,selectedCategory:selectedCategory.querySelector('[data-nearby-selected-category]'),clearCategories:selectedCategory.querySelector('[data-nearby-clear-categories]'),locationSummary:locationBlock.querySelector('[data-nearby-location-summary]'),executeButton:executeButton,resetResults:resetResults};
   }
 
-  function consumeSmartTripCategoryHint() {
-    var tripId=new URLSearchParams(location.search).get('id');if(!tripId)return'';
-    var key='travelmate-smart-place-hint:'+String(tripId),raw='';
-    try{raw=sessionStorage.getItem(key)||'';sessionStorage.removeItem(key)}catch(error){return''}
-    if(!raw)return'';
-    try{var hint=JSON.parse(raw),savedAt=Number(hint&&hint.savedAt||0),category=String(hint&&hint.category||'');if(!savedAt||Date.now()-savedAt>600000||!categoryByKey[category]||category==='all')return'';return category}catch(error){return''}
+  function consumeSmartTripCategoryHint(hint) {
+    // Only the current route owner consumes stored hints. A trip id alone is not an account scope.
+    var key=hint?.category;
+    if(typeof key!=='string'||key==='all'||!Object.hasOwn(categoryByKey,key))return '';
+    if(Object.hasOwn(hint,'savedAt')){
+      var savedAt=hint.savedAt;
+      if(!Number.isFinite(savedAt)||savedAt<=0||savedAt>Date.now()||Date.now()-savedAt>600000)return '';
+    }
+    return key;
   }
 
   function initNearbyPanel(panel) {
@@ -509,7 +512,6 @@
     panel.dataset.nearbyInitialized = 'true';
     panel.dataset.categoryRegistryCount = String(categoryRegistry.length);
     var controls=enhanceSearchControls(panel),gpsButton=panel.querySelector('[data-nearby-search]'),mapButton=panel.querySelector('[data-nearby-map-button]'),radiusSelect=panel.querySelector('[data-nearby-radius]'),mapShell=panel.querySelector('[data-nearby-map-shell]'),mapElement=panel.querySelector('[data-nearby-map]'),mapSearch=panel.querySelector('[data-nearby-map-search]'),mapHint=panel.querySelector('[data-nearby-map-hint]'),status=panel.querySelector('[data-nearby-status]'),results=panel.querySelector('[data-nearby-results]'),resultsRegion=document.createElement('section'),freeForm=controls.form,placeNameSearchInput=freeForm.querySelector('[data-nearby-place-name-input]'),categorySelect=panel.querySelector('[data-nearby-category]'),initialCategory=categoryByKey[categorySelect.value]&&categorySelect.value!=='all'?categorySelect.value:'',selectedCategoryKeys=initialCategory?[initialCategory]:[],selectedSearchMode='destination',searchLocationContext={type:'destination',label:panel.dataset.destinationName||'עיר היעד',point:null},map,centerMarker,userMarker,poiMarkers=[],selectedPoint,lastPoint,lastGps,searchSequence=0,destinationSequence=0,gpsRequestPending=false,currentSearchController,currentPlaces=[],manualMode=false,manualSelectionSequence=0,detailSelectionSequence=0;
-    var smartCategoryHint=consumeSmartTripCategoryHint();if(smartCategoryHint)selectedCategoryKeys=[smartCategoryHint];
     resultsRegion.className='nearby-results-region';resultsRegion.setAttribute('aria-label','מצב ותוצאות חיפוש');status.before(resultsRegion);resultsRegion.append(status,results);status.setAttribute('role','status');status.setAttribute('aria-live','polite');function syncStatusState(){var text=status.textContent||'',state=status.classList.contains('is-error')?'error':status.classList.contains('is-warning')?'warning':/מחפש|מקבל|מאתר|טוען|פותח מפה/.test(text)?'searching':/לא נמצאו|אין חיבור|לא הצלחנו/.test(text)?'empty':/נמצא מקום אחד|נמצאו|המיקום התקבל/.test(text)?'success':'idle';status.dataset.state=state;}new MutationObserver(syncStatusState).observe(status,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['class']});syncStatusState();
     var detail=document.createElement('aside');detail.className='nearby-map-detail';detail.dataset.nearbyMapDetail='';detail.hidden=true;mapShell.appendChild(detail);
     mapButton.classList.add('tm-master-button');mapSearch.classList.add('primary');panel.dataset.discoveryMode=selectedSearchMode;panel.dataset.searchMode=selectedSearchMode;panel.dataset.locationContext=searchLocationContext.type;
@@ -545,7 +547,7 @@
       }
     });
     function clearCategories(){selectedCategoryKeys=[];syncCategoryControls();}
-    panel.addEventListener('travelmate:smart-category',function(event){var key=String(event.detail&&event.detail.category||'');if(!categoryByKey[key]||key==='all')return;selectedCategoryKeys=[key];syncCategoryControls();showCategoryDrawer(false);status.classList.remove('is-error','is-warning');status.textContent='נבחרה '+categoryByKey[key].he+' לפי Smart Trip Mode. החיפוש יתחיל רק כשתלחץ על חיפוש.';});
+    panel.addEventListener('travelmate:smart-category',function(event){var key=consumeSmartTripCategoryHint(event.detail);if(!key)return;selectedCategoryKeys=[key];syncCategoryControls();showCategoryDrawer(false);status.classList.remove('is-error','is-warning');status.textContent='נבחרה '+categoryByKey[key].he+' לפי Smart Trip Mode. החיפוש יתחיל רק כשתלחץ על חיפוש.';});
     function selectSearchMode(mode){
       if(!/^(destination|gps|map)$/.test(mode))return;
       if(mode!==selectedSearchMode)destinationSequence+=1;
@@ -713,6 +715,10 @@
     });
     return initialized;
   }
+  function announceMountedPanels(count) {
+    // Script readiness has legacy consumers, including media backfill. Mount only wakes the category handoff.
+    if (count > 0) window.dispatchEvent(new CustomEvent('travelmate:nearby-panel-mounted'));
+  }
   var cacheOnly = document.currentScript?.dataset.travelmateNearbyCacheOnly==='true';
   if (!cacheOnly) {
     var nearbyInitializedCount = initNearbyPanels(document);
@@ -732,6 +738,7 @@
           if (initNearbyPanel(panel)) initialized++;
         });
         if (initialized) nearbyInitObserver.disconnect();
+        announceMountedPanels(initialized);
       });
       if (!document.querySelector?.('[data-nearby-places][data-nearby-initialized="true"]'))
         nearbyInitObserver.observe(document.documentElement, { childList: true, subtree: true });
@@ -780,6 +787,7 @@
     init: function(root) {
       var initialized = initNearbyPanels(root);
       if (initialized && nearbyInitObserver) nearbyInitObserver.disconnect();
+      announceMountedPanels(initialized);
       return initialized;
     },
     resolveMedia: function (place) { return enrichWikidata(Object.assign({}, place || {})); },

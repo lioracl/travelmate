@@ -503,16 +503,16 @@ test('L3 • 10 the visible count remains part of the accessible command name',(
  assert.ok(more['aria-label'].includes(more.children.at(-1).textContent));
 });
 
-function lazyPlaces({initial=false,cache=false,mounted=false}={}){
+function lazyPlaces({initial=false,cache=false,mounted=false,memory=new Map(),onEvent=()=>{}}={}){
  const observed=[],localObservers=[],nodes=[],lookups=[],effects=[];
- const window={addEventListener(){},dispatchEvent(e){effects.push(e.type);}};
+ const window={addEventListener(){},dispatchEvent(e){effects.push(e.type);onEvent(e);}};
  function element(){
-  const queries=new Map();
+  const queries=new Map(),events=new Map();
   return {nodeType:1,isConnected:true,dataset:{},style:{},value:'',classList:{toggle(){},add(){},remove(){},contains:()=>false},
    querySelector(k){if(!queries.has(k))queries.set(k,element());return queries.get(k);},
    querySelectorAll(){return [];},setAttribute(k,v){this[k]=v;},toggleAttribute(){},listeners:[],
    append(){},appendChild(){},insertAdjacentElement(){},insertAdjacentHTML(){},before(){},after(){},
-   replaceChildren(){},addEventListener(k){this.listeners.push(k);},matches:()=>false,closest(){return null;}};
+   replaceChildren(){},addEventListener(k,cb){this.listeners.push(k);events.set(k,cb);},signal(k,detail){events.get(k)({detail});},contains(n){return n===this;},matches:()=>false,closest(){return null;}};
  }
  const doc={nodeType:9,currentScript:{dataset:{travelmateNearbyCacheOnly:String(cache)}},documentElement:element(),
   getElementById:()=>null,querySelectorAll(k){lookups.push(k);return nodes;},createElement:element,
@@ -535,6 +535,7 @@ function lazyPlaces({initial=false,cache=false,mounted=false}={}){
   observed.forEach(o=>{if(!o.stopped)o.update([{target,addedNodes}]);});
  }
  const env={window,document:doc,MutationObserver:Observer,navigator:{onLine:false},
+  sessionStorage:{getItem:k=>memory.get(k)||null,removeItem:k=>memory.delete(k)},
   CustomEvent:class{constructor(type){this.type=type;}},location:{pathname:'/trip/italy-2028/',search:'?id=one'},
   URL,URLSearchParams,fetch(){assert.fail('no network');}};
  vm.runInNewContext(read('assets/nearby.js'),env);
@@ -584,4 +585,76 @@ test('L4 • explicit local init racing the delayed observer retires its documen
  assert.equal(h.localObservers.length,1);const status=panel.querySelector('[data-nearby-status]');
  status.textContent='נמצא מקום אחד';h.localObservers[0].update();assert.equal(status.dataset.state,'success');
  assert.equal(panel.listeners.filter(n=>n==='nearby:search').length,1);
+});
+
+test('C4 trip id alone cannot import or consume another session’s Smart Trip category',()=>{
+  const key='travelmate-smart-place-hint:one',memory=new Map([[key,JSON.stringify({category:'parks',savedAt:Date.now()})]]);
+  const h=lazyPlaces({initial:true,memory});
+  assert.equal(h.nodes[0].dataset.selectedCategory,'all');
+  assert.equal(memory.has(key),true);
+});
+test('C4 authorized fresh Smart Trip category selects without executing a search',()=>{
+  const h=lazyPlaces({initial:true}),p=h.nodes[0];
+  p.signal('travelmate:smart-category',{category:'parks',savedAt:Date.now()});
+  assert.equal(p.dataset.selectedCategory,'parks');assert.equal(p.dataset.searchExecutedWithCategory,undefined);
+  p.signal('travelmate:smart-category',{category:'cafes'});
+  assert.equal(p.dataset.selectedCategory,'cafes');assert.equal(p.dataset.searchExecutedWithCategory,undefined);
+});
+for(const [label,detail]of [['expired',{category:'parks',savedAt:Date.now()-600001}],
+  ['future',{category:'parks',savedAt:Date.now()+7200000}],['invalid',{category:'parks',savedAt:null}],
+  ['inherited',{category:'constructor'}],['array',{category:['parks']}]]){
+  test('C4 category ignores '+label+' without changing local selection or searching',()=>{
+    const p=lazyPlaces({initial:true}).nodes[0];
+    p.signal('travelmate:smart-category',detail);assert.equal(p.dataset.selectedCategory,'all');
+    assert.equal(p.dataset.searchExecutedWithCategory,undefined);
+  });
+}
+
+for(const mode of ['ready','late mount','explicit','expired','replacement','retired','anonymous','same lease refresh'])test('C4 Smart Trip → Places via '+mode,async()=>{
+  const events=new Map(),listeners=new Map(),cache=new Map();
+  const b=lazyPlaces({onEvent:e=>events.get(e.type)?.()});
+  const p=b.panel();
+  let now=Date.now(),mounted=false,lease={actor:'A',generation:1,lineage:{}};
+  if(mode==='ready')b.add(b.doc.documentElement,p);
+  const card={dataset:{},hidden:true,isConnected:true,addEventListener:(k,f)=>listeners.set(k,f)};
+  const actor=mode==='anonymous'?'':'A';
+  const readScope={key:actor+'/one/session7',verify:async()=>({id:'one',ownerId:actor}),current:()=>true,expiresAt:()=>Infinity,close(){}};
+  const document={addEventListener(){},dispatchEvent(){},querySelector:k=>k==='#overview'?{}:k==='[data-smart-trip-mode]'?card:
+    k==='[data-nearby-places]'&&mounted?p:null};
+  p.dispatchEvent=e=>p.signal(e.type,e.detail);
+  const win={document,location:{search:'?id=one'},addEventListener:(k,f)=>events.set(k,f),setInterval(){},
+    TravelMateCloud:{currentUserId:()=>actor,currentSessionLease:()=>lease},
+    TravelMateToday:{model:()=>({phase:'active'})},TravelMateTripContext:{captureRouteRead:()=>readScope},
+    sessionStorage:{getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v),removeItem:k=>cache.delete(k)}};
+  class Clock extends Date {static now(){return now;}}
+  class Signal {constructor(type,options={}){this.type=type;this.detail=options.detail;}}
+  vm.runInNewContext(read('assets/smart-trip-mode.js'),{window:win,Date:Clock,CustomEvent:Signal,URLSearchParams,clearTimeout});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(card.hidden,false);
+  const btn={dataset:{smartTripCategory:'parks'},getAttribute:()=>'#places'};
+  await listeners.get('click')({preventDefault(){},target:{closest:key=>key==='[data-smart-trip-action]'?btn:null}});
+  assert.equal(win.location.hash,'#places');assert.equal(p.dataset.selectedCategory,mode==='ready'?'all':undefined);
+  if(mode==='expired')now+=600001;
+  if(mode==='replacement')lease={...lease,lineage:{}};
+  if(mode==='retired')lease=null;
+  if(mode==='same lease refresh')lease={...lease};
+  assert.equal(cache.has('travelmate-smart-place-hint:'+readScope.key),!actor);
+  mounted=true;
+  if(mode==='ready')await events.get('travelmate:nearby-ready')();
+  else if(mode==='explicit')b.window.TravelMateNearby.init(p);
+  else b.add(b.doc.documentElement,p);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(p.dataset.selectedCategory,['expired','replacement','retired'].includes(mode)?'all':'parks');
+  assert.equal(cache.size,0);
+  assert.equal(p.dataset.searchExecutedWithCategory,undefined);
+});
+
+for(const route of ['observer','explicit'])test('C4 '+route+' mount must not notify legacy network or saved-image listeners twice',()=>{
+  const h=lazyPlaces(),panel=h.panel();
+  assert.deepEqual(h.effects,['travelmate:nearby-ready']);
+  if(route==='observer')h.add(h.doc.documentElement,panel);
+  else h.window.TravelMateNearby.init(panel);
+  assert.equal(h.effects.filter(type=>type==='travelmate:nearby-ready').length,1);
+  assert.equal(h.effects.length,2);
+  assert.equal(panel.dataset.searchExecutedWithCategory,undefined);
 });
