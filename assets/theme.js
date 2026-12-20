@@ -176,6 +176,17 @@
     if (choice) saveAccent(choice.dataset.accentChoice);
   });
 
+  // Changes in another tab update presentation only; do not overwrite its preferences.
+  window.addEventListener?.('storage', function (event) {
+    try { if (event.storageArea !== localStorage) return; } catch (error) { return; }
+    if (event.key === null || event.key === STORAGE_KEY) {
+      themePreference = readThemePreference();
+      applyTheme(readTheme());
+    }
+    if (event.key === null || event.key === ACCENT_KEY) applyAccent(readAccent());
+    if (event.key === null || event.key === SURFACE_KEY) applySurfaceTheme(readSurfaceTheme());
+  });
+
   window.TravelMateTheme = {
     getSurfaceTheme: readSurfaceTheme,
     setSurfaceTheme: saveSurfaceTheme,
