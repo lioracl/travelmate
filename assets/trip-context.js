@@ -49,7 +49,7 @@ function routeRead(win,onRetire){
       if(!current||current.epoch!==epoch||String(current.tripId)!==id||String(current.ownerId||'')!==owner||String(current.userId||'')!==actor)return null;
     }
     var trip=store.getRouteTrip(id,requested);
-    return trip&&String(trip.id)===id&&String(trip.ownerId||'')===owner&&!trip.deletedAt&&!trip.deleted_at&&!trip.deletePending?trip:null;
+    return trip&&String(trip.id)===id&&String(trip.ownerId||'')===owner&&!trip.deleted&&!trip.deletedAt&&!trip.deleted_at&&!trip.deletePending?trip:null;
   }
   function current(){try{return Date.now()<expires?lookup():null}catch(error){return null}}
   async function verifyCurrent(){
