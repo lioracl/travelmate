@@ -892,11 +892,11 @@
     return { category: parts[0] || '\u05d0\u05d7\u05e8', subcategory: parts[1] || '' };
   }
   function budgetExpenseTotals() {
-    var totals = {};
+    var totals = Object.create(null);
     state.expenses.forEach(function (expense) {
       var parts = expenseCategoryParts(expense.category);
       var euros = expenseInEuros(expense);
-      totals[parts.category] = totals[parts.category] || { total: 0, subcategories: {} };
+      totals[parts.category] = totals[parts.category] || { total: 0, subcategories: Object.create(null) };
       totals[parts.category].total += euros;
       if (parts.subcategory) totals[parts.category].subcategories[parts.subcategory] = (totals[parts.category].subcategories[parts.subcategory] || 0) + euros;
     });
@@ -1250,7 +1250,7 @@
     var records = document.querySelector('[data-expense-records]');
     if (records) {
       var codes = [state.secondaryCurrency, 'ILS', 'EUR', 'USD', 'GBP', state.localCurrency].filter(function (code, index, list) { return code && list.indexOf(code) === index; });
-      var grouped = state.expenses.reduce(function (result, expense) { var category = expenseCategoryParts(expense.category).category; (result[category] = result[category] || []).push(expense); return result; }, {});
+      var grouped = state.expenses.reduce(function (result, expense) { var category = expenseCategoryParts(expense.category).category; (result[category] = result[category] || []).push(expense); return result; }, Object.create(null));
       var categoryHtml = Object.keys(grouped).map(function (category) {
         var items = grouped[category].slice().reverse(); var categoryTotal = items.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0); var categoryLocal = state.localCurrency === 'EUR' ? categoryTotal : localFromEuros(categoryTotal);
         var rows = items.map(function (expense) {
