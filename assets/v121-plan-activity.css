@@ -435,6 +435,8 @@ html[data-theme] body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-p
 
 /* Screen 27 editor typography stays consistent across native fields and actions. */
 body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form {
+  container: activity-editor / inline-size;
+  min-inline-size: 0;
   font:400 14px/1.45 Rubik,Arial,sans-serif;
 }
 body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form > label {
@@ -462,6 +464,29 @@ body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form-he
   }
 }
 
+/* Keep the two clock fields on one line only when their actual container fits them. */
+@container activity-editor (min-width: 19rem) {
+  body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form > :is([data-field="date"],[data-field="time"]) {
+    grid-column: auto;
+    min-inline-size: 0;
+  }
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-field :is(input,select) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 44px;
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] :is(input,select,summary,button):focus-visible {
+  outline: 3px solid #0769bb;
+  outline-offset: 2px;
+}
+html[data-theme="dark"] body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-field i {
+  color: #91ceff;
+}
+html[data-theme="dark"] body#v121-trip .v121-activity-page[data-wave-screen="27"] :is(input,select,summary,button):focus-visible {
+  outline-color: #91ceff;
+}
 body#v121-trip .v121-plan-day-mode{min-height:44px;margin:4px 12px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
 body#v121-trip .v121-plan-day-mode label{display:flex;align-items:center;gap:8px}
 body#v121-trip .v121-plan-day-mode select{min-height:44px;font:inherit;border-radius:10px;padding-inline:8px;color:inherit;background:transparent;border:1px solid currentColor}

@@ -168,3 +168,134 @@ for (const state of ['moved','silentlyMoved','refresh','cancel','dialog','lock',
  }
  assert.equal(c.m.get(active),c.m.get(mirror));
 });
+
+// Use the same W19 DOM and real local ledger; expose the editor part omitted by that metadata-only fixture.
+async function edit27(t,kind='edit'){
+ const base=await open();t.after(()=>base.stop());
+ if(kind==='zero')changeProjection(base,row=>{row.id=0;});
+ const c=await open(new Map(base.m));t.after(()=>c.stop());
+ const {sandbox:s,window:w}=c.h;
+ const code=fs.readFileSync('assets/auto-planner.js','utf8');
+ const cut=(a,b)=>{const i=code.indexOf(a),j=code.indexOf(b,i);assert.ok(i>=0&&j>i,a);return code.slice(i,j);};
+ const proto=Object.getPrototypeOf(c.h.document.createElement('select'));
+ Object.defineProperty(proto,'options',{get(){return this.children;}});
+ proto.hasAttribute=function(key){return this.getAttribute(key)!=null;};
+ s.FormData=class {
+  constructor(form){this.form=form;}
+  *[Symbol.iterator](){for(const [k,v]of Object.entries(this.form.elements))if(!v.disabled)yield [k,String(v.value??'')];}
+ };
+ s.crypto=w.crypto;s.candidate=false;s.requestAnimationFrame=callback=>queueMicrotask(callback);
+ s.dateOptions=Array.from({length:c.read().days},(_,n)=>({value:'2026-11-'+(10+n)}));
+ require('node:vm').runInNewContext(cut('function arrivalBufferValue(value)','function makeActivity(')+
+  code.split('\n').find(s=>s.startsWith('function makeActivity('))+'\n'+
+  cut('function buildActivity(draft,','function buildMetadata(draft,')+
+  'Object.assign(window.TravelMatePlanner,{loadArrivalBuffer,syncArrivalBuffer,'+
+  cut('commitActivity:function(context,activityId,fields,view,selectedWindow','};sortChronologically();')+'});',s);
+ if(kind==='add')c.h.find('.v121-plan-actions').querySelector('[data-wave-plan-add]').click();
+ else{
+  const id=kind==='zero'?'0':'third';
+  c.h.all('.v121-plan-row').find(row=>String(row.dataset.waveActivityId)===id).querySelector('[data-wave-activity-open]').click();
+  detailButton(c,'עריכת הפעילות').click();
+ }
+ const form=c.h.find('.v121-activity-form');
+ assert.ok(form);const fields=form.elements;
+ fields.title.value='מוזיאון יפן';fields.category.value='תרבות';
+ form.dispatchEvent({type:'input',target:fields.title});
+ return {c,form,fields,submit:async()=>{form.dispatchEvent({type:'submit',preventDefault(){}});await flush();}};
+}
+for(const kind of ['edit','zero','add'])test('27-02 • persist exactly one '+kind+' on the selected day, read both copies on return',async t=>{
+ const {c,form,fields,submit}=await edit27(t,kind);assert.equal(fields.date.value,day);
+ await submit();
+ const rows=c.read().activities;
+ assert.equal(rows.length,kind==='add'?4:3);
+ const row=kind==='add'?rows.at(-1):rows[2];
+ assert.equal(row.title,'מוזיאון יפן');assert.equal(row.date,day);
+ if(kind!=='add'){assert.equal(row.id,kind==='zero'?0:'third');assert.equal(row.notes,'מקור');}
+ assert.equal(c.m.get(active),c.m.get(mirror));assert.equal(form.isConnected,false);
+ const again=await open(new Map(c.m));t.after(()=>again.stop());
+ assert.equal(again.read().activities.filter(r=>r.title==='מוזיאון יפן').length,1);
+});
+for (const kind of ['edit','add'])for(const elapsed of ['before','during'])test('27-02 • '+kind+' refuses dates removed '+elapsed+' the save',async t=>{
+ const {c,submit}=await edit27(t,kind);
+ let resolve;
+ if(elapsed==='during'){
+  c.controls.wait=()=>new Promise(r=>{resolve=r;});await submit();assert.equal(typeof resolve,'function');
+ }
+ changeProjection(c,(r,tr)=>{tr.end=tr.start;tr.days=1;});
+ const before=c.m.get(active);
+ if(elapsed==='during'){resolve();await flush();}else await submit();
+ assert.deepEqual(ids(c),[]);assert.equal(c.m.get(active),before);assert.equal(c.m.get(mirror),before);
+});
+
+test('27-03 • discard and resume conserve the draft, cancellation writes no bytes',async t=>{
+ const {c,fields,form}=await edit27(t);
+ const prior=c.m.get(active),cancel=form.querySelector('.v121-activity-cancel');
+ cancel.click();detailButton(c,'המשך עריכה').click();assert.equal(fields.title.value,'מוזיאון יפן');
+ cancel.click();detailButton(c,'יציאה ללא שמירה').click();
+ assert.equal(form.isConnected,false);assert.deepEqual(ids(c),[]);assert.equal(c.m.get(active),prior);
+});
+test('27 • duplicate submit under a held projection lock creates one itinerary entry',async t=>{
+ const {c,submit}=await edit27(t,'add');let release,calls=0;
+ c.controls.wait=()=>{calls++;return new Promise(r=>{release=r;});};await submit();await submit();
+ assert.equal(calls,1);release();await flush();
+ assert.equal(c.read().activities.filter(r=>r.title==='מוזיאון יפן').length,1);
+ assert.equal(c.m.get(active),c.m.get(mirror));
+});
+test('27 • secondary selection cannot modify the place while the save is in progress',async t=>{
+ const {c,form,submit,fields}=await edit27(t);
+ const picker=form.querySelector('.v121-activity-saved-place').querySelector('button');
+ const w=c.h.window;let opened=0,release;
+ w.TravelMatePlaces40={openSavedPicker:(_n,done)=>{opened++;done({id:'x',name:'Late'});return true;}};
+ picker.disabled=false;
+ const before=fields.locationName.value;
+ c.controls.wait=()=>new Promise(r=>{release=r;});await submit();
+ picker.click();release();await flush();
+ assert.equal(opened,0);assert.equal(fields.locationName.value,before);assert.equal(c.read().activities[2].title,'מוזיאון יפן');
+});
+for (const change of ['earlierEnd','shorter','lateStart','calendar'])test('27 • canonical day validation '+change,async t=>{
+ const c=await open();t.after(()=>c.stop());
+ const base=c.read(),request=structuredClone(base);request.activities[2].title='new title';
+ if(change==='calendar')request.activities[2].date='2026-11-31';
+ changeProjection(c,(r,tr)=>{
+  if(change==='calendar'){tr.end='2026-12-06';tr.days=27;}
+  if(change==='earlierEnd')tr.end='2026-11-10';
+  if(change==='shorter')tr.days=1;
+  if(change==='lateStart')tr.start='2026-11-12';
+ });
+ const prior=c.m.get(active),store=c.h.window.TravelMateTripStore;
+ await assert.rejects(async()=>store.saveTripFields(request,base,['activities'],{
+  userId:'A',generation:c.service.currentIdentityGeneration(),itineraryCurrent:()=>true
+ }),/ACTIVITY|TRIP_FIELD_CONFLICT/);
+ assert.deepEqual(ids(c),[]);assert.equal(c.m.get(active),prior);assert.equal(c.m.get(mirror),prior);
+});
+
+test('27 • usable compact scheduling and accessible correctable date error (DOM and styles, not pixels)',async t=>{
+ const {c,form,fields,submit}=await edit27(t,'add');
+ const css=fs.readFileSync('assets/v121-plan-activity.css','utf8');
+ assert.equal(form.closest('[data-wave-screen="27"]').dir,'rtl');
+ for(const key of ['time','date','duration','title','category','locationName']){
+  const label=fields[key].closest('label');assert.ok(label.textContent.trim());assert.ok(label.querySelector('i'));
+ }
+ changeProjection(c,(r,tr)=>{tr.days=1;tr.end=tr.start;});
+ await submit();assert.deepEqual(ids(c),[]);assert.ok(form.isConnected);
+ assert.match(form.querySelector('p').textContent,/היום כבר אינו בטווח הטיול/);
+ assert.equal(fields.title.value,'מוזיאון יפן');
+ assert.equal(fields.date.max,c.read().end);
+ assert.equal(c.h.document.activeElement===fields.date,true);
+ fields.date.value=c.read().start;
+ await submit();
+ assert.equal(c.read().activities.at(-1).date,'2026-11-10');
+ assert.equal(c.read().activities.at(-1).title,'מוזיאון יפן');
+ assert.match(css,/@container activity-editor\s*\(min-width:\s*\d+rem\)[^{]*\{[^{}]*data-field="date"[^{}]*data-field="time"[^{}]*\{[^}]*grid-column:\s*auto/);
+ assert.match(css,/data-theme="dark"[^{}]*data-wave-screen="27"[^{}]*\.v121-activity-field[^{}]* i\s*\{[^}]*color:/);
+});
+
+test('27 • a fresh calendar in a different month can correct a refused draft without a second append',async t=>{
+ const {c,submit,form,fields}=await edit27(t,'add');
+ changeProjection(c,(r,tr)=>{tr.start='2026-12-10';tr.end='2026-12-13';tr.days=4;});
+ await submit();assert.deepEqual(ids(c),[]);assert.equal(fields.date.min,'2026-12-10');assert.equal(fields.date.max,'2026-12-13');
+ fields.date.value='2026-12-13';await submit();
+ assert.equal(c.read().activities.length,4);assert.equal(c.read().activities[3].date,'2026-12-13');
+ assert.equal(c.read().activities[3].title,'מוזיאון יפן');
+ assert.equal(c.m.get(active),c.m.get(mirror));assert.equal(form.isConnected,false);
+});

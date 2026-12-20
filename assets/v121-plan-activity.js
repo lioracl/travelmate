@@ -78,8 +78,9 @@
   var wrap=el('div','v121-activity-saved-place'), note=el('small','','בטיול הזה אין מקומות שמורים');
   note.setAttribute('role','status');
   var pick=btn('בחירה ממקומות שמורים',function(){
+   if(pick.disabled || field.disabled || a.form.getAttribute('aria-busy')==='true')return;
    var opened=window.TravelMatePlaces40?.openSavedPicker(pick,function(place){
-    if(!live(a,field))return false;
+    if(!live(a,field) || field.disabled || a.form.getAttribute('aria-busy')==='true')return false;
     field.value=place.name;
     a.dirty=true;
     return true;
@@ -99,7 +100,7 @@
   if (control.getAttribute('aria-busy')==='true' || !current()) return;
   control.setAttribute('aria-busy','true');
   const fields=control.matches('form')
-    ? [...control.querySelectorAll('input,select,textarea,button[aria-pressed],button[type=submit]')].filter(node=>!node.disabled)
+    ? [...control.querySelectorAll('input,select,textarea,button[aria-pressed],button[type=submit],.v121-activity-saved-place button')].filter(node=>!node.disabled)
     : [control].filter(node=>!node.disabled);
   fields.forEach(node=>{node.disabled=true;});
   const view={key:control,current,status(state){
@@ -108,7 +109,7 @@
   try {
    const receipt=await perform(view);
    if (!current()) return;
-   if(!receipt?.tripId || !receipt.activityId || (!localOnly && !receipt.mutationId)) throw Error('ACTIVITY_UNCONFIRMED');
+   if(!receipt?.tripId || !['string','number'].includes(typeof receipt.activityId) || !String(receipt.activityId).trim() || (!localOnly && !receipt.mutationId)) throw Error('ACTIVITY_UNCONFIRMED');
    status.textContent=receipt.remote==='CONFIRMED'?'השינוי נשמר וסונכרן.':'השינוי נשמר מקומית וממתין לסנכרון.';
    complete(receipt);
    // A form may have just closed. Keep the outcome accessible in the plan.
@@ -119,6 +120,7 @@
   } catch(error) {
    if(current()) status.textContent=error.message==='FREE_TIME_CHANGED'
     ? 'החלון שנבחר כבר אינו זמין לפרטי הפעילות. הטיוטה נשמרה בטופס.'
+    : error.message==='ACTIVITY_DAY_UNAVAILABLE'?'היום כבר אינו בטווח הטיול. בדקו את התאריכים לפני שמירה נוספת.'
     : error.message==='FREE_TIME_SAVE_UNAVAILABLE'?'שמירה מתוך חלון זמן פנוי אינה זמינה במסלול זה. הטיוטה נשמרה בטופס.'
     : ['STALE_VERSION','TRIP_CONFLICT','TRIP_FIELD_CONFLICT','SUPERSEDED_OR_BLOCKED'].includes(error.message)
     ? 'התנגשות גרסאות. יש לבדוק את השינוי לפני ניסיון נוסף.'
@@ -185,7 +187,7 @@
   // Calendar and commitActivity distinguish an untimed item from a new one.
   const untimed=!!item && (item.time==null || item.time==='') &&
     !['fixed','window'].includes(window.TravelMateTripContext?.scheduleMode(item)||item.scheduleMode);
-  const draftActivityId=!id ? 'activity-'+crypto.randomUUID() : null;
+  const draftActivityId=id==null ? 'activity-'+crypto.randomUUID() : null;
   var heading=el('h2','v121-activity-form-heading','פעילות');
   form.style.rowGap='4px';
   heading.id='v121-activity-form-heading';
@@ -333,7 +335,7 @@
     return localOnly ? Promise.resolve(result).then(activityId=>({tripId:c.trip.id,activityId,remote:'PENDING'})) : result;
    },()=>{
     a.dirty=false;
-    const quickAdd=!id && a.trigger?.matches('[data-wave-plan-add], .next25-add, [data-wave-plan-free-time]');
+    const quickAdd=id==null && a.trigger?.matches('[data-wave-plan-add], .next25-add, [data-wave-plan-free-time]');
     const returning=!routeChanged && returnDay===selectedDate && returnRoute===location.href &&
      document.body.dataset.tripView==='plan' && current(c) && context()?.trip.ownerId===c.trip.ownerId &&
      (document.activeElement===document.body || a.root.contains(document.activeElement));
@@ -370,7 +372,19 @@
      target.focus({preventScroll:true});
      if(document.activeElement===target)planActionFocus={element:target,scope:c,day,route:location.href};
     }
-   },localOnly).finally(()=>navigation?.removeEventListener('currententrychange',trackRoute));
+   },localOnly,error=>{
+    if(error.message!=='ACTIVITY_DAY_UNAVAILABLE')return;
+    const latest=mountedProjection(a,form,c);
+    if(!latest)return;
+    const input=form.elements.date, dates=planDates(latest.trip);
+    input.min=latest.trip.start;
+    input.max=dates.length && dates.at(-1)<latest.trip.end?dates.at(-1):latest.trip.end;
+    // Let submitActivityControl restore field interactivity before focusing.
+    queueMicrotask(()=>{
+     if(live(a,input) && !input.disabled && !input.closest('[hidden],[inert]') &&
+        (document.activeElement===document.body || a.root.contains(document.activeElement)))input.focus();
+    });
+   }).finally(()=>navigation?.removeEventListener('currententrychange',trackRoute));
   });
   body.append(form);
   if(freeWindow)form.elements.title.focus({preventScroll:true});

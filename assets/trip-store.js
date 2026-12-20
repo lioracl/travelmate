@@ -834,6 +834,23 @@
 
   // The UI may be waiting for the projection lock. Check each changed target again
   // against the actual row, before merging independent, non-conflicting fields.
+  function containsActivityDate(trip, date) {
+    // Day counts and explicit bounds can be updated independently. Enforce both at commit.
+    if (trip.start==null && trip.end==null) return true;
+    function day(value) {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+      var timestamp = Date.parse(value+'T00:00:00Z');
+      return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0,10) === value ? timestamp : NaN;
+    }
+    var when = day(date), start = day(trip.start);
+    if (!Number.isFinite(when) || (trip.start!=null && !(when>=start)) ||
+        (trip.end!=null && !(when<=day(trip.end)))) return false;
+    if (trip.start==null || trip.days==null) return true;
+    if (!['number','string'].includes(typeof trip.days)) return false;
+    var days = Number(trip.days);
+    return Number.isSafeInteger(days) && days>0 && (when-start)/86400000 < days;
+  }
+
   function assertActivityTargets(current, requested, baseline) {
     function index(trip) {
       assertActivityIdentity(trip.activities);
@@ -843,6 +860,7 @@
     for (var id of new Set([...before.keys(), ...after.keys()])) {
       var old = before.get(id), patch = after.get(id), live = latest.get(id);
       if (equal(old, patch)) continue;
+      if (patch && !containsActivityDate(current, patch.date)) throw new Error('ACTIVITY_DAY_UNAVAILABLE');
       if (!id.trim() || id !== id.trim() ||
           old && (!admittedActivity(old,baseline) || !admittedActivity(live,current) || live.date !== old.date) ||
           patch && !admittedActivity(patch,requested) ||
@@ -1041,6 +1059,7 @@
     saveTrip: saveTrip,
     updateTrip: updateTrip,
     saveTripFields: saveTripFields,
+    containsActivityDate: containsActivityDate,
     ordinaryActivity: ordinaryActivity,
     removeOrdinaryActivity: removeOrdinaryActivity,
     saveOwnedBudgetSettings: saveOwnedBudgetSettings,

@@ -81,12 +81,12 @@ function mountCandidatePlanner(store, sync, buildActivity, buildMetadata) {
         const fresh=context(), original=structuredClone(row.trip);
         // After losing the form's identity (for example on reload), identical
         // fields alone are insufficient proof to create a second activity.
-        const unresolvedAdd=!id && pending?.payload.activities?.find(a=>a.id==='activity-'+pending.attemptId);
+        const unresolvedAdd=id==null && pending?.payload.activities?.find(a=>a.id==='activity-'+pending.attemptId);
         if(unresolvedAdd && Object.entries(fields).every(([k,v])=>String(unresolvedAdd[k]??'')===String(v??'')))
           throw Error('PENDING_DRAFT');
         const attemptId=crypto.randomUUID();
         const result=metadata ? buildMetadata(original,id,fields,fresh) : buildActivity(original,id,fields,fresh);
-        if(!id){result.id='activity-'+attemptId;result.trip.activities.at(-1).id=result.id;}
+        if(id==null){result.id='activity-'+attemptId;result.trip.activities.at(-1).id=result.id;}
         attempt={signature,generation:token,attemptId,row,trip:result.trip,id:result.id};
       }
       attempts.set(view.key,attempt);
@@ -207,7 +207,7 @@ function mountCandidatePlanner(store, sync, buildActivity, buildMetadata) {
       }
       if (!current()) throw Error('ACTIVITY_CONTEXT_CHANGED');
       const result=verifiedResult(remote);
-      if (remote==='CONFIRMED' && !id && !metadata) {
+      if (remote==='CONFIRMED' && id==null && !metadata) {
         const row=store.inspect(owner).find(item=>item.id===tripId&&!item.deleted);
         result.undo=undoAcknowledgedActivity(ref,row.confirmed);
       }
@@ -258,8 +258,8 @@ function applyActivityFields(draft,activityId,fields,now,validDate,defaultCatego
   var {scheduleMode,arrivalBufferMinutes,timeWindowStart,timeWindowEnd,...details}=fields;
   if(scheduleMode!==undefined&&!['fixed','flexible','window'].includes(scheduleMode))throw Error('INVALID_ACTIVITY_FIELD');
   draft.activities=draft.activities||[];
-  var index=activityId?draft.activities.findIndex(function(a){return String(a.id)===String(activityId)}):-1;
-  if(activityId&&(index<0||!(now.trip.activities||[]).some(function(a){return String(a.id)===String(activityId)})))throw Error('ACTIVITY_REMOVED');
+  var index=activityId!=null?draft.activities.findIndex(function(a){return String(a.id)===String(activityId)}):-1;
+  if(activityId!=null&&(index<0||!(now.trip.activities||[]).some(function(a){return String(a.id)===String(activityId)})))throw Error('ACTIVITY_REMOVED');
   var existing=draft.activities[index];
   var mode=existing?(scheduleMode??window.TravelMateTripContext?.scheduleMode(existing)??existing.scheduleMode):scheduleMode??'flexible';
   var preservesUntimed=existing && !Object.hasOwn(fields,'time') &&
@@ -411,6 +411,12 @@ var composer=document.createElement('form');composer.className='planner-composer
 if(window.matchMedia&&window.matchMedia('(max-width:650px)').matches){dateOptions.forEach(function(date,index){var activityCount=trip.activities.filter(function(item){return item.date===date.value}).length,savedCount=(trip.savedPlaces||[]).filter(function(item){return item.date===date.value}).length,hasNote=Boolean(String(trip.dayNotes[date.value]||'').trim());if(index>0&&!activityCount&&!savedCount&&!hasNote)collapsedDays[date.value]=true})}
 function buildActivity(draft,activityId,fields,now){
   return applyActivityFields(draft,activityId,fields,now,function(date){
+    // The trip can be rescheduled while an editor stays open. The same check runs under the write lock.
+    var store = window.TravelMateTripStore;
+    if (store?.containsActivityDate && now?.trip?.start != null && now.trip.days != null) {
+      if (!store.containsActivityDate(now.trip,date)) throw Error('ACTIVITY_DAY_UNAVAILABLE');
+      return true;
+    }
     return dateOptions.some(function(d){return d.value===date});
   },candidate ? 'פעילות' : undefined);
 }
@@ -609,9 +615,9 @@ commitActivity:function(context,activityId,fields,view,selectedWindow,draftActiv
   if(!context||!now||context.userId!==now.userId||context.generation!==now.generation||context.epoch!==now.epoch||context.trip.id!==now.trip.id)throw Error('ACTIVITY_CONTEXT_CHANGED');
   var result=buildActivity(JSON.parse(JSON.stringify(context.trip)),activityId,fields,now);
   if(selectedWindow){
-    if(activityId || !selectedWindow.activityId)throw Error('FREE_TIME_CHANGED');
+    if(activityId!=null || !selectedWindow.activityId)throw Error('FREE_TIME_CHANGED');
     result.id=result.trip.activities.at(-1).id=selectedWindow.activityId;
-  } else if(draftActivityId && !activityId) {
+  } else if(draftActivityId && activityId==null) {
     result.id=result.trip.activities.at(-1).id=draftActivityId;
   }
   return persistPlan(result.trip,context.trip,['activities'],function(){
