@@ -32,10 +32,11 @@
   function trimText(value, limit) { return String(value || '').trim().slice(0, limit); }
 
   function summarizeExpenses(expenses) {
-    var totals = {};
-    var categories = {};
+    var totals = Object.create(null);
+    var categories = Object.create(null);
     (Array.isArray(expenses) ? expenses : []).slice(0, 200).forEach(function (expense) {
-      var amount = Math.max(0, Number(expense && expense.amount || 0));
+      var amount = Number(expense?.amount);
+      if (!Number.isFinite(amount) || amount < 0) return;
       var currency = trimText(expense && expense.currency || 'EUR', 8).toUpperCase();
       var category = trimText(expense && expense.category || 'אחר', 60) || 'אחר';
       if (amount && /^[A-Z]{3}$/.test(currency)) totals[currency] = Number(((totals[currency] || 0) + amount).toFixed(2));
@@ -48,6 +49,16 @@
     };
   }
 
+  function currentContextRows(rows, trip) {
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(function (row) {
+      return row && typeof row==='object' && !Array.isArray(row) &&
+        !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
+        (row.ownerId == null || row.ownerId === String(trip.ownerId || '')) &&
+        (row.tripId == null || row.tripId === String(trip.id));
+    });
+  }
+
   function collectTripContext() {
     var id = selectedTripId();
     if (!id && document.body.classList.contains('home-page')) return null;
@@ -56,8 +67,8 @@
       return {
         id: String(trip.id), country: trimText(trip.country, 80), city: trimText(trip.city, 80),
         start: trip.start, end: trip.end, days: Number(trip.days || 1), type: trimText(trip.type, 40),
-        activities: (trip.activities || []).slice(0, 40).map(function (item) { return { date: item.date, time: item.time, title: trimText(item.title, 160), category: trimText(item.category, 60), duration: Number(item.duration || 0), done: Boolean(item.done) }; }),
-        savedPlaces: (trip.savedPlaces || []).slice(0, 30).map(function (item) { return { name: trimText(item.name, 160), category: trimText(item.category, 60), date: item.date }; })
+        activities: currentContextRows(trip.activities,trip).slice(0, 40).map(function (item) { return { date: item.date, time: item.time, title: trimText(item.title, 160), category: trimText(item.category, 60), duration: Number(item.duration || 0), done: Boolean(item.done) }; }),
+        savedPlaces: currentContextRows(trip.savedPlaces,trip).slice(0, 30).map(function (item) { return { name: trimText(item.name, 160), category: trimText(item.category, 60), date: item.date }; })
       };
     }
     var heading = document.querySelector('h1');
@@ -334,21 +345,6 @@
     bubble.appendChild(tools);
   }
 
-  function readTrips() {
-    var store = window.TravelMateTripStore;
-    if (store && store.getTrips) {
-      try { return store.getTrips(); } catch (error) {}
-    }
-    var service = activeCloud();
-    if (service && service.getLocalTrips) {
-      try {
-        var cloudTrips = service.getLocalTrips();
-        if (Array.isArray(cloudTrips)) return cloudTrips;
-      } catch (error) {}
-    }
-    return [];
-  }
-
   function currentTripId() {
     return selectedTripId() || tripContext && (tripContext.id || tripContext.tripId);
   }
@@ -621,9 +617,24 @@
     if (Array.isArray(context)) return context.map(withoutBudget);
     var clean=Object.create(null);
     Object.keys(context).forEach(function(key){
-      if (!/^(budget|expense|receipt)/i.test(key)) clean[key]=withoutBudget(context[key]);
+      // Only user-authored message text can carry a user's free-form prompt.
+      // Never let a structured suggestion inherit raw private data from its caller.
+      var normalized=key.replace(/[_-]/g,'').toLowerCase();
+      if (/^(budget|expense|receipt|document|vault|password|credential|accesstoken|refreshtoken|authorization|gps|ainotes)/.test(normalized) ||
+          /^(session|latitude|longitude|lat|lon|lng|coordinates|merchant|note|notes|ownerid|userid)$/.test(normalized)) return;
+      clean[key]=withoutBudget(context[key]);
     });
     return clean;
+  }
+  // Only an admitted owner projection can contribute finance. Bound its contents
+  // before serializing. A missing projection never means that the budget is zero.
+  function ownerSummary(trip) {
+    var summary = { budgetUnlimited: Boolean(trip.budgetUnlimited) };
+    if (typeof trip.budget==='number' && Number.isFinite(trip.budget) && trip.budget>=0) summary.budget=trip.budget;
+    if (Array.isArray(trip.expenses)) {
+      return { ...summary, expenseSummary: summarizeExpenses(trip.expenses) };
+    }
+    return summary;
   }
   function assistantRequestContext(context,session) {
     var clean=withoutBudget(context);
@@ -635,23 +646,59 @@
     }else if(document.body.classList.contains('home-page') && id && String(selectedTripId())===id){
       trip=captureAiNoteScope(id)?.current();
     }
-    if(!trip || trip.ownerId!==session.user.id || currentAuthUserId()!==session.user.id)return clean;
-    if(typeof trip.budget==='number' && Number.isFinite(trip.budget) && trip.budget>=0)clean.budget=trip.budget;
-    clean.budgetUnlimited=trip.budgetUnlimited===true;
-    if(Array.isArray(trip.expenses))clean.expenseSummary=summarizeExpenses(trip.expenses);
-    return clean;
+    if(!id || !trip || String(trip.id)!==id || trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending ||
+       trip.ownerId!==session.user.id || currentAuthUserId()!==session.user.id)return clean;
+    return Object.assign(clean,ownerSummary({
+      budget:trip.budget,budgetUnlimited:trip.budgetUnlimited===true,
+      expenses:Array.isArray(trip.expenses)?currentContextRows(trip.expenses,trip):null
+    }));
   }
   function hasFinancial(projection) {
     return projection && Object.prototype.hasOwnProperty.call(projection,'budgetUnlimited');
   }
+  function sameRecommendationInputs(trip, context) {
+    if (!trip) return false;
+    if (context?.contextMode !== 'EXISTING_TRIP') return true;
+    // The banner embeds itinerary data in both its prompt and structured context.
+    // Reject the whole submission if it was derived from stale or unowned records.
+    var activities=currentContextRows(trip.activities,trip), places=currentContextRows(trip.savedPlaces,trip);
+    if (activities.length!==(trip.activities?.length||0) || places.length!==(trip.savedPlaces?.length||0)) return false;
+    var transport=trip.transportContext || trip.transport || trip.transportation;
+    if (transport && typeof transport==='object' && !Array.isArray(transport) &&
+        !currentContextRows([transport],trip).length) return false;
+    var keys=['itineraryContext','savedPlacesContext','lodgingContext','transportContext'];
+    if (!keys.some(key=>Object.prototype.hasOwnProperty.call(context,key))) return true;
+    var api=window.TravelMateTripIntelligence;
+    if (typeof api?.normalizeContext!=='function') return false;
+    var current=api.normalizeContext({
+      activities:activities, savedPlaces:places, transportContext:transport,
+      lodgingContext:places.filter(place=>/מלון|לינה|hotel|hostel/i.test(String(place.category||'')+' '+String(place.name||'')))
+    },'EXISTING_TRIP');
+    return current && keys.every(key=>JSON.stringify(current[key])===JSON.stringify(context[key]));
+  }
   async function invokeAssistant(client, messages, contextOverride, session, request) {
-    var timer, result, read;
+    var timer, result, read, owned;
     var service=request.service, owner=new URLSearchParams(location.search).get('owner');
+    var supplied=contextOverride || tripContext;
+    var id=supplied?.id ?? supplied?.tripId;
+    if (supplied?.contextMode==='EXISTING_TRIP' || id!=null) {
+      if (!id || id!==selectedTripId() || supplied.tripId!=null && supplied.tripId!==id ||
+          supplied.ownerId!=null && supplied.ownerId!==(owner ?? session.user.id)) throw new Error('AI_REQUEST_STALE');
+      if (!owner || owner===session.user.id) {
+        owned=captureAiNoteScope(id);
+        if (!owned || String(owned.trip.ownerId||'')!==session.user.id) throw new Error('AI_REQUEST_STALE');
+      } else if (supplied.contextMode==='EXISTING_TRIP') throw new Error('AI_REQUEST_STALE');
+    }
     async function currentSession() {
-      var fresh=await service.getSession();
-      if (activeCloud()!==service || request.cloudGeneration!==service.currentIdentityGeneration?.() ||
-          !requestIsCurrent(request) || !fresh?.user?.id || fresh.user.id!==session.user.id ||
-          fresh.access_token!==session.access_token || read && !read.current()) throw new Error('AI_REQUEST_STALE');
+      var fresh=await service.getSession(), lease=service.currentSessionLease?.();
+      if (!requestIsCurrent(request) || (request.panelCurrent && !request.panelCurrent()) ||
+          !fresh?.user?.id || fresh.user.id!==session.user.id ||
+          !fresh.access_token || fresh.access_token!==session.access_token ||
+          !(Number.isSafeInteger(fresh.expires_at) && fresh.expires_at*1000>Date.now()) ||
+          (service.currentSessionLease && (!lease?.lineage || lease.actor!==fresh.user.id ||
+            lease.generation!==request.cloudGeneration || !(lease.expiresAt>Date.now()))) ||
+          read && !read.current() || owned && !sameRecommendationInputs(owned.current(),supplied))
+        throw new Error('AI_REQUEST_STALE');
       return fresh;
     }
     try {
@@ -660,20 +707,29 @@
         if (!read || !await read.verify()) throw new Error('AI_REQUEST_STALE');
       }
       var fresh=await currentSession();
-      if (fresh.expires_at!=null && Number(fresh.expires_at)*1000<=Date.now()) throw new Error('AI_REQUEST_STALE');
-      var body={messages:withoutBudget(messages),context:assistantRequestContext(contextOverride || tripContext,fresh),locale:document.documentElement.lang || 'he'};
-      var supplied=contextOverride || tripContext;
+      var body={messages:messages.filter(validMessage).map(({role,content})=>({role,content})),
+        context:assistantRequestContext(supplied,fresh),locale:document.documentElement.lang || 'he'};
       var requiresBudget=messages.some(message=>financialReplies.has(message)) ||
         supplied?.contextMode==='EXISTING_TRIP' && typeof supplied.budget==='number';
       var financial = hasFinancial(body.context);
       if (requiresBudget && !financial) throw new Error('AI_REQUEST_STALE');
-      var invokeRequest = client.functions.invoke('travel-assistant', {body:body});
       var deadline = new Promise(function (resolve, reject) {
         timer = setTimeout(function () { reject(new Error('AI_TIMEOUT')); }, 30000);
       });
-      result = await Promise.race([invokeRequest, deadline]);
+      try {
+        result = await Promise.race([client.functions.invoke('travel-assistant', {body:body}), deadline]);
+      } catch (error) {
+        await currentSession();
+        throw error;
+      }
       fresh=await currentSession();
-      if (fresh.expires_at!=null && Number(fresh.expires_at)*1000<=Date.now()) throw new Error('AI_REQUEST_STALE');
+      if (result.error) {
+        var errorBody;
+        try { errorBody = await Promise.race([result.error.context.clone().json(),deadline]); }
+        catch (_) { /* Preserve the SDK error when no structured reason is available. */ }
+        await currentSession();
+        if (errorBody) result.error.travelMateCode = [errorBody.error,errorBody.providerCode,errorBody.providerStatus].filter(Boolean).join(':');
+      }
       if (financial) {
         var scope = {request:request, context:{id:supplied.id || supplied.tripId},
           session:{user:{id:fresh.user.id}, expires_at:fresh.expires_at}};
@@ -683,9 +739,6 @@
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       read?.close();
-    }
-    if (result.error) {
-      try { var errorBody = await result.error.context.clone().json(); result.error.travelMateCode = [errorBody && errorBody.error, errorBody && errorBody.providerCode, errorBody && errorBody.providerStatus].filter(Boolean).join(':'); } catch (parseError) {}
     }
     return result;
   }
@@ -1194,8 +1247,11 @@
     return String((state.session && state.session.user && state.session.user.id) || localStorage.getItem('travelmate-active-user') || '');
   }
   function requestIsCurrent(context) {
-    if (!context || context.generation !== state.lifecycleGeneration ||
-        context.route !== undefined && context.route !== location.search) return false;
+    if (!context || notesPageHidden || context.generation !== state.lifecycleGeneration ||
+        context.routeEpoch !== undefined && context.routeEpoch !== notesRouteEpoch ||
+        context.route !== undefined && context.route !== location.search ||
+        context.service && (context.service !== activeCloud() ||
+          context.cloudGeneration !== context.service.currentIdentityGeneration?.())) return false;
     if (context.userId !== undefined && String(currentAuthUserId() || '') !== String(context.userId || '')) return false;
     if (window.TravelMateHomeNavigation && context.homeKey !== (selectedTripId() || 'general')) return false;
     return context.storageKey === storageKey;
@@ -1330,12 +1386,12 @@
   }
 
   async function requestWithContext(messages, context) {
-    var requestGeneration = state.lifecycleGeneration, requestRoute = location.search;
+    var requestGeneration = state.lifecycleGeneration, requestRoute = location.search, requestEpoch = notesRouteEpoch;
     var service = activeCloud(), cloudGeneration = service?.currentIdentityGeneration?.();
     var session = await getSession();
     if (requestGeneration !== state.lifecycleGeneration || requestRoute !== location.search) throw new Error('AI_REQUEST_STALE');
     if (!session || !session.user) throw new Error('NAVO_AUTH_REQUIRED');
-    var requestContext = { generation: requestGeneration, userId: String(session.user.id), storageKey: conversationStorageKey(session.user.id), route: requestRoute, homeKey: window.TravelMateHomeNavigation ? selectedTripId() || 'general' : null };
+    var requestContext = { generation: requestGeneration, routeEpoch: requestEpoch, userId: String(session.user.id), storageKey: conversationStorageKey(session.user.id), route: requestRoute, homeKey: window.TravelMateHomeNavigation ? selectedTripId() || 'general' : null };
     if (!requestIsCurrent(requestContext)) throw new Error('AI_REQUEST_STALE');
     requestContext.service=service;requestContext.cloudGeneration=cloudGeneration;
     var client = await service.getClient();
@@ -1387,18 +1443,48 @@
   function contextualNearbyIntent(content) {
     var helper = window.TravelMateTripContext;
     var tripId = currentTripId();
-    var trip = tripId && readTrips().find(function (item) { return String(item.id) === String(tripId); });
-    if (!trip || !helper || typeof helper.parseMateNearbyIntent !== 'function') return null;
+    if (!tripId || !helper || typeof helper.parseMateNearbyIntent !== 'function') return null;
     var intent = helper.parseMateNearbyIntent(content);
-    return intent ? { intent: intent, trip: trip } : null;
+    if (!intent) return null;
+    // Explicit local intent stays local even if the destination cannot be admitted.
+    var origin = location.search, params = new URLSearchParams(origin), epoch=notesRouteEpoch;
+    var store=window.TravelMateTripStore, service=activeCloud(), actor=String(currentAuthUserId() || '');
+    var owner=params.get('owner'), generation=service?.currentIdentityGeneration?.();
+    var token=mateOpenToken, lifecycle=state.lifecycleGeneration, lease=service?.currentSessionLease?.();
+    function current(phase) {
+      if (notesPageHidden || lifecycle!==state.lifecycleGeneration || service!==activeCloud() ||
+          generation!==service?.currentIdentityGeneration?.() || actor!==String(currentAuthUserId()||'') ||
+          store!==window.TravelMateTripStore || helper!==window.TravelMateTripContext ||
+          params.getAll('id').length!==1 || params.get('id')!==String(tripId) ||
+          params.getAll('owner').length>1 || params.has('invite') || (owner!==null && owner!==actor)) return null;
+      if (phase==='origin' && (!state.open || token!==mateOpenToken)) return null;
+      if (phase==='places') {
+        var target=new URLSearchParams(origin);
+        target.set('view','places');
+        if (notesRouteEpoch>epoch+1 || target.toString()!==new URLSearchParams(location.search).toString()) return null;
+      } else if (origin!==location.search || epoch!==notesRouteEpoch) return null;
+      if (actor) {
+        var live=service?.currentSessionLease?.();
+        if (!lease?.lineage || live?.lineage!==lease.lineage || live.actor!==actor ||
+            live.generation!==generation || !(live.expiresAt>Date.now())) return null;
+      }
+      var trip=store?.getRouteTrip?.(tripId,owner);
+      return trip && String(trip.id)===String(tripId) && String(trip.ownerId||'')===actor &&
+        !trip.deleted && !trip.deletedAt && !trip.deleted_at && !trip.deletePending ? trip : null;
+    }
+    return {intent:intent, current:current};
   }
 
-  function waitForNearbyPanel() {
+  function waitForNearbyPanel(action) {
     return new Promise(function (resolve, reject) {
       var deadline = Date.now() + 6000;
       function check() {
         var panel = document.querySelector('#places [data-nearby-places]');
-        if (panel && panel.dataset.nearbyInitialized === 'true' && window.TravelMateNearby) { resolve(panel); return; }
+        // When the assistant overlay is closing, navigate() queues Places until popstate.
+        var current=action.current('places');
+        if (!current && !action.current('closing')) { reject(new Error('AI_REQUEST_STALE')); return; }
+        if (current && document.body.dataset.tripView==='places' && panel &&
+            panel.dataset.nearbyInitialized === 'true' && window.TravelMateNearby) { resolve(panel); return; }
         if (Date.now() >= deadline) { reject(new Error('NEARBY_NOT_READY')); return; }
         setTimeout(check, 30);
       }
@@ -1410,11 +1496,17 @@
     var features = window.TravelMateFeatures;
     var navigation = window.TravelMateNavigation;
     if (!features || typeof features.load !== 'function' || !navigation || typeof navigation.open !== 'function') throw new Error('NEARBY_NOT_READY');
+    if (!action.current('origin')) throw new Error('AI_REQUEST_STALE');
     var loaded = await features.load('places');
     if (loaded === false) throw new Error('NEARBY_NOT_READY');
+    if (!action.current('origin') || features!==window.TravelMateFeatures || navigation!==window.TravelMateNavigation)
+      throw new Error('AI_REQUEST_STALE');
     navigation.open('places');
-    var panel = await waitForNearbyPanel();
-    var detail = { trip: action.trip, now: new Date(), bufferMinutes: 30, source: 'mate', mood: action.intent.mood || '', categories: Array.isArray(action.intent.categories) ? action.intent.categories.slice() : [], miniRoute: Boolean(action.intent.miniRoute), routeStops: Number(action.intent.routeStops || 0) };
+    var panel = await waitForNearbyPanel(action), trip=action.current('places');
+    if (!trip || !panel || panel.isConnected===false || document.body.dataset.tripView!=='places' ||
+        features!==window.TravelMateFeatures || navigation!==window.TravelMateNavigation)
+      throw new Error('AI_REQUEST_STALE');
+    var detail = { trip: trip, now: new Date(), bufferMinutes: 30, source: 'mate', mood: action.intent.mood || '', categories: Array.isArray(action.intent.categories) ? action.intent.categories.slice() : [], miniRoute: Boolean(action.intent.miniRoute), routeStops: Number(action.intent.routeStops || 0) };
     if (Number.isFinite(action.intent.availableMinutes)) detail.availableMinutes = action.intent.availableMinutes;
     panel.dispatchEvent(new CustomEvent('travelmate:contextual-nearby', { detail: detail }));
   }
@@ -1422,9 +1514,19 @@
   async function sendMessage(forcedText) {
     if (state.busy) return;
     var content = trimText(forcedText || ui.input.value, 4000); if (!content) return;
-    var requestGeneration = state.lifecycleGeneration, requestRoute = location.search;
+    var requestGeneration = state.lifecycleGeneration, requestRoute = location.search, requestEpoch = notesRouteEpoch;
     var requestContext = null;
     setOpen(true); ui.input.value = ''; autoGrow();
+    var requestPanel = mateOpenToken;
+    function stillOpen() {
+      return state.open && !notesPageHidden && requestPanel===mateOpenToken &&
+        requestGeneration===state.lifecycleGeneration && requestEpoch===notesRouteEpoch && requestRoute===location.search;
+    }
+    function finishMessage() {
+      if (requestGeneration!==state.lifecycleGeneration) return;
+      setBusy(false);
+      if (stillOpen() && (document.activeElement===ui.input || document.activeElement===document.body)) ui.input.focus();
+    }
     state.messages.push({ role: 'user', content: content }); state.messages = state.messages.slice(-16); persistMessages(); addMessage('user', content);
     var nearbyAction = contextualNearbyIntent(content);
     if (nearbyAction) {
@@ -1435,28 +1537,30 @@
         await openContextualNearby(nearbyAction);
         if (requestGeneration === state.lifecycleGeneration) setStatus('החיפוש עבר ל־Places');
       } catch (error) {
-        if (requestGeneration !== state.lifecycleGeneration) return;
+        if (requestGeneration !== state.lifecycleGeneration || !state.open || requestRoute!==location.search) return;
+        if (error.message==='AI_REQUEST_STALE') { setStatus('פרטי הטיול השתנו. יש לפתוח את הטיול מחדש.'); return; }
         addMessage('assistant', 'לא הצלחתי לפתוח את החיפוש הקרוב כרגע. אפשר להמשיך לשאול אותי כרגיל או לפתוח את Places ידנית.');
         setStatus('חיפוש Places אינו זמין כרגע');
-      } finally { if (requestGeneration === state.lifecycleGeneration) { setBusy(false); if (state.open) ui.input.focus(); } }
+      } finally { finishMessage(); }
       return;
     }
     setBusy(true); setStatus('חושב על התשובה…'); var typing = typingRow();
     try {
       var service = activeCloud(), cloudGeneration = service?.currentIdentityGeneration?.();
       var session = await getSession();
-      if (requestGeneration !== state.lifecycleGeneration || requestRoute !== location.search) { typing.remove(); return; }
+      if (!stillOpen()) { typing.remove(); return; }
       if (!session || !session.user) {
         typing.remove(); showInlineLogin(content);
         setStatus('נדרשת התחברות'); return;
       }
-      requestContext = { generation: requestGeneration, userId: String(session.user.id), storageKey: conversationStorageKey(session.user.id), route: requestRoute, homeKey: window.TravelMateHomeNavigation ? selectedTripId() || 'general' : null };
+      requestContext = { generation: requestGeneration, routeEpoch: requestEpoch, userId: String(session.user.id), storageKey: conversationStorageKey(session.user.id), route: requestRoute, homeKey: window.TravelMateHomeNavigation ? selectedTripId() || 'general' : null };
       if (!requestIsCurrent(requestContext)) { typing.remove(); return; }
       requestContext.service=service;requestContext.cloudGeneration=cloudGeneration;
+      requestContext.panelCurrent=stillOpen;
       var client = await service.getClient();
-      if (!requestIsCurrent(requestContext)) { typing.remove(); return; }
+      if (!stillOpen() || !requestIsCurrent(requestContext)) { typing.remove(); return; }
       var result = await invokeAssistant(client, state.messages.slice(-12), null, session, requestContext);
-      if (!requestIsCurrent(requestContext)) { typing.remove(); return; }
+      if (!stillOpen() || !requestIsCurrent(requestContext)) { typing.remove(); return; }
       if (result.error) {
         if (!requestIsCurrent(requestContext)) { typing.remove(); return; }
         throw result.error;
@@ -1469,9 +1573,11 @@
       var responseState = { id: 'navo-response-' + Date.now(), content: answer, question: content, data: result.data || {}, messages: state.messages.slice(-12), context: tripContext ? JSON.parse(JSON.stringify(tripContext)) : null, message: assistantMessage };
       typing.remove(); state.messages.push(assistantMessage); state.messages = state.messages.slice(-16); persistMessages(); addMessage('assistant', answer, { responseState: responseState }); retireFinancialReplies(); setStatus('מחובר · ההקשר של הטיול פעיל');
     } catch (error) {
-      if (requestGeneration !== state.lifecycleGeneration || requestContext && !requestIsCurrent(requestContext)) { typing.remove(); return; }
-      console.error('TravelMate AI request failed', error); typing.remove(); addMessage('assistant', '<div class="ai-login-card ai-error-card">' + escapeText(friendlyError(error)) + '</div>', { html: true, temporary: true }); setStatus('החיבור ל־AI אינו זמין');
-    } finally { if (requestGeneration === state.lifecycleGeneration) { setBusy(false); ui.input.focus(); } }
+      typing.remove();
+      if (!stillOpen() || requestContext && !requestIsCurrent(requestContext)) return;
+      if (error?.message==='AI_REQUEST_STALE') { setStatus('יש לבדוק את פרטי הטיול והחיבור לפני שאלה נוספת.'); return; }
+      addMessage('assistant', '<div class="ai-login-card ai-error-card">' + escapeText(friendlyError(error)) + '</div>', { html: true, temporary: true }); setStatus('החיבור ל־AI אינו זמין');
+    } finally { finishMessage(); }
   }
 
   function autoGrow() { ui.input.style.height = 'auto'; ui.input.style.height = Math.min(ui.input.scrollHeight, 110) + 'px'; }
