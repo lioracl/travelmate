@@ -1735,23 +1735,42 @@
       scope.signal.removeEventListener('abort', dispose);
     }
     function check(signal) {
+      try { checkAccess(signal); }
+      catch (error) { dispose();throw error; }
+    }
+    function checkAccess(signal) {
       var admitted = window.TravelMateNext25Source?.snapshot(), trip = store?.getTrip(tripId, owner);
+      const route = new URLSearchParams(location.search);
+      const matchesTrip = id => ['number','string'].includes(typeof id) && String(id) === tripId;
       if (ended.signal.aborted || scope.signal.aborted || signal?.aborted || !current() ||
           !owner || owner !== scope.userId || !tripId || cloud !== window.TravelMateCloud || store !== window.TravelMateTripStore ||
           !Number.isSafeInteger(generation) || generation !== cloud.currentIdentityGeneration() ||
           cloud.currentUserId?.() !== owner || !admitted || admitted.epoch !== scope.epoch ||
-          String(admitted.ownerId) !== owner || String(admitted.userId) !== owner || String(admitted.tripId) !== tripId ||
-          new URLSearchParams(location.search).get('id') !== tripId || !trip ||
-          String(trip.ownerId) !== owner || String(trip.id) !== tripId || trip.deletedAt || trip.deleted_at ||
+          admitted.ownerId !== owner || admitted.userId !== owner || !matchesTrip(admitted.tripId) ||
+          typeof tripId !== 'string' || tripId.trim() !== tripId || route.getAll('id').length !== 1 || route.get('id') !== tripId ||
+          (route.has('owner') && (route.getAll('owner').length !== 1 || route.get('owner') !== owner)) || !trip ||
+          trip.ownerId !== owner || !matchesTrip(trip.id) || trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending ||
           (token && token.until <= Date.now())) throw indexError('CONTEXT_CHANGED');
     }
     async function authorize(signal) {
       check(signal);
-      var access = await cloud.getPrivateStorageSession();
-      check(signal);
-      var verified = indexSession(access?.session, owner);
-      if (token && (verified.id !== token.id || verified.aal !== token.aal)) throw indexError('CONTEXT_CHANGED');
-      return verified;
+      try {
+        var access = await cloud.getPrivateStorageSession();
+        check(signal);
+        var verified = indexSession(access?.session, owner);
+        if (token && (verified.id !== token.id || verified.aal !== token.aal)) throw indexError('CONTEXT_CHANGED');
+        if (token && verified.until < token.until) limitSession(verified);
+        return verified;
+      } catch (error) {
+        // Stop using this file picker and retire its private UI as soon as proof is lost.
+        dispose();throw error;
+      }
+    }
+    function limitSession(next) {
+      if (token && next.until > token.until) return;
+      token = next;
+      clearTimeout(timer);
+      timer = setTimeout(dispose,Math.max(0,Math.min(token.until-Date.now(),2147483647)));
     }
     function aad(id) {
       return new TextEncoder().encode(JSON.stringify(['travelmate-local-document-v1',owner,tripId,id]));
@@ -1975,19 +1994,34 @@
     }
     scope.signal.addEventListener('abort', dispose, { once: true });
     allowedOrigins.forEach(function (name) {window.addEventListener(name,dispose,{signal:ended.signal});});
+    function recheckProjection() {
+      try { check(); } catch (_) { /* check already retired this access */ }
+    }
+    for (const name of ['travelmate:trip-synced','travelmate:local-trips-updated']) {
+      window.addEventListener(name,recheckProjection,{signal:ended.signal});
+    }
+    window.addEventListener('storage',function (event) {
+      if (!event.isTrusted || ended.signal.aborted) return;
+      try {
+        if (event.storageArea!==window.localStorage) return;
+        // Cross-tab notifications invalidate the view. Never deserialize a peer's event value.
+        if (event.key===null || cloud.cacheChangeType(event.key)) recheckProjection();
+      } catch (_) { dispose(); }
+    },{signal:ended.signal});
     try {
       token = await authorize();
       function observe(event, session) {
         try {
           var next = indexSession(session,owner);check();
           if (event === 'SIGNED_OUT' || token.id !== next.id || token.aal !== next.aal) dispose();
+          else if (next.until < token.until) limitSession(next);
         } catch (_) { dispose(); }
       }
       var watching = await cloud.onAuthChange(observe,observe);
       subscription = watching?.data?.subscription;
       if (!subscription?.unsubscribe) throw indexError('UNAVAILABLE');
       check();
-      timer = setTimeout(dispose,Math.max(0,Math.min(token.until-Date.now(),2147483647)));
+      limitSession(token);
       return Object.freeze({pick:pick,commit:commit,retrieve:retrieve,list:list,dispose:dispose,signal:ended.signal,
         relationStatus:relationStatus,linkDocument:linkDocument,retrieveRelated:retrieveRelated});
     } catch (error) { dispose();throw error; }
