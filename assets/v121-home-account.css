@@ -178,6 +178,21 @@ html[data-theme="light"] body.home-page .v121-home[data-screen-id="01"] .v121-ho
 html[data-theme="dark"] .v121-home[data-screen-id="21"] .v121-home-row:not(:last-child)>i{background:#25415c;color:#c5e4ff}
 
 /* Dashboard and trip archive summary use the existing archive icon dimensions in Dark. */
+body.home-page .v121-home[data-screen-id="19"] .v121-home-stats>div {
+  min-inline-size:0;
+  text-align:start;
+}
+body.home-page .v121-home[data-screen-id="19"] .v121-home-stats strong {
+  overflow-wrap:anywhere;
+  font-size:1rem;
+  line-height:1.35;
+  margin-block-end:4px;
+  color:inherit;
+}
+body.home-page .v121-home[data-screen-id="19"] .v121-home-stats small {
+  font-size:.75rem;
+  line-height:1.45;
+}
 html[data-theme="dark"] .v121-home:is([data-screen-id="19"],[data-screen-id="61"]) .v121-home-row>i {
   display:grid;place-items:center;align-self:center;width:34px;height:34px;
   border-radius:12px;background:#e5f4ff;color:#12629f;font-size:16px;line-height:1;

@@ -723,3 +723,107 @@ for(const mode of ['login','signup','recovery']){
   assert.equal(h.timers.filter(t=>t.ms===60000).length,Number(mode==='recovery'&&result!=='reject'));
  });
 }
+
+function dashboard19(customize=()=>{}){
+ const vm=require('node:vm'),fs=require('node:fs');
+ const src=fs.readFileSync('assets/home.js','utf8');
+ const slice=(start,end)=>{const i=src.indexOf(start),j=src.indexOf(end,i+start.length);
+  assert.ok(i>=0&&j>i,start);return src.slice(i,j);};
+ const trips=[
+  {ownerId:'A',id:'now',name:'ירושלים',start:'2028-02-28',end:'2028-02-29',activities:[
+   {id:'x',date:'2028-02-29',ownerId:'A',tripId:'now'},
+   {id:'y',date:'2028-02-29',done:true},
+   {id:'z',date:'2028-02-28'}]},
+  {ownerId:'A',id:'next',name:'אילת',start:'2028-03-02',end:'2028-03-04'},
+  {ownerId:'A',id:'later',name:'טוקיו',start:'2028-04-02',end:'2028-04-04'},
+  {ownerId:'B',id:'other',name:'פרטי',start:'2028-03-01',end:'2028-03-03'}
+ ];
+ customize(trips);
+ let time=Date.parse('2028-02-29T12:00:00+02:00');
+ const provider={currentUserId:()=> 'A',currentIdentityGeneration:()=>5};
+ const env={window:{dispatchEvent(){}},CustomEvent:class{},Date:class extends Date {
+    constructor(...args){super(...(args.length?args:[time]));}static now(){return time;}},
+  cloud:provider,currentSession:{user:{id:'A'}},renderedTrips:new Map(trips.map((x,i)=>[i,x])),
+  tripListPresentation:()=>({showTrips:true,phase:'confirmed'}),sessionGeneration:1,storageUnavailable:false};
+ vm.runInNewContext(fs.readFileSync('assets/user-profile.js','utf8'),env);
+ vm.runInNewContext(slice('  function todayValue()', '  function readStaticActivity(')+
+   slice('  function homeDateTime(', '  var closeTripDateEditor')+slice('  function adaptiveHomeContext(', '  function renderAdaptiveHome(')+
+   'this.api={'+slice('    snapshot: function () {\n      var user=cloud', '    openAccount: function(mode,admit)')+'}',env);
+ return {summary:()=>structuredClone(env.api.snapshot().summary),env,advance(){time=Date.parse('2028-03-01T00:00:01+02:00');}};
+}
+test('19 • concurrent current and upcoming trips populate each existing statistic independently in local time',()=>{
+ const h=dashboard19();
+ assert.deepEqual(h.summary(),{todayActivities:2,nextTrip:'אילת'});
+ h.advance();assert.deepEqual(h.summary(),{todayActivities:'—',nextTrip:'אילת'});
+});
+for(const [key,change] of Object.entries({
+ removed:row=>row.deletedAt=1, pending:row=>row.deletePending=true, archive:row=>row.isActive=false,
+ invalid:row=>row.start='2028-02-30',otherOwner:row=>row.ownerId='B'
+}))test('19 • upcoming selection skips '+key+' trip',()=>{
+ const h=dashboard19(trips=>{trips[0].isActive=false;change(trips[1]);});
+ assert.equal(h.summary().nextTrip,'טוקיו');
+});
+for(const [key,patch]of Object.entries({
+ deleted:{deleted:true},retired:{deleted_at:'2028-02-29'},owner:{ownerId:'B'},wrongTrip:{tripId:'other'},
+ malformed:{ownerId:['A']},pending:{deletePending:true}
+}))test('19 • today counter ignores '+key+' activity and counts completed entries once',()=>{
+ const h=dashboard19(trips=>Object.assign(trips[0].activities[0],patch));assert.equal(h.summary().todayActivities,1);
+});
+test('19 • unavailable list must never return stale stats through HomeOwner',()=>{
+ const h=dashboard19();h.env.tripListPresentation=()=>({showTrips:false,phase:'unavailable'});
+ assert.deepEqual(h.summary(),{todayActivities:'—',nextTrip:'—'});
+});
+test('19 • existing cards show separate labels and refresh both values on return without stealing focus',()=>{
+ const f=mount('19',{summary:{nextTrip:'אילת',todayActivities:2}});
+ const readValues=()=>f.doc.body.querySelector('.v121-home-stats').querySelectorAll('strong').map(n=>n.textContent);
+ assert.deepEqual(readValues(),['אילת','2']);
+ assert.deepEqual(f.doc.body.querySelector('.v121-home-stats').querySelectorAll('small').map(n=>n.textContent),['הטיול הקרוב','פעילויות היום']);
+ const control=action(f,'nav:01');control.focus();f.x.summary={nextTrip:'טוקיו',todayActivities:0};f.refresh('pageshow');
+ assert.deepEqual(readValues(),['טוקיו','0']);assert.equal(f.doc.activeElement===control,true);
+ f.x.tripList.showTrips=false;f.refresh('focus');assert.deepEqual(readValues(),['—','—']);
+});
+
+test('19 • the existing greeting tick refreshes an open dashboard only when the local date changes',()=>{
+ const f=mount('19',{summary:{nextTrip:'אילת',todayActivities:2}});
+ const fs=require('node:fs'),vm=require('node:vm'),src=fs.readFileSync('assets/home.js','utf8');
+ const ticks=[],events=[];
+ let local='2028-02-29';const scope={window:f.win,document:f.doc,localDateString:()=>local,
+  setInterval:(fn,ms)=>ticks.push({fn,ms}),currentSession:{user:{id:'A'}},
+  personalizedUser:()=>({greeting:'ערב טוב'}), CustomEvent:class{constructor(type,{detail}){this.type=type;this.detail=detail;}}
+ };
+ f.doc.addEventListener=()=>{};f.win.addEventListener('travelmate:home-rendered',evt=>events.push(evt.detail));
+ vm.runInNewContext(src.slice(src.indexOf('  function refreshLocalGreeting()'),src.indexOf('  setInterval(refreshLocalGreeting,60000);')+41),scope);
+ assert.equal(ticks.length,1);assert.equal(ticks[0].ms,60000);
+ const nav=action(f,'nav:01');nav.focus();ticks[0].fn();
+ const initialEvents=events.length;ticks[0].fn();assert.equal(events.length,initialEvents);
+ local='2028-03-01';f.x.summary={nextTrip:'אילת',todayActivities:0};
+ ticks[0].fn();
+ assert.equal(f.doc.body.querySelector('.v121-home-todayActivities').textContent,'0');
+ assert.equal(f.doc.activeElement===nav,true);assert.equal(events.length,initialEvents+1);
+ ticks[0].fn();assert.equal(events.length,initialEvents+1);
+});
+
+for (const patch of [{deletePending:true},{deletedAt:1}]) test('19 • unrelated retired trip cannot blank an eligible summary • '+Object.keys(patch)[0],()=>{
+ const h=dashboard19(trips=>Object.assign(trips[1],patch));
+ h.env.dateState=()=>({active:true});
+ const f=mount('19',structuredClone(h.env.api.snapshot()));
+ const read=()=>f.doc.body.querySelector('.v121-home-stats').querySelectorAll('strong').map(n=>n.textContent);
+ assert.deepEqual(read(),['טוקיו','2']);
+});
+
+for (const [name,patch,expected] of [
+ ['shorter live duration',{days:1},'—'],['unknown duration',{days:0},'—'],
+ ['reduced owner projection',{activities:undefined},'—'],['incomplete activities',{activities:{}},'—'],
+ ['confirmed empty',{activities:[]},0],['matching duration',{days:'2'},2]
+])test('19 • current trip • '+name,()=>{
+ const h=dashboard19(trips=>Object.assign(trips[0],patch));
+ assert.deepEqual(h.summary(),{todayActivities:expected,nextTrip:'אילת'});
+});
+for(const key of ['nav:01','להמשיך לטיולים שלי'])test('19 • live trip list refresh preserves the active dashboard action • '+key,()=>{
+ const f=mount('19');action(f,key).focus();f.refresh();assert.equal(f.doc.activeElement===action(f,key),true);
+ f.x.generation++;f.refresh();assert.equal(f.doc.activeElement===action(f,key),false);
+});
+test('19 • do not show cached statistics after switching owner, even with clean rows',()=>{
+ const f=mount('19',{summaryOwner:'B',summary:{nextTrip:'חסוי',todayActivities:7}});
+ assert.deepEqual(f.doc.body.querySelector('.v121-home-stats').querySelectorAll('strong').map(n=>n.textContent),['—','—']);
+});

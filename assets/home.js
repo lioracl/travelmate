@@ -1357,11 +1357,19 @@
   }
 
   function refreshLocalGreeting() {
-    if(document.hidden||!currentSession||!currentSession.user)return;
+    if(document.hidden)return;
+    const day=localDateString();
+    if(lastGreetingDay!==day){
+      lastGreetingDay=day;
+      if(document.body.dataset.homeScreen==='19')
+        window.dispatchEvent(new CustomEvent('travelmate:home-rendered',{detail:{localDayChanged:true}}));
+    }
+    if(!currentSession || !currentSession.user)return;
     var profile=personalizedUser(currentSession.user);
     var text=profile.greeting+(profile.firstName?' '+profile.firstName:'');
     document.querySelectorAll('[data-account-label],[data-smart-profile-greeting],[data-home-greeting]').forEach(function(node){node.textContent=text;});
   }
+  var lastGreetingDay=localDateString();
   document.addEventListener('visibilitychange',refreshLocalGreeting);
   window.addEventListener('pageshow',refreshLocalGreeting);
   setInterval(refreshLocalGreeting,60000);
@@ -1399,10 +1407,43 @@
     learning.textContent = summary.learningEnabled === true ? 'התאמה עתידית: הצטרפת במפורש' : 'התאמה עתידית: כבויה עד להצטרפות מפורשת';
   }
 
-  function adaptiveHomeContext(trips) {
+  function adaptiveHomeContext(trips,now) {
     var shared = window.TravelMateUserProfile;
-    if (shared && typeof shared.selectHomeContext === 'function') return shared.selectHomeContext(trips || [], new Date());
+    if (shared && typeof shared.selectHomeContext === 'function') return shared.selectHomeContext(trips || [], now || new Date());
     return { type: 'empty', trip: null };
+  }
+
+  function personalHomeSummary(owned,actor,visible) {
+    const summary={nextTrip:'—',todayActivities:'—'};
+    if(!visible || !actor)return summary;
+    const now=new Date(), today=localDateString(now);
+    const active=row=>row && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending;
+    const eligible=owned.filter(trip=>active(trip) && trip.ownerId===actor &&
+      homeDateTime(trip.start)<=homeDateTime(trip.end));
+    const current=adaptiveHomeContext(eligible,now);
+    // An active trip and a future one can coexist. Use the same arrival ordering in both views.
+    const future=current.type==='current'?adaptiveHomeContext(eligible.filter(t=>t.start>today),now):current;
+    if(future.type==='upcoming')summary.nextTrip=future.trip.name || future.trip.city || future.trip.country || '—';
+    if(current.type==='current'){
+      const trip=current.trip, rows=trip.activities;
+      // A reduced projection is not evidence of an empty itinerary.
+      if(!Array.isArray(rows))return summary;
+      if(trip.days!=null){
+        const offset=(homeDateTime(today)-homeDateTime(trip.start))/86400000;
+        if(!['number','string'].includes(typeof trip.days) || !/^[1-9]\d*$/.test(String(trip.days)) ||
+          !Number.isSafeInteger(Number(trip.days)) || offset>=Number(trip.days))return summary;
+      }
+      const counts=new Map();
+      for(const row of rows){
+        const id=String(row?.id??'').trim();
+        counts.set(id,(counts.get(id)||0)+1);
+      }
+      summary.todayActivities=rows.filter(row=>active(row) && row.date===today &&
+        ['string','number'].includes(typeof row.id) && String(row.id).trim()===String(row.id) &&
+        String(row.id)!=='' && counts.get(String(row.id))===1 && (row.ownerId==null || row.ownerId===actor) &&
+        (row.tripId==null || (['string','number'].includes(typeof row.tripId) && String(row.tripId)===String(trip.id)))).length;
+    }
+    return summary;
   }
 
   function renderAdaptiveHome(trips) {
@@ -3478,9 +3519,9 @@
     snapshot: function () {
       var user=cloud && cloud.currentUserId && cloud.currentUserId();
       var owned=Array.from(renderedTrips.values()).filter(function(trip){return String(trip.ownerId||'')===String(user||'');});
-      var context=adaptiveHomeContext(owned),now=new Date(),day=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
-      return {ready:sessionGeneration>0&&!storageUnavailable,tripList:tripListPresentation(),generation:cloud&&cloud.currentIdentityGeneration?cloud.currentIdentityGeneration():sessionGeneration,trips:owned.map(function(trip){return Object.assign(JSON.parse(JSON.stringify(trip)),{v121Active:dateState(trip).active});}),user:currentSession&&currentSession.user&&String(currentSession.user.id)===String(user)?JSON.parse(JSON.stringify(currentSession.user)):null,
-        summary:{nextTrip:context.type==='upcoming'?(context.trip.name||context.trip.city):'—',todayActivities:context.type==='current'?(context.trip.activities||[]).filter(function(a){return a.date===day;}).length:'—'}};
+      var list=tripListPresentation(), ready=sessionGeneration>0&&!storageUnavailable;
+      return {ready:ready,tripList:list,generation:cloud&&cloud.currentIdentityGeneration?cloud.currentIdentityGeneration():sessionGeneration,trips:owned.map(function(trip){return Object.assign(JSON.parse(JSON.stringify(trip)),{v121Active:dateState(trip).active});}),user:currentSession&&currentSession.user&&String(currentSession.user.id)===String(user)?JSON.parse(JSON.stringify(currentSession.user)):null,
+        summaryOwner:user,summary:personalHomeSummary(owned,user,ready && list.showTrips===true)};
     },
     openAccount: function(mode,admit){if(mode)setV121AuthMode(mode);return openAccountModal(null,admit);},
     closeAccount: closeAccountModal,

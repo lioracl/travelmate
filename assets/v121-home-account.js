@@ -248,7 +248,12 @@
     typeof row.ownerId==='string' && !!row.ownerId && row.ownerId===row.ownerId.trim() &&
     (!actor || listPresentation || row.ownerId===actor) && !row.deleted && !row.deletedAt && !row.deleted_at;
   });
-  return {...snapshot,trips,summary:trips.length===rows.length && !trips.some(t=>t.deletePending)?snapshot.summary:null};
+  // Older cached HomeOwner versions did not exclude pending deletions when computing statistics.
+  const filtered=snapshot.summaryOwner===actor && !!actor;
+  const retained=filtered?rows.filter(row=>row && !row.deleted && !row.deletedAt && !row.deleted_at):rows;
+  const complete=trips.length===retained.length && (filtered ||
+    (!('summaryOwner' in snapshot) && !trips.some(t=>t.deletePending)));
+  return {...snapshot,trips,summary:complete?snapshot.summary:null};
  }
  function go(id,trip){if(window.TravelMateHomeNavigation)window.TravelMateHomeNavigation.navigate(id,trip);}
  function clearDateEditStatus() {
@@ -727,7 +732,7 @@
   for(const child of Array.from(host.childNodes)) { if(child!==dateEditStatus && child!==tripListAnnouncer)child.remove(); }
   document.body.dataset.homeScreen=state.screen;host.dataset.screenId=state.screen;
   if (tripListAnnouncer && !['01','20'].includes(state.screen)) announceTripList('');
-  if(state.screen==='19'){host.append(heading('בית אישי — דשבורד','השראה למסע · לא טיול פעיל'));var stats=el('div','v121-home-stats');stats.append(el('div','',(d.summary?.nextTrip||'—')+'\nהטיול הקרוב'),el('div','',(d.summary?.todayActivities??'—')+'\nפעילויות היום'));var box=el('section','v121-home-card');box.append(el('h2','','מה נרצה לעשות?'),row('להמשיך לטיולים שלי','רשימת טיולים, מצב וארכיון','suitcase',()=>go('01')),nearbyRow(),consultationRow());host.append(stats,box);}
+  if(state.screen==='19'){host.append(heading('בית אישי — דשבורד','השראה למסע · לא טיול פעיל'));var stats=el('div','v121-home-stats');fillDashboardStats(stats,d);var box=el('section','v121-home-card');box.append(el('h2','','מה נרצה לעשות?'),row('להמשיך לטיולים שלי','רשימת טיולים, מצב וארכיון','suitcase',()=>go('01')),nearbyRow(),consultationRow());host.append(stats,box);}
   else if(['01','20'].includes(state.screen)){host.append(heading(state.screen==='01'?'הטיולים שלי':'ארכיון טיולים','כל הטיולים שלך, במקום אחד'));var search=el('input','v121-home-search');search.type='search';search.placeholder='חיפוש טיולים, יעדים או מקומות…';search.value=query;search.setAttribute('aria-label','חיפוש טיולים');var results=el('section','v121-home-results');
    var listRender = generation;
    var scope = d.tripList || {phase:d.ready?'confirmed':'initial',showTrips:d.ready};
@@ -903,6 +908,29 @@
   if(s.screen!=='19')clearDateEditStatus();
   state=s;render();if(hint)focusEdit(hint);
  });return;}setTimeout(bind,50);}bind();
+ function fillDashboardStats(stats,source){
+  for(const [key,label] of [['nextTrip','הטיול הקרוב'],['todayActivities','פעילויות היום']]){
+   let value=stats.querySelector('.v121-home-'+key);
+   if(!value){
+    const item=el('div');
+    value=el('strong','v121-home-'+key);
+    value.dir='auto';item.append(value,el('small','',label));stats.append(item);
+   }
+   value.textContent=String(source.summary?.[key]??'—');
+  }
+ }
+ function refreshDashboard(){
+  if(state.screen!=='19' || document.hidden)return;
+  const stats=host.querySelector('.v121-home-stats');
+  if(!stats)return;
+  const latest=data();
+  const same=latest.generation===listGeneration && latest.user?.id===renderedListAccount;
+  fillDashboardStats(stats,same?latest:{});
+ }
+ window.addEventListener('pageshow',refreshDashboard);
+ window.addEventListener('focus',refreshDashboard);
+ window.addEventListener('travelmate:user-profile-ready',refreshDashboard);
+ window.addEventListener('visibilitychange',refreshDashboard,true);
  function updateGreeting(){
   var greeting=host.querySelector('.v121-home-greeting');
   if(!greeting)return;
@@ -916,6 +944,7 @@
  function refreshHome() {
   var focused = document.activeElement;
   var hadHeadingFocus = focused === host.querySelector('h1');
+  const dashboardAction=state.screen==='19' && host.contains(focused) && focused?.dataset.homeAction;
   var edited = focused?.dataset.homeEditTrip;
   var listControl = state.screen === '01' ? '.v121-trip-card button[data-home-trip-owner]' :
    state.screen === '20' ? '.v121-archive-row[data-home-trip-owner]' : null;
@@ -926,6 +955,14 @@
   var retryFocused = host.contains(focused) && focused?.hasAttribute('data-home-list-retry');
   render();
   if (document.activeElement !== document.body) return;
+  if(dashboardAction && account && state.screen===screen && renderedListAccount===account &&
+     listGeneration===accountGeneration){
+   const buttons=Array.from(host.querySelectorAll('button')).filter(b=>
+    b.dataset.homeAction===dashboardAction && !b.disabled && !b.closest('[inert],[hidden],[aria-hidden="true"]') &&
+    b.getClientRects().length && getComputedStyle(b).visibility==='visible');
+   (buttons.length===1?buttons[0]:host.querySelector('h1'))?.focus({preventScroll:true});
+   return;
+  }
   if ((searchFocused || retryFocused) && account && state.screen === screen &&
       renderedListAccount === account && listGeneration === accountGeneration) {
    var target = (retryFocused && host.querySelector('[data-home-list-retry]')) ||
@@ -966,7 +1003,10 @@
   restoreArchiveSummaryFocus(data());void focusNearbyReturn();
   if (state.screen==='61') void qualifyArchiveReturn(data());
  });
- window.addEventListener('travelmate:home-rendered',()=>{refreshHome();void focusNearbyReturn();});
+ window.addEventListener('travelmate:home-rendered',event=>{
+  if(event?.detail?.localDayChanged){refreshDashboard();return;}
+  refreshHome();void focusNearbyReturn();
+ });
  window.addEventListener('travelmate:home-auth',()=>{refreshHome();void focusNearbyReturn();});
  window.addEventListener('travelmate:home-date-edit-retired',event=>{
   if(!host.getClientRects().length || host.inert)return;
