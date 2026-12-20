@@ -1225,7 +1225,7 @@
       } catch (localError) { if (current()) status.textContent = 'הסריקה החכמה לא זמינה כרגע. אפשר לראות את הקבלה ולהקליד את הפרטים ידנית.'; }
     }
   }
-  function pendingExpenseConversions(expenses) { return (expenses || state.expenses).some(function (expense) { return Number(expense.amount || 0) !== 0 && expense.currency && expense.currency !== 'EUR' && !(Number(state.rates[expense.currency]) > 0); }); }
+  function pendingExpenseConversions(expenses) { return (expenses || state.expenses).some(function (expense) { var amount = Number(expense.amount || 0); if (!expense.currency || expense.currency === 'EUR' || amount === 0) return false; var raw = state.rates[expense.currency]; var rate = (typeof raw === 'number' || (typeof raw === 'string' && raw.trim())) ? Number(raw) : 0; return !Number.isFinite(rate) || rate <= 0 || !Number.isFinite(amount / rate); }); }
   function pendingLocalConversion(euros) {
     if (!Number.isFinite(euros)) return true;
     if (!euros || state.localCurrency === 'EUR') return false;
@@ -1238,7 +1238,7 @@
     var spent = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
     return pendingLocalConversion(frame) || pendingLocalConversion(spent);
   }
-  function expenseInEuros(expense) { if (expense.currency === 'EUR' || !expense.currency) return Number(expense.amount || 0); var rate = Number(state.rates[expense.currency] || 0); return rate ? Number(expense.amount || 0) / rate : 0; }
+  function expenseInEuros(expense) { var amount = Number(expense.amount || 0); if (expense.currency === 'EUR' || !expense.currency) return amount; var raw = state.rates[expense.currency]; var rate = (typeof raw === 'number' || (typeof raw === 'string' && raw.trim())) ? Number(raw) : 0; var converted = Number.isFinite(rate) && rate > 0 ? amount / rate : NaN; return Number.isFinite(converted) ? converted : 0; }
   function renderExpenseList() {
     var summary = document.querySelector('[data-expense-summary]'); if (!summary) return; var total = state.expenses.reduce(function (sum, expense) { return sum + expenseInEuros(expense); }, 0);
     var localTotal = state.localCurrency === 'EUR' ? total : localFromEuros(total);

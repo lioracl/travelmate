@@ -186,7 +186,7 @@ test('A1 Screen 32 identity has precedence over an unavailable quote and remains
   assert.equal(b.server.writes.length,0);
 });
 
-function charts(frame={},amount=10,localCurrency='EUR',rates={}){
+function charts(frame={},amount=10,localCurrency='EUR',rates={},expenseCurrency='EUR'){
   const host={},copy={},bars={querySelectorAll:()=>[]};
   const summary={children:[0,1,2].map(()=>({insertAdjacentHTML(_,text){this.text=text;}})),closest:()=>null};
   const bar={style:{}},label={},caption={},classes={};
@@ -196,7 +196,7 @@ function charts(frame={},amount=10,localCurrency='EUR',rates={}){
     '#budget .budget-hero>div:first-child':copy};
   const sectionNode={querySelector:()=>host,classList:{toggle(){}}};
   const trip={budget:0,budgetSpecified:true,budgetUnlimited:false,...frame};
-  const state={trip,budgetUnlimited:trip.budgetUnlimited,expenses:[{...eur,amount}],budgetCategories:[],
+  const state={trip,budgetUnlimited:trip.budgetUnlimited,expenses:[{...eur,amount,currency:expenseCurrency}],budgetCategories:[],
     localCurrency,secondaryCurrency:'ILS',rates:{ILS:4,...rates},ilsRates:{ILS:1},rate:4};
   const ctx={state,money:(v,c)=>v+' '+c,escapeHtml:s=>s,budgetExpenseTotals:()=>({}),
     localFromEuros:v=>v*Number(state.rates[localCurrency]||0),
@@ -241,6 +241,14 @@ for(const rate of [undefined,false,0,-5,Infinity]){
     assert.doesNotMatch(f.copy+f.summary.innerHTML+f.host,/(?:0|Infinity|NaN) CZK/);
     assert.equal(f.label,'—');
     assert.doesNotMatch(f.meter['aria-label'],/אחוזים/);
+  });
+}
+for(const rate of [Infinity,-2,true,[4],Number.MIN_VALUE]){
+  test('TM82 legacy chart suppresses definitive totals for an invalid foreign expense rate '+String(rate),()=>{
+    const f=charts({budget:50},100,'EUR',{USD:rate},'USD');
+    assert.match(f.host,/\u05de\u05de\u05ea\u05d9\u05df \u05dc\u05e9\u05e2\u05e8/);
+    assert.doesNotMatch(f.copy+f.host,/(?:Infinity|NaN) EUR/);
+    assert.equal(f.label,'—');
   });
 }
 test('A1 a real foreign rate allows the zero-frame overrun and exact display price',()=>{
