@@ -48,8 +48,8 @@ function run(active = {}, copy = {}, {other=[], protect = false, reject = false}
     attest:()=>env.receiptRetirementAttestation(access,item,trip,'e1',nextFile,digest),
     calls:()=>calls};
 }
-for (const key of ['deleted_at','deletedAt','deletePending']) {
-  const flags = {[key]:key === 'deletePending' ? true : time};
+for (const key of ['deleted','deleted_at','deletedAt','deletePending']) {
+  const flags = {[key]:(key === 'deletePending' || key === 'deleted') ? true : time};
   test('retain old bytes for an inactive primary projection: ' + key, () => {
     const p = run(flags);
     assert.equal(p.projection(),null);
