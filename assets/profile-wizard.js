@@ -25,6 +25,12 @@ function currentWizard(generation){return modal&&!modal.hidden&&generation===wiz
 function staleWork(){return new Error('PROFILE_STALE_WORK')}
 
 var nativeEdit=null, retiredReceipt=null, previousModalInert=false;
+var profileOpening=null;
+function currentProfileOpening(opening){
+  return !!opening && opening===profileOpening && opening.cloud===window.TravelMateCloud &&
+    opening.cloud.currentIdentityGeneration?.()===opening.identityGeneration &&
+    (!opening.account || !opening.cloud.currentUserId || opening.cloud.currentUserId()===opening.account);
+}
 function boundAccount(edit) {
   return edit.cloud===window.TravelMateCloud && edit.cloud.currentUserId?.()===edit.account &&
     edit.cloud.currentIdentityGeneration?.()===edit.identityGeneration;
@@ -123,33 +129,37 @@ async function saveAccountProfile(edit) {
   setStatus('שומר את הפרופיל בחשבון…');
   try {
     await check();
+    if(!current())throw staleWork();
     if(photo){
       admitted=true;
       var photoUser=requireResult(await edit.cloud.uploadAvatar(photo,{style:null,normalized:true,ownerId:edit.account}));
       outcome=changeName||changePreferences?'PHOTO':'SAVED';
       await check();
+      if(!current())throw staleWork();
       publish(photoUser);
     }
     if(changeName || changePreferences){
       await check();
+      if(!current())throw staleWork();
       admitted=true;
       var profileUser=requireResult(await edit.cloud.updateProfileForOwner(edit.account,name,changePreferences?preferences:undefined));
       outcome='SAVED';
       await check();
+      if(!current())throw staleWork();
       publish(profileUser);
     }
     outcome='SAVED';
     if(!current())return;
     setStatus('הפרופיל נשמר בהצלחה.');
-    closeTimer=setTimeout(function () { if(current())closeWizard(); },450);
+    closeTimer=setTimeout(function () {
+      if(!currentWizard(generation))return;
+      if(current())closeWizard();else closeWizard(true,false);
+    },450);
   } catch (error) {
     if(current())setStatus(outcome==='PHOTO'?'שמירת התמונה אושרה. שמירת יתר השינויים לא אושרה.':errorMessage(error),true);
   } finally {
-    if(currentWizard(generation)){
-      saving=false;
-      busy=false;
-      setMutationDisabled(false);
-    } else if(admitted) void reportRetiredWrite(edit,outcome);
+    if(currentWizard(generation))finishProfileSave();
+    else if(admitted) void reportRetiredWrite(edit,outcome);
   }
 }
 
@@ -416,6 +426,15 @@ function collectPreferences(){
 }
 function setMutationDisabled(disabled){all('button:not([data-profile-wizard-close]),input,select').forEach(function(control){control.disabled=disabled});var close=el('[data-profile-wizard-close]');if(close)close.disabled=saving&&!nativeEdit;el('[data-profile-save]').setAttribute('aria-busy',disabled?'true':'false');if(!disabled){if(nativeEdit)el('[data-profile-next]').disabled=step!==1;else if(wizardMode!=='interests')el('[data-profile-next]').disabled=step===1?(!decodedImage&&!onboarding.photo):!selectedResult();all('[name="avatarStyle"]').forEach(function(input){input.disabled=!styleResults.some(function(item){return item.id===input.value&&item.status==='ready'})});syncPhotoActions();updateOnlineState()}}
 async function stillCurrentOwner(expectedOwner){var session=await window.TravelMateCloud.getSession();return session&&session.user&&String(session.user.id)===expectedOwner?session:null}
+function finishProfileSave(){
+  saving=false;
+  // Acknowledged is a terminal state. Do not unlock edits during the 450 ms
+  // confirmation, but allow the user to dismiss it without waiting.
+  busy=Boolean(closeTimer);
+  if(!busy){setMutationDisabled(false);return;}
+  el('[data-profile-wizard-close]').disabled=false;
+  el('[data-profile-save]').setAttribute('aria-busy','false');
+}
 async function saveProfileSafely(event){
   event.preventDefault();
   if(busy)return;
@@ -423,30 +442,68 @@ async function saveProfileSafely(event){
   if(step!==3)return;
   if(nativeEdit){await saveAccountProfile(nativeEdit);return;}
   var generation=wizardGeneration,saveOwner=ownerId,displayName=el('[name="displayName"]').value,preferences=collectPreferences();
+  var opening=profileOpening;
+  function currentSave(){
+    return currentWizard(generation) && currentProfileOpening(opening) &&
+      opening.account===saveOwner && saveOwner===ownerId;
+  }
+  async function checkOwner(){
+    var session=currentSave() && await stillCurrentOwner(saveOwner);
+    if(session && currentSave() && (!opening.lineage || sessionLineage(session,saveOwner)===opening.lineage))return;
+    throw new Error('AUTH_CONTEXT_CHANGED');
+  }
+  function publishSaved(result){
+    var confirmed=result?.data?.user;
+    if(!currentSave() || !confirmed || String(confirmed.id)!==saveOwner)throw new Error('AUTH_CONTEXT_CHANGED');
+    user=confirmed;
+    window.dispatchEvent(new CustomEvent('travelmate:profile-change',{detail:{user:user}}));
+    if(!currentSave())throw new Error('AUTH_CONTEXT_CHANGED');
+  }
+  function complete(message){
+    setStatus(message);
+    closeTimer=setTimeout(function(){
+      if(!currentWizard(generation))return;
+      if(currentSave())closeWizard();else closeWizard(true,false);
+    },450);
+  }
   busy=true;saving=true;var avatarSaved=false;setMutationDisabled(true);setStatus(wizardMode==='interests'?'שומר את ההעדפות…':'שומר את הפרופיל בחשבון…');
   try{
-    var session=await stillCurrentOwner(saveOwner);if(!currentWizard(generation)||!session)throw new Error('AUTH_CONTEXT_CHANGED');
+    await checkOwner();
+    if(!currentSave())throw new Error('AUTH_CONTEXT_CHANGED');
     if(wizardMode==='interests'){
       var preferenceResult=await window.TravelMateCloud.updatePreferencesForOwner(saveOwner,preferences);if(preferenceResult&&preferenceResult.error)throw preferenceResult.error;
-      session=await stillCurrentOwner(saveOwner);if(!currentWizard(generation)||!session)throw new Error('AUTH_CONTEXT_CHANGED');user=preferenceResult.data&&preferenceResult.data.user||user;window.dispatchEvent(new CustomEvent('travelmate:profile-change',{detail:{user:user}}));setStatus('העדפות הפרופיל נשמרו.');closeTimer=setTimeout(function(){if(currentWizard(generation))closeWizard()},450);return
+      await checkOwner();
+      publishSaved(preferenceResult);
+      complete('העדפות הפרופיל נשמרו.');
+      return;
     }
     var chosen=selectedResult(),imageBlob=profileImageKind==='photo'?profilePhotoBlob:(chosen&&chosen.blob);if(!imageBlob){setStatus('בחרו תמונה אמיתית או אווטר לפני השמירה.',true);return}
     var imageStyle=profileImageKind==='photo'?'photo':chosen.id;
     var avatarResult=await window.TravelMateCloud.uploadAvatar(fileFromBlob(imageBlob,imageStyle),{style:profileImageKind==='photo'?null:chosen.id,normalized:true,ownerId:saveOwner});
     if(avatarResult.error)throw avatarResult.error;avatarSaved=true;
-    session=await stillCurrentOwner(saveOwner);if(!currentWizard(generation)||!session||!avatarResult.data||!avatarResult.data.user||String(avatarResult.data.user.id)!==saveOwner)throw new Error('AUTH_CONTEXT_CHANGED');
-    user=avatarResult.data.user;window.dispatchEvent(new CustomEvent('travelmate:profile-change',{detail:{user:user}}));
+    await checkOwner();
+    publishSaved(avatarResult);
+    // A synchronous profile-change listener may have replaced the session.
+    await checkOwner();
+    if(!currentSave())throw new Error('AUTH_CONTEXT_CHANGED');
     var profileResult=await window.TravelMateCloud.updateProfileForOwner(saveOwner,displayName,preferences,{avatarStyle:profileImageKind==='photo'?null:onboarding.avatarStyle});
     if(profileResult&&profileResult.error)throw profileResult.error;
-    session=await stillCurrentOwner(saveOwner);if(!currentWizard(generation)||!session)throw new Error('AUTH_CONTEXT_CHANGED');
-    user=profileResult.data&&profileResult.data.user||user;window.dispatchEvent(new CustomEvent('travelmate:profile-change',{detail:{user:user}}));setStatus(profileImageKind==='photo'?'התמונה האמיתית נשמרה בפרופיל.':'הפרופיל נשמר בהצלחה.');closeTimer=setTimeout(function(){if(currentWizard(generation))closeWizard()},450)
-  }catch(error){if(currentWizard(generation))setStatus(avatarSaved?'התמונה נשמרה בחשבון המקורי. שמירת ההעדפות לא הושלמה בוודאות; התחברו שוב ובדקו.':errorMessage(error),true)}
-  finally{if(currentWizard(generation)){saving=false;busy=false;setMutationDisabled(false)}}
+    await checkOwner();
+    publishSaved(profileResult);
+    complete(profileImageKind==='photo'?'התמונה האמיתית נשמרה בפרופיל.':'הפרופיל נשמר בהצלחה.');
+  }catch(error){
+    if(currentWizard(generation) && !currentSave()){closeWizard(true,false);return;}
+    if(currentWizard(generation))setStatus(avatarSaved?'התמונה נשמרה בחשבון המקורי. שמירת ההעדפות לא הושלמה בוודאות; התחברו שוב ובדקו.':errorMessage(error),true)}
+  finally{if(currentWizard(generation))finishProfileSave();}
 }
 async function openWizard(button,mode,edit){
   if(modal&&!modal.hidden)return;
   clearRetiredReceipt();
   nativeEdit=edit||null;
+  var cloud=window.TravelMateCloud;
+  // The original profile and interests editors must use their opening authority, even
+  // if the same person signs back in while a draft is still open.
+  var opening=profileOpening=edit?null:{cloud:cloud,identityGeneration:cloud.currentIdentityGeneration?.()};
   wizardMode=mode==='interests'?'interests':'full';
   if(edit)wizardMode='account';
   if(modal)delete modal.dataset.travelerReset;
@@ -456,11 +513,18 @@ async function openWizard(button,mode,edit){
   previousBodyOverflow=document.body.style.overflow;document.body.style.overflow='hidden';
   el('[data-profile-wizard-close]').disabled=false;el('[data-profile-wizard-close]').focus();
   try{
-    var session=await (edit?boundSession(edit):window.TravelMateCloud.getSession());
+    var session=await (edit?boundSession(edit):cloud.getSession());
     if(!currentWizard(generation))return;
     if(edit && !edit.current()){closeWizard(true,false);return;}
     if(!session?.user)throw new Error('AUTH_REQUIRED');
     if(edit)edit.lineage=sessionLineage(session,edit.account);
+    else {
+      opening.account=String(session.user.id||'');
+      opening.lineage=sessionLineage(session,opening.account);
+      if(!opening.account || !currentProfileOpening(opening) || (session.access_token && !opening.lineage)){
+        closeWizard(true,false);return;
+      }
+    }
     ownerId=String(session.user.id);user=session.user;selectedStyle='';renderPreferences();
     setStep(wizardMode==='interests'?3:1);
     if(wizardMode==='full')showExistingPhoto(generation)
@@ -473,6 +537,7 @@ function closeWizard(force,restoreFocus){
   var edit=nativeEdit;
   if(edit && saving)edit.retiredAt=wizardGeneration;
   nativeEdit=null;
+  profileOpening=null;
   if(edit)modal.inert=previousModalInert;
   if(closeTimer){clearTimeout(closeTimer);closeTimer=0}
   busy=false;saving=false;modal.hidden=true;document.body.style.overflow=previousBodyOverflow;
@@ -487,7 +552,7 @@ function closeWizard(force,restoreFocus){
   if(restoreFocus!==false && focus?.isConnected && !focus.closest('[hidden],[inert]'))focus.focus();
   if(restoreFocus!==false && typeof edit?.onClose==='function')edit.onClose()
 }
-function updateOnlineState(){if(!modal||modal.hidden)return;var offline=navigator.onLine===false;el('[data-profile-save]').disabled=busy||offline||!ownerId;if(offline){generationControllers.forEach(function(controller){controller.abort()});styleResults.forEach(function(item){if(item.status==='pending'){item.status='failed';item.message=generationMessage(new Error('OFFLINE'))}});if(styleResults.length)renderStyles();setStatus(step===2?generationMessage(new Error('OFFLINE')):'כדי לשמור שינויים בפרופיל יש להתחבר לרשת. השינויים לא יישמרו בתור.',false)}else if(styleResults.length)renderStyles()}
+function updateOnlineState(){if(!modal||modal.hidden||closeTimer)return;var offline=navigator.onLine===false;el('[data-profile-save]').disabled=busy||offline||!ownerId;if(offline){generationControllers.forEach(function(controller){controller.abort()});styleResults.forEach(function(item){if(item.status==='pending'){item.status='failed';item.message=generationMessage(new Error('OFFLINE'))}});if(styleResults.length)renderStyles();setStatus(step===2?generationMessage(new Error('OFFLINE')):'כדי לשמור שינויים בפרופיל יש להתחבר לרשת. השינויים לא יישמרו בתור.',false)}else if(styleResults.length)renderStyles()}
 function focusable(){return all('button:not([disabled]):not([hidden]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])').filter(function(node){return!node.closest('[hidden]')&&node.getClientRects().length>0})}
 function onKeydown(event){
   if(!modal||modal.hidden)return;if(event.key==='Escape'){event.preventDefault();closeWizard(Boolean(nativeEdit));return}if(event.key!=='Tab')return;
@@ -521,7 +586,8 @@ document.addEventListener('click',async function(event){
 window.addEventListener('online',updateOnlineState);window.addEventListener('offline',updateOnlineState);
 window.addEventListener('travelmate:account-context-changed',function(event){
   clearRetiredReceipt();
-  if(nativeEdit && (event.detail?.storageReady===false || !boundAccount(nativeEdit)))closeWizard(true,false);
+  if((nativeEdit || profileOpening) && (event.detail?.storageReady===false ||
+    (nativeEdit ? !boundAccount(nativeEdit) : !currentProfileOpening(profileOpening))))closeWizard(true,false);
 });
 window.addEventListener('pagehide',function(){clearRetiredReceipt();if(nativeEdit)closeWizard(true,false)});
 window.addEventListener('travelmate:home-auth',async function(event){
@@ -535,7 +601,12 @@ window.addEventListener('travelmate:home-auth',async function(event){
     return;
   }
   if(!event.detail||!event.detail.authenticated){closeWizard(true);return}
-  try{var session=await stillCurrentOwner(ownerId);if(currentWizard(generation)&&!session)closeWizard(true)}catch(error){if(currentWizard(generation))closeWizard(true)}
+  var opening=profileOpening;
+  try{
+    var session=await stillCurrentOwner(ownerId);
+    if(currentWizard(generation) && (!session || !currentProfileOpening(opening) ||
+        (opening.lineage && sessionLineage(session,ownerId)!==opening.lineage)))closeWizard(true,false);
+  }catch(error){if(currentWizard(generation))closeWizard(true,false)}
 });
 
 })();

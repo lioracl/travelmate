@@ -931,3 +931,129 @@ for(const conflict of ['?id=T&owner=A&view=places#budget','?id=T&owner=A&view=bu
  test('06 • the effective router must never see contradictory destinations '+conflict,()=>{
   const f=cards06('budget','#budget');f.control.setAttribute('href',conflict);f.click();f.click(f.control);assert.deepEqual(f.calls,[]);
  });
+
+function profileSave(mode='account'){
+ const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync('assets/profile-wizard.js','utf8');
+ const controls={},timers=new Map(),events=[],calls=[],ui={};
+ const node=selector=>controls[selector]??={value:selector==='[name="displayName"]'?'Changed':'',disabled:false,
+  focus(){env.document.activeElement=this;},closest(){return {hidden:false};},classList:{toggle(){}},
+  setAttribute(k,v){this[k]=v;},insertBefore(){},replaceChildren(){}};
+ const save=node('[data-profile-save]'),close=node('[data-profile-wizard-close]'),name=node('[name="displayName"]');
+ const modal={hidden:false,dataset:{},querySelector:node,querySelectorAll:s=>s.startsWith('button:not(')?[save,name]:[],
+   contains:x=>Object.values(controls).includes(x)};
+ let account='A',generation=1,reply='ok',uid=0;
+ async function write(kind){
+  calls.push(kind);
+  if(ui.wait)await ui.wait;
+  if(reply==='reject')throw Error('OFFLINE');
+  return {data:{user:{id:'A',name:'Changed'}}};
+ }
+ const cloud={getSession:async()=>({user:{id:account},access_token:'synthetic.FIXTURE.local'}),
+  currentUserId:()=>account,currentIdentityGeneration:()=>generation,
+  updateProfileForOwner:()=>write('profile'),updatePreferencesForOwner:()=>write('preferences'),uploadAvatar:()=>write('photo')};
+ const env={navigator:{onLine:true},window:{TravelMateCloud:cloud,TravelMateUserProfile:{
+  fromUser:()=>({preferences:{profile2:{}},name:'Previous'}),normalizeTraveler:x=>x},
+  dispatchEvent(e){events.push(e);ui.notify?.();}},document:{activeElement:save,body:{style:{}},querySelector(){return null;}},
+  CustomEvent:class{constructor(type,init){Object.assign(this,init,{type});}},
+  atob:()=>JSON.stringify({sub:'A',session_id:'unit',exp:4102444800}),
+  setTimeout(fn,delay){timers.set(++uid,{fn,delay});return uid;},clearTimeout:id=>timers.delete(id)};
+ const cut=source.indexOf('window.TravelMateProfileWizard=Object.freeze');assert.ok(cut>0);
+ vm.runInNewContext(source.slice('(function(){'.length,cut),env);
+ Object.assign(env,{modal,ownerId:'A',step:3,wizardMode:mode,wizardGeneration:7,user:{id:'A'},
+  nativeEdit:mode==='account'?{account:'A',generation:7,identityGeneration:1,cloud,current:()=>!ui.retired,lineage:'unit'}:null,
+  collectPreferences:()=>({profile2:{}}),syncPhotoActions(){},resetFiles(){},fileFromBlob:()=>({type:'image/png'}),
+  profileImageKind:'photo',profilePhotoBlob:mode==='full'?{}:null});
+ return {env,ui,modal,close,save,name,timers,calls,events,submit:()=>env.saveProfileSafely({preventDefault(){}}),
+  switchUser(){account='B';generation++;},restart(){generation++;},reject(){reply='reject';},recover(){reply='ok';}};
+}
+for(const mode of ['account','interests','full']){
+ const expected=mode==='account'?['profile']:mode==='interests'?['preferences']:['photo','profile'];
+ test('D5 • '+mode+' acknowledges once and stays non-editable until the success message closes',async()=>{
+  const h=await openedProfile(mode);await h.submit();
+  assert.deepEqual(h.calls,expected);assert.equal(h.timers.size,1);
+  h.env.updateOnlineState();
+  await h.submit();
+  assert.deepEqual(h.calls,expected);assert.equal(h.timers.size,1);
+  assert.equal(h.name.disabled,true);assert.equal(h.save.disabled,true);
+  assert.equal(h.save['aria-busy'],'false');assert.equal(h.close.disabled,false);
+  const timer=[...h.timers.values()][0];assert.equal(timer.delay,450);timer.fn();assert.equal(h.modal.hidden,true);
+ });
+ test('D5 • '+mode+' failed save retains edits and only a manual retry writes again',async()=>{
+  const h=await openedProfile(mode);h.reject();await h.submit();
+  assert.equal(h.name.value,'Changed');assert.equal(h.save.disabled,false);assert.equal(h.timers.size,0);
+  assert.equal(h.close.disabled,false);assert.equal(h.modal.hidden,false);
+  h.recover();await h.submit();assert.deepEqual(h.calls,[expected[0],...expected]);
+ });
+ test('D5 • '+mode+' while one save is in progress and during the receipt, the close action follows its own scope',async()=>{
+  const h=await openedProfile(mode);let release;
+  h.ui.wait=new Promise(r=>{release=r;});const saving=h.submit();await later();
+  assert.equal(h.close.disabled,mode!=='account');await h.submit();assert.deepEqual(h.calls,[expected[0]]);
+  release();await saving;assert.equal(h.close.disabled,false);assert.deepEqual(h.calls,expected);
+  const old=[...h.timers.values()][0];h.env.closeWizard();assert.equal(h.modal.hidden,true);assert.equal(h.timers.size,0);
+  h.modal.hidden=false;old.fn();assert.equal(h.modal.hidden,false);
+ });
+}
+
+for(const mode of ['account','interests','full']){
+ test('D5 • '+mode+' success remains truthful when connectivity changes during the 450 ms display',async()=>{
+  const h=await openedProfile(mode);await h.submit();const status=h.env.el('[data-profile-wizard-status]');
+  const receipt=status.textContent;
+  assert.match(receipt,/נשמר/);h.env.navigator.onLine=false;h.env.updateOnlineState();
+  assert.equal(status.textContent,receipt);assert.equal(h.save.disabled,true);
+ });
+ test('D5 • '+mode+' a synchronous profile listener retiring the editor cannot change or close its successor',async()=>{
+  const h=await openedProfile(mode);h.ui.notify=()=>{
+   h.env.closeWizard(true,false);h.modal.hidden=false;h.env.wizardGeneration++;h.env.busy=true;h.env.saving=true;
+   h.env.setStatus('new scope');
+  };
+  await h.submit();assert.deepEqual(h.calls,[mode==='account'?'profile':mode==='full'?'photo':'preferences']);
+  assert.equal(h.env.el('[data-profile-wizard-status]').textContent,'new scope');
+  assert.equal(h.timers.size,0);assert.equal(h.env.saving,true);assert.equal(h.env.busy,true);
+ });
+ test('D5 • '+mode+' a changed generation cannot publish the provider reply to the new session',async()=>{
+  const h=await openedProfile(mode);let resume;
+  h.ui.wait=new Promise(resolve=>{resume=resolve;});const saving=h.submit();await later();
+  h.restart();resume();await saving;
+  assert.deepEqual(h.events,[]);assert.equal(h.timers.size,0);assert.equal(h.calls.length,1);
+ });
+}
+
+async function openedProfile(mode,prepare){
+ const h=profileSave(mode),env=h.env;
+ Object.assign(env,{setStep(k){env.step=k;},renderPreferences(){},showExistingPhoto(){}});
+ env.document.body.children=[];h.modal.hidden=true;
+ if(prepare)prepare(h);
+ await env.openWizard(null,mode,env.nativeEdit);
+ if(!prepare)assert.equal(h.modal.hidden,false);
+ env.step=3;h.name.value='Changed';return h;
+}
+for(const mode of ['interests','full','account']){
+ test('D5 • '+mode+' generation replaced between opening and submission cannot write',async()=>{
+  const h=await openedProfile(mode);h.restart();await h.submit();
+  assert.deepEqual(h.calls,[]);assert.deepEqual(h.events,[]);assert.equal(h.timers.size,0);
+ });
+ test('D5 • '+mode+' generation changes before the opening read comes back',async()=>{
+  const h=await openedProfile(mode,h=>{
+   const api=h.env.window.TravelMateCloud,get=api.getSession;
+   api.getSession=async()=>{const result=await get();h.restart();return result;};
+  });
+  assert.ok(h.modal.hidden || (!h.env.ownerId && h.save.disabled));
+  assert.deepEqual(h.calls,[]);
+ });
+}
+
+for(const mode of ['interests','full','account'])for(const change of ['lineage','cloud','account']){
+ test('D5 • '+mode+' different '+change+' cannot inherit the open editors draft',async()=>{
+  const h=await openedProfile(mode);
+  if(change==='lineage')h.env.atob=()=>JSON.stringify({sub:'A',session_id:'other',exp:4102444800});
+  if(change==='cloud')h.env.window.TravelMateCloud={...h.env.window.TravelMateCloud};
+  if(change==='account')h.switchUser();
+  await h.submit();
+  assert.equal(h.calls.length,0);assert.deepEqual(h.events,[]);assert.equal(h.timers.size,0);
+ });
+}
+test('D5 • closing after an acknowledged photo cannot let a replaced session receive the profile mutation',async()=>{
+ const h=await openedProfile('full');
+ h.ui.notify=()=>{h.env.atob=()=>JSON.stringify({sub:'A',session_id:'other',exp:4102444800});};
+ await h.submit();assert.deepEqual(h.calls,['photo']);assert.equal(h.events.length,1);assert.equal(h.timers.size,0);
+});
