@@ -31,7 +31,7 @@
   var actor=snapshot.user?.id;
   if (!snapshot.ready || !actor) return [];
   return snapshot.trips.filter(function(trip){
-   return trip.ownerId===actor && trip.v121Active===true && !trip.deletedAt && !trip.deleted_at &&
+   return trip.ownerId===actor && trip.v121Active===true && !trip.deletePending && !trip.deletedAt && !trip.deleted_at &&
      snapshot.trips.filter(row=>row.ownerId===actor && String(row.id)===String(trip.id)).length===1;
   });
  }
@@ -171,7 +171,7 @@
  function matchesEditor(actor,id,epoch) {
   var latest=data();
   return !!actor && latest.ready && latest.user?.id===actor && latest.generation===epoch &&
-   latest.trips.filter(t=>String(t.id)===id && t.ownerId===actor).length===1;
+   latest.trips.filter(t=>String(t.id)===id && t.ownerId===actor && !t.deletePending).length===1;
  }
  function focusEdit(hint) {
   queueMicrotask(function(){
@@ -229,7 +229,27 @@
  function button(text,fn,cls){var b=el('button',cls||'',text);b.type='button';b.addEventListener('click',fn);if(text)b.dataset.homeAction=text;return b;}
  function preserveDock(){if(homeDock&&homeDock.parentNode===host){var orb=homeDock.querySelector('.ai-orb');if(orb)document.body.append(orb);homeDock.remove();}}
  function owner(){return window.TravelMateHomeOwner;}
- function data(){return owner()?owner().snapshot():{trips:[],user:null};}
+ function data(listPresentation=false){
+  const snapshot=owner()?.snapshot() || {trips:[],user:null};
+  const rows=snapshot.trips, actor=snapshot.user?.id;
+  // HomeOwner verifies the cached identity even when there is no network session.
+  if(!Array.isArray(rows) || !snapshot.ready || snapshot.tripList?.showTrips!==true ||
+     (!actor && snapshot.tripList.phase!=='offline'))return {...snapshot,trips:[],summary:null};
+  // Distinct owners can have same-id cards in an admitted list. Only the owner opens a trip.
+  const key=row=>JSON.stringify([String(row?.ownerId??'').trim(),String(row?.id??'').trim()]);
+  const counts=new Map();
+  for(const row of rows){
+   const id=key(row);
+   counts.set(id,1+(counts.get(id)||0));
+  }
+  const trips=rows.filter(row=>{
+   const id=String(row?.id??'');
+   return !!id && id===id.trim() && ['number','string'].includes(typeof row.id) && counts.get(key(row))===1 &&
+    typeof row.ownerId==='string' && !!row.ownerId && row.ownerId===row.ownerId.trim() &&
+    (!actor || listPresentation || row.ownerId===actor) && !row.deleted && !row.deletedAt && !row.deleted_at;
+  });
+  return {...snapshot,trips,summary:trips.length===rows.length && !trips.some(t=>t.deletePending)?snapshot.summary:null};
+ }
  function go(id,trip){if(window.TravelMateHomeNavigation)window.TravelMateHomeNavigation.navigate(id,trip);}
  function clearDateEditStatus() {
   dateEditStatus.textContent='';
@@ -242,7 +262,7 @@
    dateEditStatus.textContent='עריכת התאריכים בוטלה בעקבות שינוי בחשבון.';
   });
  }
- function message(text){var p=host.querySelector('[role=status]:not([data-home-date-edit-cancelled])');if(!p){p=el('p','v121-notice');p.role='status';host.appendChild(p);}p.textContent=text;}
+ function message(text){var p=host.querySelector('p.v121-notice');if(!p){p=el('p','v121-notice');p.role='status';host.appendChild(p);}p.textContent=text;}
  function unavailable(text){var b=document.activeElement,id={'מקומות קרובים':'56','התראות':'49','פרופיל':'17','עוד':'48','מקומות':'12','סיכום הטיול':'47'}[text];if(id&&b&&b.tagName==='BUTTON'){b.dataset.v121Unavailable='true';b.dataset.v121TargetScreen=id;b.setAttribute('aria-disabled','true');b.click();}else message(text+' — המסך המאושר עדיין אינו זמין');}
  function wizard(){if(!data().ready){message('החשבון נטען; אפשר להמשיך בעוד רגע');return;}var trigger=document.querySelector('[data-modal="destination"]');if(trigger)trigger.click();else unavailable('טיול חדש');}
  function nearbyRow(){
@@ -257,9 +277,9 @@
  }
  function openTrip(trip,view,opened){
   var live=data();
-  if(!live.ready || opened && !currentTripList(live,opened.user?.id || null,opened.generation,trip.ownerId))return;
+  if(!opened || trip.deletePending || !currentTripList(live,opened.user?.id || null,opened.generation,trip.ownerId))return;
   var id=String(trip.id),ownerId=String(trip.ownerId||'');
-  if(live.trips.filter(row=>String(row.id)===id&&String(row.ownerId||'')===ownerId).length!==1)return;
+  if(!live.trips.some(row=>String(row.id)===id && row.ownerId===ownerId && !row.deletePending))return;
   location.href='trip/custom/index.html?id='+encodeURIComponent(id)+'&owner='+encodeURIComponent(ownerId)+(['plan','places'].includes(view)?'&view='+view:'');
  }
  function archiveEntryBefore(entry) {
@@ -540,7 +560,7 @@
    if(profile&&/^https:\/\//.test(avatar||'')){profile.textContent='';var im=el('img');im.src=avatar;im.alt='';profile.append(im);}
   }
   h.append(tools,el('small','',sub||'TravelMate — הטיול שלך'),el('h1','',title));if(state.screen==='21'||(state.screen==='22'&&!(trip&&image(trip))))h.append(icon('suitcase'));if(personalization)h.prepend(el('p','v121-home-greeting',greetingText(personalization)));if(state.screen==='20')h.append(icon('box-archive'));h.querySelector('h1').tabIndex=-1;return h;}
- function openEditPlaces(button, trip, opened) {
+ function leaveEditor(button, trip, opened, view) {
   if (!button.isConnected || state.screen !== '22' || String(state.tripId) !== String(trip.id)) return;
   var snapshot = data(), actor = snapshot.user?.id;
   if (!actor || !snapshot.ready || opened.user?.id !== actor || opened.generation !== snapshot.generation ||
@@ -550,16 +570,16 @@
   var form = host.querySelector('form');
   if (!form || form.dataset.scopeUser !== String(actor) || form.dataset.scopeGeneration !== String(snapshot.generation)) return;
   if (form.dataset.dirty === 'true' || form.getAttribute('aria-busy') === 'true') {
-   message('שמרו או בטלו את העריכה לפני פתיחת המקומות בטיול.');
+   message(view==='places'?'שמרו או בטלו את העריכה לפני פתיחת המקומות בטיול.':'שמרו או בטלו את העריכה לפני היציאה מהטופס.');
    form.querySelector('[name="name"]')?.focus();
    return;
   }
-  openTrip(trip, 'places');
+  openTrip(trip, view, opened);
  }
  function dock(){
   var nav=homeDock||(homeDock=el('nav','v121-home-dock'));if(nav.dataset.mateLease==='true')return nav;var orb=document.querySelector('.ai-orb');if(orb)orb.removeAttribute('aria-current');if(orb&&nav.contains(orb))document.body.append(orb);nav.replaceChildren();nav.setAttribute('aria-label','ניווט ראשי');nav.className='v121-home-dock';delete nav.dataset.v121Dock;
-  var opened=data(),trip=opened.trips.find(t=>String(t.id)===state.tripId),tripMode=state.screen==='22'&&trip;
-  if(tripMode){nav.classList.add('is-trip');nav.dataset.v121Dock='';[['overview','house','סקירה'],['plan','calendar-days','תוכנית'],['mate','','MATE'],['places','location-dot','מקומות'],['more','ellipsis','עוד']].forEach(([id,glyph,label])=>{if(id==='mate'){var slot=el('div','v121-home-orb-host');if(orb)slot.append(orb);else slot.append(el('small','','MATE נטען'));slot.append(el('small','','MATE'));nav.append(slot);return;}var b=button('',()=>id==='overview'?openTrip(trip):id==='plan'?openTrip(trip,'plan'):id==='places'?openEditPlaces(b,trip,opened):unavailable('עוד'));b.dataset.homeAction='trip-nav:'+id;if(id==='overview')b.setAttribute('aria-current','page');b.append(icon(glyph),el('small','',label));nav.append(b);});return nav;}
+  var opened=data(),trip=opened.trips.find(t=>String(t.id)===state.tripId && !t.deletePending),tripMode=state.screen==='22'&&trip;
+  if(tripMode){nav.classList.add('is-trip');nav.dataset.v121Dock='';[['overview','house','סקירה'],['plan','calendar-days','תוכנית'],['mate','','MATE'],['places','location-dot','מקומות'],['more','ellipsis','עוד']].forEach(([id,glyph,label])=>{if(id==='mate'){var slot=el('div','v121-home-orb-host');if(orb)slot.append(orb);else slot.append(el('small','','MATE נטען'));slot.append(el('small','','MATE'));nav.append(slot);return;}var b=button('',()=>id==='more'?unavailable('עוד'):leaveEditor(b,trip,opened,id));b.dataset.homeAction='trip-nav:'+id;if(id==='overview')b.setAttribute('aria-current','page');b.append(icon(glyph),el('small','',label));nav.append(b);});return nav;}
   [['19','house','בית'],['56','location-dot','מקומות'],['02','plus','טיול חדש'],['01','suitcase','הטיולים שלי'],['more','ellipsis','עוד']].forEach(([id,glyph,label])=>{var b=button('',()=>id==='02'?wizard():id==='more'?unavailable('עוד'):id==='56'?pickNearbyTrip(b):go(id));b.dataset.homeAction='nav:'+id;b.append(icon(glyph),el('small','',label));if(id===state.screen||(id==='01'&&['20','21','61'].includes(state.screen)))b.setAttribute('aria-current','page');if(id==='02')b.classList.add('v121-home-new');nav.append(b);});return nav;
  }
 
@@ -586,7 +606,7 @@
    if (!currentTripList(live,actor || null,epoch,trip.ownerId)) return;
    var rows=live.trips.filter(t=>String(t.id)===String(trip.id));
    if (rows.length!==1 || rows[0].ownerId!==trip.ownerId || (rows[0].v121Active===false)!==archived) return;
-   go(archived?'61':'21',trip.id);
+   go(archived && !rows[0].deletePending?'61':'21',trip.id);
   };
  }
  function archiveRow(trip){var b=button('',tripListRoute(trip),'v121-archive-row');b.dataset.homeAction='archive:'+trip.id;b.dataset.homeTripOwner=String(trip.ownerId||'');var copy=el('span','v121-archive-copy');var dates=el('small');appendTripDates(dates,trip);copy.append(el('strong','',trip.name||trip.city||trip.country||'טיול'),dates);b.append(icon('suitcase'),copy,el('span','v121-archive-status','ארכיון'));return b;}
@@ -612,7 +632,7 @@
   }
   return (midnight(trip.end) - midnight(trip.start)) / 86400000 + 1;
  }
- function tripCard(trip,opened){var card=el('article','v121-trip-card');var b=button('',()=>{if(b.isConnected)openTrip(trip,undefined,opened);});b.dataset.homeAction='trip:'+trip.id;b.dataset.homeTripOwner=String(trip.ownerId||'');var source=image(trip),status=tripStatus(trip);
+ function tripCard(trip,opened){var card=el('article','v121-trip-card');var b=button('',trip.deletePending?tripListRoute(trip):()=>{if(b.isConnected)openTrip(trip,undefined,opened);});b.dataset.homeAction='trip:'+trip.id;b.dataset.homeTripOwner=String(trip.ownerId||'');var source=image(trip),status=tripStatus(trip);
   var textStatus=el('small','v121-trip-text-status',status[1]);
   var copy=el('span','v121-trip-copy');
   if(source){
@@ -666,7 +686,7 @@
  function render(){
   if(!owner())return;
   if(window.TravelMateProfile40?.isOpen()&&window.TravelMateProfile40.refresh())return;
-  var d = data();
+  var d = data(state.screen==='01' || state.screen==='20');
   var openDateForm=host.querySelector('form[data-scope-generation]');
   if(openDateForm && (!d.ready || openDateForm.dataset.scopeUser!==String(d.user?.id||'') ||
      openDateForm.dataset.scopeGeneration!==String(d.generation))){
@@ -678,7 +698,12 @@
   if (!d.ready || listGeneration !== d.generation) clearTripFilters();
   listGeneration = d.generation;
   renderedListAccount = d.ready ? d.user?.id : null;
-  var trip=d.trips.find(t=>String(t.id)===state.tripId),dirty=host.querySelector('form[data-dirty=true]');if(state.screen==='22'&&trip&&dirty&&dirty.dataset.scopeUser===String(d.user?.id||'')&&dirty.dataset.scopeGeneration===String(d.generation)&&dirty.dataset.scopeTrip===state.tripId)return;if(editDraft&&(editDraft.userId!==String(d.user?.id||'')||editDraft.generation!==d.generation))editDraft=null;if(dirty&&trip&&dirty.dataset.scopeUser===String(d.user?.id||'')&&dirty.dataset.scopeGeneration===String(d.generation)){editDraft={userId:dirty.dataset.scopeUser,generation:d.generation,tripId:dirty.dataset.scopeTrip,values:Object.fromEntries([...dirty.querySelectorAll('input[name],textarea[name],select[name]')].map(n=>[n.name,n.value])),baseline:JSON.parse(dirty.dataset.baseline)};}preserveDock();generation++;
+  var trip=d.trips.find(t=>String(t.id)===state.tripId && (state.screen==='21'||!t.deletePending)),dirty=host.querySelector('form[data-dirty=true]');
+  const pendingForm=dirty || (openDateForm?.getAttribute('aria-busy')==='true'?openDateForm:null);
+  if(state.screen==='22' && trip && pendingForm?.isConnected &&
+     pendingForm.dataset.scopeUser===String(d.user?.id||'') &&
+     pendingForm.dataset.scopeGeneration===String(d.generation) && pendingForm.dataset.scopeTrip===state.tripId)return;
+  if(editDraft&&(editDraft.userId!==String(d.user?.id||'')||editDraft.generation!==d.generation))editDraft=null;if(dirty&&trip&&dirty.dataset.scopeUser===String(d.user?.id||'')&&dirty.dataset.scopeGeneration===String(d.generation)){editDraft={userId:dirty.dataset.scopeUser,generation:d.generation,tripId:dirty.dataset.scopeTrip,values:Object.fromEntries([...dirty.querySelectorAll('input[name],textarea[name],select[name]')].map(n=>[n.name,n.value])),baseline:JSON.parse(dirty.dataset.baseline)};}preserveDock();generation++;
   for(const child of Array.from(host.childNodes)) { if(child!==dateEditStatus && child!==tripListAnnouncer)child.remove(); }
   document.body.dataset.homeScreen=state.screen;host.dataset.screenId=state.screen;
   if (tripListAnnouncer && !['01','20'].includes(state.screen)) announceTripList('');
@@ -806,7 +831,14 @@
     archiveSummaryPending.actor===d.user?.id && archiveSummaryPending.generation===d.generation &&
     archiveSummaryPending.route===location.href && archiveSummaryPending.entry===window.navigation?.currentEntry?.key);
    box.append(el('h2','',trip.name||trip.country),summary,restoreArchiveAction(trip,d),backToArchive,row('פעולות נוספות','עריכת פרטי הטיול','ellipsis',()=>go('21',trip.id)));
-  }else{box.append(row('פתיחת הטיול','','suitcase',()=>openTrip(trip)),editAction(trip,d),archiveTripAction(trip,d),deleteTripAction(trip,d));}host.append(box);}
+  }else{
+   const open=row('פתיחת הטיול','','suitcase',()=>{
+    if(open.isConnected && state.screen==='21' && state.tripId===String(trip.id))openTrip(trip,undefined,d);
+   });
+   const edit=editAction(trip,d),archive=archiveTripAction(trip,d);
+   if(trip.deletePending)open.disabled=edit.disabled=archive.disabled=true;
+   box.append(open,edit,archive,deleteTripAction(trip,d));
+  }host.append(box);}
   else if(['23','24'].includes(state.screen)&&d.user){host.append(heading('החשבון כבר מחובר','TravelMate'),button('חזרה לבית',()=>go('19'),'v121-primary'));}
   else if(['23','24'].includes(state.screen)){host.append(heading(state.screen==='23'?'כניסה לחשבון':'הרשמה ושחזור גישה','TravelMate'));var b=el('section','v121-home-card');b.append(el('h2','','החשבון שלי'),row('התחברות','פתיחת טופס החשבון המאובטח','lock',()=>owner().openAccount()),row('הרשמה / שחזור','אותו בעל חשבון, ללא שליחת פרטים אוטומטית','key',()=>{go(state.screen==='23'?'24':'23');owner().openAccount();}));host.append(b);}
   else {host.append(heading('הטיול אינו זמין','ההרשאה או בחירת הטיול השתנו'),button('חזרה לטיולים',()=>go('01'),'v121-primary'));}

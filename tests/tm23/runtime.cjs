@@ -46,6 +46,7 @@ function mount(screen='01',preset={}){
     contains(other){return n===other||this.children.some(c=>c.contains(other))},
     addEventListener(k,fn){(events[k]??=[]).push(fn)},emit(k,e={}){for(const f of (events[k]||[]))f.call(this,{target:this,...e})},
     click(){if(!this.disabled)this.emit('click')},focus(opts){if(!this.isConnected||this.disabled||this.hidden)return;doc.activeElement=this;foci.push([this,opts]);},
+    showModal(){this.open=true;},close(){this.open=false;this.emit('close');},
     setSelectionRange(start,end,direction){this.selectionStart=start;this.selectionEnd=end;this.selectionDirection=direction}
    });return n;
  }
@@ -55,9 +56,14 @@ function mount(screen='01',preset={}){
  const win={confirm:()=>false,addEventListener(k,f){(events[k]??=[]).push(f)},TravelMateHomeNavigation:{bind(f){onRoute=f;f({screen,tripId:''})},navigate(s,id){routes.push([s,id]);}},
   removeEventListener(k,fn){events[k]=(events[k]||[]).filter(f=>f!==fn);},dispatchEvent(e){for(const f of [...events[e.type]||[]])f(e);return true;},
   TravelMateHomeOwner:{snapshot(){return structuredClone(x)},closeAccount(){if(hook)hook()}}};
- const loc={href:'https://synthetic.invalid/index.html?screen='+screen};
- if(screen!=='06')script.runInNewContext({document:doc,window:win,location:loc,history:{state:null},URL,queueMicrotask,console,getComputedStyle:c=>({visibility:c.style.visibility||'visible'})});
+ const loc={href:'https://synthetic.invalid/index.html?screen='+screen,assign(next){this.href=next;}};
+ const sessionStorage=new Map();
+ sessionStorage.setItem=(k,v)=>sessionStorage.set(k,v);
+ if(screen!=='06')script.runInNewContext({document:doc,window:win,location:loc,URLSearchParams,atob,sessionStorage,crypto:{randomUUID:()=>'only-synthetic'},
+    FormData:class extends Map {
+     constructor(form){super(form.querySelectorAll('input').filter(n=>n.name&&!n.disabled).map(n=>[n.name,String(n.value)]));}
+    },history:{state:null,replaceState(state){this.state=state;}},URL,queueMicrotask,console,getComputedStyle:c=>({visibility:c.style.visibility||'visible'})});
  const find=(k,id='T',parent=doc.body)=>parent.querySelectorAll('button').find(n=>n.dataset.homeAction===k+':'+id);
- return {doc,x,loc,win,find,foci,routes,onRoute,after(fn){hook=fn},refresh(event='travelmate:home-rendered'){for (const f of events[event]||[])f({})}};
+ return {doc,x,loc,win,sessionStorage,find,foci,routes,onRoute,after(fn){hook=fn},refresh(event='travelmate:home-rendered'){for (const f of events[event]||[])f({})}};
 }
 module.exports={mount};

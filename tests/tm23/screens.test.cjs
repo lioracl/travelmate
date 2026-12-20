@@ -421,3 +421,149 @@ for(const reason of ['about','new-focus'])test('68 • never steal focus from '+
   assert.equal(f.doc.activeElement,focus);
  }
 });
+
+const hText = elem=>[elem.textContent,...elem.children.map(hText)].join(' ');
+function trip22(){
+ const f=mount('01');f.onRoute({screen:'22',tripId:'T'});
+ return {...f,form:f.doc.body.querySelector('form')};
+}
+for (const [reason,update] of Object.entries({
+ generation:x=>x.generation++, logout:x=>{x.user=null;}, switched:x=>{x.user={id:'B'};},
+ denied:x=>{x.tripList.showTrips=false;}, notReady:x=>{x.ready=false;},
+ retired:x=>{x.trips[0].deletedAt=123;},pending:x=>{x.trips[0].deletePending=true;},
+ invalidOwner:x=>{x.trips[0].ownerId=['A'];},wrongTrip:x=>{x.trips[0].id=['T'];},
+ alias:x=>{x.trips.push({...x.trips[0],id:'T '});}
+})){
+ test('21-01 • retained opener never navigates after '+reason,()=>{
+  const f=home21({},{});const where=f.loc.href;const opener=action(f,'פתיחת הטיול');assert.ok(opener);
+  update(f.x);opener.click();assert.equal(f.loc.href,where);assert.deepEqual(f.routes,[]);
+ });
+}
+for(const dst of ['overview','plan','places']){
+ for(const marker of ['dirty','busy','switched','stale']){
+  test('22 • '+dst+' preserves editor on '+marker,()=>{
+   const f=trip22(),start=f.loc.href,control=action(f,'trip-nav:'+dst);
+   assert.ok(f.form);assert.ok(control);
+   if(marker==='dirty')f.form.dataset.dirty='true';
+   if(marker==='busy')f.form.setAttribute('aria-busy','true');
+   if(marker==='switched')f.x.generation++;
+   if(marker==='stale')f.onRoute({screen:'21',tripId:'T'});
+   control.click();assert.equal(f.loc.href,start);
+   if(marker==='dirty'||marker==='busy')assert.ok(f.form.isConnected);
+  });
+ }
+ test('22 • '+dst+' accepts a clean current editor',()=>{
+  const f=trip22();action(f,'trip-nav:'+dst).click();
+  assert.equal(f.loc.href,'trip/custom/index.html?id=T&owner=A'+(dst==='overview'?'':'&view='+dst));
+ });
+}
+for(const screen of ['19','21','22','61']){
+ test(screen+' • an inaccessible personal list must never populate the page from retained trip data',()=>{
+  const f=mount('01',{tripList:{showTrips:false,phase:'unavailable'},summary:{nextTrip:'טיול T',todayActivities:666}});
+  f.onRoute({screen,tripId:screen==='19'?'':'T'});
+  assert.doesNotMatch(hText(f.doc.body),/טיול T|666/);
+  assert.equal(!!f.doc.body.querySelector('form'),false);
+  assert.equal(!!action(f,'מחיקת טיול'),false);
+ });
+}
+test('21-01 • a verified offline cache opens with an encoded id and no account mutation when no session is available',()=>{
+ const f=mount('01',{user:null,tripList:{phase:'offline',showTrips:true}});
+ f.x.trips[0].id='T&?';f.onRoute({screen:'21',tripId:'T&?'});
+ action(f,'פתיחת הטיול').click();
+ assert.equal(f.loc.href,'trip/custom/index.html?id=T%26%3F&owner=A');
+});
+test('21-04 • a pending delete stays manually retryable but never opens the pending trip',async()=>{
+ let count=0;const f=mount('01');f.win.TravelMateHomeOwner.remove=async()=>{count++;return true;};
+ f.x.trips[0].deletePending=true;f.onRoute({screen:'21',tripId:'T'});
+ const open=action(f,'פתיחת הטיול'),url=f.loc.href;open?.click();assert.equal(f.loc.href,url);
+ action(f,'מחיקת טיול').click();await later();assert.equal(count,1);
+});
+
+test('01 • owner-specific rows with the same id retain display identity but cannot lend an action to each other',()=>{
+ const f=mount('01',{trips:['A','B'].map(ownerId=>({id:'T',ownerId,name:'Trip '+ownerId,v121Active:true}))});
+ const controls=f.doc.body.querySelectorAll('button').filter(b=>b.dataset.homeAction==='trip:T');
+ assert.deepEqual(controls.map(b=>b.dataset.homeTripOwner),['A','B']);
+ const start=f.loc.href;
+ controls[1].click();assert.equal(f.loc.href,start);
+ controls[0].click();assert.equal(f.loc.href,'trip/custom/index.html?id=T&owner=A');
+});
+test('21 • no transfer of a trip action to a replacement card when the original is detached',()=>{
+ const f=home21({},{}),before=f.loc.href,opener=action(f,'פתיחת הטיול');
+ f.onRoute({screen:'01',tripId:''});opener.click();assert.equal(f.loc.href,before);
+});
+test('21 • owner request 53 keeps both regular and destructive icons legible in dark mode',()=>{
+ const css=require('node:fs').readFileSync('assets/v121-home-account.css','utf8');
+ assert.match(css,/data-theme="dark"[^{}]*data-screen-id="21"[^{}]*:not\(:last-child\)>i\{[^}]*color:#c5e4ff/);
+ assert.match(css,/data-theme="dark"[^{}]*data-screen-id="21"[^{}]*:last-child>i\{[^}]*color:#ffc4d0/);
+});
+
+for(const actionName of ['overview','places','plan'])test('22 • no-change save stays busy across refresh until admitted acknowledgement: '+actionName,async()=>{
+ const f=trip22(),url=f.loc.href,gate=Promise.withResolvers(),calls=[];
+ f.win.TravelMateHomeOwner.update=(id,fields,scope)=>{calls.push({id,fields,scope});return gate.promise;};
+ f.form.emit('submit',{preventDefault(){}});
+ assert.equal(calls.length,1);assert.equal(Object.keys(calls[0].fields).length,0);
+ assert.notEqual(f.form.dataset.dirty,'true');assert.equal(f.form.getAttribute('aria-busy'),'true');
+ f.refresh();
+ action(f,'trip-nav:'+actionName).click();
+ assert.equal(f.loc.href,url);assert.equal(f.doc.body.querySelector('form')===f.form,true);
+ assert.equal(calls[0].scope.isCurrent(),true);
+ f.form.emit('submit',{preventDefault(){}});assert.equal(calls.length,1);
+ gate.resolve(true);await later();
+ assert.deepEqual(f.routes,[['21','T']]);
+});
+test('22 • retirement wins over no-change retry when the visible account changes',async()=>{
+ const f=trip22(),gate=Promise.withResolvers();
+ f.win.TravelMateHomeOwner.update=()=>gate.promise;f.form.emit('submit',{preventDefault(){}});
+ assert.equal(f.form.getAttribute('aria-busy'),'true');f.x.generation++;f.x.user={id:'B'};f.refresh();
+ assert.equal(f.form.isConnected,false);gate.resolve(true);await later();assert.deepEqual(f.routes,[]);
+});
+
+test('20 → 21 • an archived pending deletion still reaches the owner confirmation, never the private summary',()=>{
+ const f=mount('20');f.x.trips[0].deletePending=true;f.refresh();
+ action(f,'archive:T').click();assert.deepEqual(f.routes,[['21','T']]);
+ f.onRoute({screen:'21',tripId:'T'});
+ assert.ok(action(f,'מחיקת טיול'));assert.equal(action(f,'פתיחת הטיול').disabled,true);
+});
+for(const phase of ['at open','during lookup','eligible'])test('19 → 56 • delete-pending trip: '+phase,async()=>{
+ const f=mount('01'),gate=Promise.withResolvers();const before=f.loc.href;
+ f.win.navigation={currentEntry:{key:'synthetic-home'}};
+ f.win.TravelMateCloud={getSession:()=>gate.promise};
+ if(phase==='at open')f.x.trips[0].deletePending=true;
+ f.onRoute({screen:'19',tripId:''});action(f,'nav:56').click();
+ const select=f.doc.body.querySelector('dialog').querySelector('select');
+ if(phase==='at open'){
+  assert.deepEqual(select.children.map(n=>n.value),['','U']);
+  assert.equal(f.sessionStorage.size,0);return;
+ }
+ select.value='T';select.closest('form').emit('submit',{preventDefault(){}});
+ if(phase==='during lookup')f.x.trips[0].deletePending=true;
+ const payload=Buffer.from(JSON.stringify({sub:'A',session_id:'synthetic',exp:Date.now()/1000+60})).toString('base64url');
+ gate.resolve({user:{id:'A'},access_token:'synthetic.'+payload+'.test'});await later();
+ if(phase==='eligible'){
+  assert.equal(f.sessionStorage.size,1);const search=new URL(f.loc.href).searchParams;
+  assert.equal(search.get('view'),'places');assert.equal(search.get('id'),'T');
+ }else{
+  assert.equal(f.loc.href,before);assert.equal(f.sessionStorage.size,0);
+  assert.match(hText(f.doc.body.querySelector('dialog')),/לא ניתן לאמת/);
+ }
+});
+
+test('01 • the active card for a pending deletion opens only the manual confirmation path',()=>{
+ const f=mount('01');f.x.trips[0].deletePending=true;f.refresh();
+ const where=f.loc.href;action(f,'trip:T').click();
+ assert.deepEqual(f.routes,[['21','T']]);assert.equal(f.loc.href,where);
+});
+test('22 • a blocked navigation tells the user in the visible editor and leaves other status messages intact',()=>{
+ const f=trip22();f.form.dataset.dirty='true';
+ action(f,'trip-nav:plan').click();const msg=f.doc.body.querySelector('.v121-notice');
+ assert.ok(msg?.isConnected);assert.match(msg.textContent,/שמרו או בטלו/);assert.equal(msg.role,'status');
+});
+
+test('19 • Nearby feedback never overwrites the account date-edit cancellation announcement',async()=>{
+ const f=trip22();f.x.generation++;f.x.user={id:'B'};f.x.trips=[];
+ f.onRoute({screen:'19',tripId:''});await later();
+ const retirement=f.doc.body.querySelector('[data-home-date-edit-cancelled]');
+ const previous=retirement.textContent;assert.match(previous,/בוטלה/);
+ action(f,'nav:56').click();assert.equal(retirement.textContent,previous);
+ assert.match(hText(f.doc.body),/בחרו טיול פעיל/);
+});
