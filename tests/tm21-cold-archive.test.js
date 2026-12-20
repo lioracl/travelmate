@@ -257,3 +257,34 @@ for(const suffix of ['trip=travel','id=travel','id=travel&trip=travel']) {
 test('the Home trip alias has no authority on a custom trip route',()=>{
   assert.equal(homeNotesScope('?id=travel&trip=other',false).scope.current().ownerId,'A');
 });
+
+test('cold owner Notes copy and delete preserve the latest unrelated trip fields', async () => {
+  const h=ownedArchive();
+  await h.load('documents');
+  let handler=h.archive().onclick;
+  await h.click(handler,'A-note','copy');
+  assert.deepEqual(h.copies,['A-note\n\n**safe** &lt;img src=x&gt;']);
+  const latest={...row('A'),cloudRevision:8,budget:99};
+  latest.aiNotes.push({id:'new',question:'new',answer:'new answer'});
+  h.replace([latest],false);
+  await h.click(handler,'A-note','delete');
+  assert.equal(h.writes.length,1);
+  assert.equal(h.writes[0].cloudRevision,8);
+  assert.equal(h.writes[0].budget,99);
+  assert.deepEqual(h.writes[0].activities,latest.activities);
+  assert.deepEqual(h.writes[0].expenses,latest.expenses);
+  assert.deepEqual(h.all()[0].aiNotes,[latest.aiNotes[1]]);
+  assert.doesNotMatch(h.archive().innerHTML,/A-note/);
+});
+test('retained copy and delete actions cannot target a concurrently changed note', async () => {
+  const h=ownedArchive();
+  await h.load('documents');
+  const handler=h.archive().onclick, latest=row('A');
+  latest.aiNotes[0].answer='changed elsewhere';
+  h.replace([latest],false);
+  await h.click(handler,'A-note','copy');
+  await h.click(handler,'A-note','delete');
+  assert.deepEqual(h.copies,[]);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.all()[0].aiNotes[0].answer,'changed elsewhere');
+});
