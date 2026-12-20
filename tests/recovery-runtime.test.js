@@ -23,21 +23,82 @@ test('deterministic GPS mock: denial and position failure release the request gu
   context.requestGpsConsent=async()=> 'once';context.currentPosition=async()=>{throw new Error('mock timeout')};await context.run();assert.match(context.status.textContent,/mock timeout/);assert.equal(context.gpsRequestPending,false);
 });
 function expenseHarness(){
-  const upload=deferred(),status={textContent:''},button={},preview={};let saves=0;
-  const form={dataset:{},amount:{value:'42.50'},currency:{value:'EUR'},category:{value:'אוכל'},date:{value:'2026-10-12'},note:{value:'Deterministic QA'},reportValidity:()=>true,querySelector:()=>button,setAttribute(){},removeAttribute(){},reset(){}};
-  const panel={querySelector:selector=>selector==='[data-receipt-status]'?status:preview};
-  const context={form,panel,Number,Date,console:{warn(){}},state:{expenses:[]},experienceContext:()=>({owner:'qa'}),experienceIsCurrent:()=>true,selectedReceiptFile:()=>({name:'mock.png',type:'image/png',size:10}),expenseById:()=>null,storePrivateReceiptWithRetry:()=>upload.promise,deleteLocalReceipt:async()=>{},removePrivateReceipt:async()=>{},putLocalReceipt:async()=>{throw Error('mock disk failure')},writeJson(){},storageKey:x=>x,saveTripData:()=>{saves++},localDateValue:()=> '2026-10-12',renderExpenseList(){},renderBudgetColumns(){},renderSummary(){},toast(){}};
-  const source=read('assets/trip-experience.js'),start=source.indexOf('    var expenseSavePending = false;'),end=source.indexOf('    renderExpenseList();'+String.fromCharCode(10)+'    renderBudgetCharts();',start);
+  const upload=Promise.withResolvers(), entered=Promise.withResolvers();
+  const button={}, status={textContent:''};
+  const file=new File(['QA receipt'],'mock.png',{type:'image/png'});
+  const actor={userId:'qa-a',trip:{id:'qa-trip',ownerId:'qa-a'}};
+  let active=actor, localWriteAttempts=0;
+  const state={expenses:[]}, disk=new Map(), writes=[], uploads=[];
+  const form={dataset:{},amount:{value:'42.50'},currency:{value:'EUR'},category:{value:'אוכל'},
+    date:{value:'2026-10-12'},note:{value:'Deterministic QA'},reportValidity:()=>true,
+    querySelector:()=>button,setAttribute(){},removeAttribute(){},reset(){}};
+  const context={
+    // The detached legacy service uses a separate in-memory storage adapter. A
+    // real window/storage origin is covered by the locked journal acceptance tests.
+    window:{},localStorage:{getItem:key=>disk.get(key)??null,setItem:(key,value)=>disk.set(key,value)},
+    location:{search:''},URLSearchParams,crypto:require('node:crypto').webcrypto,
+    form,panel:{querySelector:()=>status},state,receiptScan:{sequence:0},
+    experienceContext:()=>active,experienceIsCurrent:current=>current===active,
+    selectedReceiptFile:()=>file,expenseById:()=>null,
+    localDateValue:()=> '2026-10-12',renderExpenseList(){},renderBudgetColumns(){},renderSummary(){},toast(){}
+  };
+  vm.runInNewContext(read('assets/budget-expense-service.js'),context);
+  context.receiptService=context.window.TravelMateExpenseService.create({
+    state,owned:false,shared:false,experienceContext:()=>active,
+    experienceIsCurrent:current=>context.experienceIsCurrent(current),
+    tripId:()=>active.trip.id,activeOwnerId:()=>active.userId,storageKey:name=>active.userId+':'+name,
+    saveTripData(){ writes.push(JSON.parse(JSON.stringify(state.expenses))); return {saved:true}; },
+    writeJson:(key,value)=>disk.set(key,JSON.stringify(value))
+  });
+  context.receiptService.setAdapters({
+    upload(blob,expenseId){
+      uploads.push({blob,expenseId,actor:actor.userId});
+      entered.resolve();
+      return upload.promise;
+    },
+    put:async()=>{localWriteAttempts++;throw Error('mock disk failure');}
+  });
+  const source=read('assets/trip-experience.js'),start=source.indexOf('    var expenseSavePending = false;');
+  const end=source.indexOf('    renderExpenseList();\n    renderBudgetCharts();',start);
   assert.ok(start>=0&&end>start);vm.runInNewContext(source.slice(start,end),context);
-  return{context,form,button,status,upload,saves:()=>saves};
+  const submitted={preventDefault(){}};
+  return {context,form,button,status,upload,entered,uploads,writes,file,
+    submit:()=>form.onsubmit(submitted),saves:()=>writes.length,
+    localWriteAttempts:()=>localWriteAttempts, switchTo:next=>{active=next;},
+    persisted:(user='qa-a')=>JSON.parse(disk.get(user+':expenses')??'[]')};
 }
-test('deterministic receipt mock: overlapping submits persist exactly one expense',async()=>{
-  const h=expenseHarness(),event={preventDefault(){}};const first=h.form.onsubmit(event);await h.form.onsubmit(event);assert.equal(h.button.disabled,true);h.upload.resolve('private/mock');await first;
-  assert.equal(h.context.state.expenses.length,1);assert.equal(h.saves(),1);assert.equal(h.button.disabled,false);assert.equal(h.context.state.expenses[0].amount,42.5);
+test('deterministic receipt mock: overlapping submits persist exactly one expense',{timeout:3000},async()=>{
+  const h=expenseHarness(), first=h.submit();
+  try {
+    await h.entered.promise;
+    await h.submit();
+    assert.equal(h.button.disabled,true);
+    assert.equal(h.uploads.length,1);
+    assert.equal(h.uploads[0].blob,h.file);
+    assert.equal(h.saves(),0);
+  } finally { h.upload.resolve('qa-a/receipts/qa-trip/mock.png'); }
+  await first;
+  assert.equal(h.context.state.expenses.length,1);
+  assert.equal(h.saves(),1);
+  assert.equal(h.button.disabled,false);
+  assert.equal(h.persisted()[0].amount,42.5);
+  assert.equal(h.persisted()[0].receiptPath,'qa-a/receipts/qa-trip/mock.png');
 });
-test('deterministic receipt mock: failed receipt storage permits retry without partial expense',async()=>{
-  const h=expenseHarness(),event={preventDefault(){}};const first=h.form.onsubmit(event);h.upload.reject(Error('mock offline'));await first;assert.equal(h.saves(),0);assert.equal(h.button.disabled,false);
-  h.context.selectedReceiptFile=()=>null;await h.form.onsubmit(event);assert.equal(h.saves(),1);assert.equal(h.context.state.expenses.length,1);
+test('deterministic receipt mock: failed receipt storage permits retry without partial expense',{timeout:3000},async()=>{
+  const h=expenseHarness(), first=h.submit();
+  await h.entered.promise;
+  h.upload.reject(Error('mock offline'));
+  await first;
+  assert.equal(h.saves(),0);
+  assert.deepEqual(h.persisted(),[]);
+  assert.equal(h.localWriteAttempts(),1);
+  assert.equal(h.context.state.expenses.length,0);
+  assert.equal(h.button.disabled,false);
+  h.context.selectedReceiptFile=()=>null;
+  await h.submit();
+  assert.equal(h.saves(),1);
+  assert.equal(h.persisted().length,1);
+  assert.equal(h.context.state.expenses.length,1);
 });
 test('expense validation rejects nonpositive and nonfinite amounts without persistence',async t=>{
   let admitted=0;
@@ -60,8 +121,19 @@ test('expense validation rejects nonpositive and nonfinite amounts without persi
   }
 });
 
-test('receipt completion after account switch cannot persist to another owner',async()=>{
-  const h=expenseHarness();const first=h.form.onsubmit({preventDefault(){}});h.context.experienceIsCurrent=()=>false;h.upload.resolve('private/mock');await first;assert.equal(h.saves(),0);assert.equal(h.context.state.expenses.length,0);
+test('receipt completion after account switch cannot persist to another owner',{timeout:3000},async()=>{
+  const h=expenseHarness(), first=h.submit();
+  await h.entered.promise;
+  const next={userId:'qa-b',trip:{id:'qa-trip',ownerId:'qa-b'}};
+  h.switchTo(next);
+  h.upload.resolve('qa-a/receipts/qa-trip/mock.png');
+  await first;
+  assert.deepEqual(h.uploads.map(({actor})=>actor),['qa-a']);
+  assert.equal(h.saves(),0);
+  assert.equal(h.context.state.expenses.length,0);
+  assert.deepEqual(h.persisted(),[]);
+  assert.deepEqual(h.persisted('qa-b'),[]);
+  assert.equal(h.localWriteAttempts(),0);
 });
 function planHarness(){
   const source=read('assets/plan-ux-polish.js'),start=source.indexOf('function nextPlanItem('),end=source.indexOf('function ensureNextBanner(',start);const ctx={window:{TravelMateToday:require('../assets/custom-trip.js')}};
@@ -78,7 +150,19 @@ test('Plan navigation uses valid coordinates and never converts blank coordinate
   assert.match(ctx.navigate({lat:0,lon:0},{}),/destination=0%2C0/);
 });
 
-test('expense inputs are snapshotted before delayed receipt upload',async()=>{const h=expenseHarness();const first=h.form.onsubmit({preventDefault(){}});h.form.amount.value='999';h.form.note.value='Later edit';h.upload.resolve('private/mock');await first;assert.equal(h.context.state.expenses[0].amount,42.5);assert.equal(h.context.state.expenses[0].note,'Deterministic QA');});
+test('expense inputs are snapshotted before delayed receipt upload',{timeout:3000},async()=>{
+  const h=expenseHarness(), first=h.submit();
+  await h.entered.promise;
+  h.form.amount.value='999';
+  h.form.note.value='Later edit';
+  h.upload.resolve('qa-a/receipts/qa-trip/mock.png');
+  await first;
+  assert.equal(h.saves(),1);
+  assert.equal(h.context.state.expenses[0].amount,42.5);
+  assert.equal(h.context.state.expenses[0].note,'Deterministic QA');
+  assert.deepEqual(h.persisted(),h.writes[0]);
+});
+
 function fxHarness(context) {
   const source=read('assets/trip-experience.js');
   const start=source.indexOf('  async function fetchRateJson(');

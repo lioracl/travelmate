@@ -50,9 +50,25 @@ test('retained Plan patches an edited field and preserves realtime record edits/
  store.updateTrip('trip',t=>{t.activities=[{id:'a',title:'NEW',time:'10:00'},{id:'b',title:'remote'}];t.budget=800;return t});draft.activities[0].time='11:00';
  const saved=save(store,draft,baseline,['activities']);assert.equal(saved.activities[0].title,'NEW');assert.equal(saved.activities[0].time,'11:00');assert.equal(saved.activities[1].id,'b');assert.equal(saved.budget,800);
 });
-test('canonical deletion is not resurrected by a stale record edit',()=>{
- const {store}=runtime(),baseline=copy(store.getTrip('trip')),draft=copy(baseline);store.updateTrip('trip',t=>{t.activities=[];return t});draft.activities[0].time='11:00';assert.deepEqual(copy(save(store,draft,baseline,['activities']).activities),[]);
+test('canonical deletion is not resurrected by a stale record edit',async t=>{
+ const {c,original,baseline}=await projectedTrip(t);
+ const draft=copy(baseline);
+ draft.activities[0].time='11:00';
+ c.server.set({...original,activities:[]},5);
+ await c.cloud.syncLocalTrips();
+ const canonical=c.disk(original.id);
+ assert.equal(canonical.cloudRevision,5);
+ assert.deepEqual(canonical.activities,[]);
+ await assert.rejects(c.store.saveTripFields(draft,baseline,['activities'],{
+   userId:'A',generation:c.cloud.currentIdentityGeneration(),delay:90000,
+   itineraryCurrent:()=>true
+ }),{code:'REBASE_REQUIRED'});
+ assert.deepEqual(c.disk(original.id),canonical);
+ assert.deepEqual(c.backup(original.id),canonical);
+ assert.deepEqual(c.server.get(original.id).doc.activities,[]);
+ assert.equal(c.server.writes.length,0);
 });
+
 test('account switch rejects retained writes even for same trip id',()=>{
  const {store,storage}=runtime(),baseline=copy(store.getTrip('trip')),draft=copy(baseline);draft.budget=500;storage.set('travelmate-active-user','other');assert.equal(save(store,draft,baseline,['budget']),null);assert.equal(store.getTrip('trip').budget,1000);
 });

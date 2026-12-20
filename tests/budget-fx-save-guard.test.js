@@ -197,5 +197,18 @@ test('authorized collaborator can save a shared-owner budget in the loaded accou
 });
 
 test('canonical replacement does not resurrect removed feature data from local mirrors',()=>{
- const h=editorHarness('EUR');h.localStorage.setItem('travelmate-experience:A:same:memories',JSON.stringify([{id:'removed',note:'old mirror'}]));h.localStorage.setItem('travelmate-experience:A:same:expenses',JSON.stringify([{id:'removed-expense',amount:5}]));const canonical=h.window.TravelMateTripStore.getTrip('same','A');h.window.harness.refresh({userId:'A',trip:canonical});assert.equal(h.state.memories.length,0);assert.equal(h.state.expenses.length,0);
+  const h=editorHarness('EUR');
+  h.window.TravelMateCurrencyMetadata=require('../assets/currency-metadata.js');
+  const memories=[{id:'removed',note:'old mirror'}], expenses=[{id:'removed-expense',amount:5}];
+  h.state.memories=memories;
+  h.state.expenses=expenses;
+  h.localStorage.setItem('travelmate-experience:A:same:memories',JSON.stringify(memories));
+  h.localStorage.setItem('travelmate-experience:A:same:expenses',JSON.stringify(expenses));
+  const canonical=h.window.TravelMateTripStore.getTrip('same','A');
+  h.window.harness.refresh({userId:'A',trip:{...canonical,memories,expenses}});
+  assert.equal(h.state.memories.length,0);
+  assert.equal(h.state.expenses.length,0);
+  assert.equal(h.state.trip.ownerId,'A');
+  assert.equal(h.state.trip.id,'same');
+  assert.equal(h.queued.length,0);
 });
