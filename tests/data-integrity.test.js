@@ -182,7 +182,9 @@ test('hydration does not overwrite a newer offline edit that has an older cloud 
   assert.equal(failed.syncStatus,'failed');
   assert.ok(failed.syncMutationId);
   assert.equal(failed.cloudUpdatedAt,original.cloudUpdatedAt);
-  assert.ok(Date.parse(failed.updatedAt)>Date.parse(oldCloud.ts));
+  oldCloud.ts=new Date(Date.parse(original.cloudUpdatedAt)+1).toISOString();
+  assert.ok(Date.parse(failed.cloudUpdatedAt)<Date.parse(oldCloud.ts));
+  assert.ok(Date.parse(oldCloud.ts)<Date.parse(failed.updatedAt));
   assert.equal(oldCloud.doc.city,'old cloud city');
 
   c.nav.onLine=true;
