@@ -1040,6 +1040,22 @@
       legacyDateEditStatus.textContent = 'עריכת התאריכים בוטלה בעקבות שינוי בחשבון.';
     }
   }
+  function homeModalFocusables(panel) {
+    return [].slice.call(panel.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(function (node) {
+      return node.isConnected && node.tabIndex >= 0 && !node.matches(':disabled') &&
+        !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') &&
+        node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+    });
+  }
+
+  function homeOtherDialogHasFocus(panel) {
+    var active = document.activeElement;
+    var dialog = active?.closest?.('[aria-modal="true"],dialog[open]');
+    return Boolean(dialog && dialog !== panel && !dialog.contains(panel) &&
+      !dialog.closest('[hidden],[inert],[aria-hidden="true"],.modal-backdrop:not(.open)') &&
+      dialog.getClientRects().length);
+  }
+
   function editTripDates(trip, opener) {
     if (closeTripDateEditor) closeTripDateEditor();
     if (!legacyDateEditStatus) {
@@ -1093,6 +1109,7 @@
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pagehide', leave);
       window.removeEventListener('popstate', leave);
+      document.removeEventListener('keydown', onDateKeydown);
       document.body.classList.remove('trip-date-editor-open');
       backdrop.remove();
       if(!returnFocus)return;
@@ -1113,15 +1130,18 @@
     editor.querySelector('.trip-date-editor-close').addEventListener('click', close);
     backdrop.addEventListener('click', close);
     editor.addEventListener('click', function (event) { event.stopPropagation(); });
-    editor.addEventListener('keydown', function (event) {
+    function onDateKeydown(event) {
+      if (event.defaultPrevented || !current() || homeOtherDialogHasFocus(editor)) return;
       if (event.key === 'Escape') { event.preventDefault(); close(); return; }
       if (event.key !== 'Tab') return;
-      var focusable = [].slice.call(editor.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node.offsetParent !== null; });
-      if (!focusable.length) return;
+      var focusable = homeModalFocusables(editor);
+      if (!focusable.length) { event.preventDefault(); return; }
       var first = focusable[0], last = focusable[focusable.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    });
+      else if (!editor.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+    }
+    document.addEventListener('keydown', onDateKeydown);
     editor.addEventListener('submit', async function (event) {
       event.preventDefault();
       if (!current()) { close(); return; }
@@ -1314,13 +1334,15 @@
   });
   document.addEventListener('keydown', function (event) {
     if (accountBackdrop.hidden) return;
-    if (event.key === 'Escape') { closeAccountModal(); return; }
+    if (event.defaultPrevented || homeOtherDialogHasFocus(accountPanel)) return;
+    if (event.key === 'Escape') { event.preventDefault(); closeAccountModal(); return; }
     if (event.key !== 'Tab') return;
-    var focusable = [].slice.call(accountPanel.querySelectorAll('button:not([disabled]):not([hidden]),a[href],input:not([disabled]):not([hidden]),select:not([disabled]):not([hidden]),textarea:not([disabled]):not([hidden]),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node.offsetParent !== null; });
-    if (!focusable.length) return;
+    var focusable = homeModalFocusables(accountPanel);
+    if (!focusable.length) { event.preventDefault(); return; }
     var first = focusable[0], last = focusable[focusable.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    else if (!accountPanel.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
   });
 
   function setMessage(value, error) {
