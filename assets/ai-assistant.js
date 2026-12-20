@@ -51,8 +51,19 @@
 
   function currentContextRows(rows, trip) {
     if (!Array.isArray(rows)) return [];
+    // A duplicate ID is ambiguous even when its other occurrence is foreign or deleted.
+    // Preserve older id-less rows; never reinterpret malformed explicit identities.
+    function identity(row) {
+      var id=row&&row.id;
+      return typeof id==='string'&&id.trim()?id:
+        typeof id==='number'&&Number.isSafeInteger(id)?String(id):null;
+    }
+    var counts=new Map();
+    rows.forEach(function(row){var id=identity(row);if(id!==null)counts.set(id,(counts.get(id)||0)+1);});
     return rows.filter(function (row) {
+      var id=identity(row);
       return row && typeof row==='object' && !Array.isArray(row) &&
+        (row.id == null || (id!==null && counts.get(id)===1)) &&
         !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
         (row.ownerId == null || row.ownerId === String(trip.ownerId || '')) &&
         (row.tripId == null || row.tripId === String(trip.id));
