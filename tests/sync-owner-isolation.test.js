@@ -74,10 +74,27 @@ test('debounced saves for equal trip ids stay isolated by owner', {timeout:3500}
     if(event.detail.ownerId==='B')sharedAck.resolve(event.detail);
   });
   c.win.addEventListener('travelmate:sync-error',event=>failed.reject(event.detail));
+  const queuedTimers=new Map();
+  const schedule=c.win.setTimeout,clear=c.win.clearTimeout,debounceDelay=12000;
+  c.win.setTimeout=(callback,delay,...args)=>{
+    if(delay!==debounceDelay)return schedule(callback,delay,...args);
+    const handle={};
+    queuedTimers.set(handle,()=>callback(...args));
+    return handle;
+  };
+  c.win.clearTimeout=handle=>{
+    if(!queuedTimers.delete(handle))clear(handle);
+  };
   const updates=await Promise.all([
-    c.cloud.queueTripSave({...c.disk(own.id,'A'),city:'Own updated'},0),
-    c.cloud.queueTripSave({...c.disk(shared.id,'B'),city:'Shared updated'},0)
+    c.cloud.queueTripSave({...c.disk(own.id,'A'),city:'Own updated'},debounceDelay),
+    c.cloud.queueTripSave({...c.disk(shared.id,'B'),city:'Shared updated'},debounceDelay)
   ]);
+  assert.equal(queuedTimers.size,2,'both owner-scoped debounces must coexist');
+  assert.deepEqual(observed,[],'neither write may start until both timers are queued');
+  for(const [handle,callback] of queuedTimers){
+    queuedTimers.delete(handle);
+    callback();
+  }
   const results=await Promise.race([Promise.all([ownerAck.promise,sharedAck.promise]),failed.promise]);
   assert.deepEqual(observed.map(({owner,id})=>[owner,id]).sort(),[['A',own.id],['B',shared.id]]);
   assert.notEqual(updates[0].syncMutationId,updates[1].syncMutationId);
