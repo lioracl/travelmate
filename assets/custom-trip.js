@@ -505,12 +505,22 @@
     return /^(?:מלון(?: ולינה)?|מלונות|לינה|אכסניות|בתי הארחה|דירות אירוח|אתרי קמפינג|hotel|hotels|hostel|hostels|guest_houses|apartment|apartments|campgrounds|accommodation|lodging)$/i.test(category);
   }
 
+  // Nested records inherit their trip only when no explicit conflicting identity exists.
+  function admittedLodgingRows(trip, rows) {
+    if (!Array.isArray(rows)) return [];
+    function validId(value) { return typeof value === 'string' ? value.trim() !== '' : Number.isSafeInteger(value); }
+    return rows.filter(function (row) {
+      return row && validId(row.id) && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
+        (row.ownerId == null || (validId(row.ownerId) && String(row.ownerId) === String(trip.ownerId))) &&
+        (row.tripId == null || (validId(row.tripId) && String(row.tripId) === String(trip.id))) &&
+        rows.filter(function (item) { return item && item.id != null && String(item.id) === String(row.id); }).length === 1 &&
+        isLodgingRecord(row);
+    });
+  }
+
   function overviewLodging(trip) {
-    return (trip.savedPlaces || []).find(function (place) {
-      return isLodgingRecord(place);
-    }) || (trip.activities || []).find(function (activity) {
-      return isLodgingRecord(activity);
-    }) || null;
+    return admittedLodgingRows(trip, trip.savedPlaces)[0] ||
+      admittedLodgingRows(trip, trip.activities)[0] || null;
   }
 
   // Screen41 reads the same admitted trip as Overview. Saved places are locations,
@@ -519,15 +529,14 @@
     snapshot: function () {
       var trip = localTrip();
       if (!trip) return null;
-      var lodgingPlaces = (trip.savedPlaces || []).filter(isLodgingRecord);
+      var lodgingPlaces = admittedLodgingRows(trip, trip.savedPlaces);
       return {
         ownerId: tripUser, tripId: tripId, epoch: tripEpoch,
         title: trip.name || trip.city || 'הטיול',
         places: lodgingPlaces.map(function (place) {
           return { kind:'savedPlace', id: String(place.id ?? ''), name: String(place.name || 'מקום לינה'), address: String(place.address || place.description || ''), date: /^\d{4}-\d{2}-\d{2}$/.test(String(place.date || '')) ? place.date : '' };
-        }).concat((trip.activities || []).filter(function (activity) {
-          return isLodgingRecord(activity) &&
-            !lodgingPlaces.some(function (place) { return activity.linkedHotelId && String(place.id || '') === String(activity.linkedHotelId); });
+        }).concat(admittedLodgingRows(trip, trip.activities).filter(function (activity) {
+          return !lodgingPlaces.some(function (place) { return activity.linkedHotelId && String(place.id || '') === String(activity.linkedHotelId); });
         }).map(function (activity) {
           return { kind:'activity', id: String(activity.id ?? ''), linkedHotelId:String(activity.linkedHotelId ?? ''), name: String(activity.title || 'מקום לינה'), address: String(activity.address || activity.locationName || ''), date: /^\d{4}-\d{2}-\d{2}$/.test(String(activity.date || '')) ? activity.date : '' };
         }))
