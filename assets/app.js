@@ -505,7 +505,7 @@ function captureModalFocusLease(ignoredRoot,sourceModal){
     return modalFocusEpoch===epoch;
   },current:function(){return read()&&sourceClosed&&modalFocusEpoch===epoch;},release:release});
 }
-function closeModal(){var trigger=lastModalTrigger;lastModalTrigger=null;document.querySelectorAll('.modal-backdrop.open').forEach(function(modal){modal.classList.remove('open');notifyDestinationModal(modal)});if(trigger&&!document.querySelector('.modal-backdrop.open')&&document.contains(trigger))trigger.focus()}
+function closeModal(){var trigger=lastModalTrigger;lastModalTrigger=null;document.querySelectorAll('.modal-backdrop.open').forEach(function(modal){modal.classList.remove('open');notifyDestinationModal(modal)});restoreModalOpener(trigger)}
 window.TravelMateModalHandoff = Object.freeze({captureFocusLease:captureModalFocusLease,destinationToMate:function(){
   var modal=document.getElementById('modal-destination'), mate=window.TravelMateMateHandoff;
   if(!modal||!modal.classList.contains('open')||modal.dataset.wizardStage!=='dates'||!mate||typeof mate.prepare!=='function')return false;
@@ -581,11 +581,35 @@ function modalFocusable(modal){return [].slice.call(modal.querySelectorAll('butt
   if(node.checkVisibility)return node.checkVisibility({visibilityProperty:true});
   return node.offsetParent!==null || Boolean(node.getClientRects?.().length);
 })}
-function focusModal(modal){var targets=modalFocusable(modal),target=targets[0],epoch=destinationModalEpoch;if(target)requestAnimationFrame(function(){if(modal.id==='modal-destination'&&(epoch!==destinationModalEpoch||!modal.classList.contains('open')||!document.contains(modal)||modal.contains?.(document.activeElement)))return;target.focus()})}
+function otherDialogHasFocus(modal){
+  var active=document.activeElement;
+  if(!active || modal?.contains?.(active))return false;
+  var dialog=active.closest?.('[aria-modal="true"],dialog[open]');
+  return !!dialog && !dialog.closest?.('[inert],[hidden],[aria-hidden="true"],.modal-backdrop:not(.open)') &&
+    (!dialog.getClientRects || dialog.getClientRects().length>0);
+}
+// The closing dialog owns only its own opener. A visibility callback may already
+// have opened another layer and assigned the next opener to the shared slot.
+function restoreModalOpener(lastModalTrigger){
+  if(!lastModalTrigger || otherDialogHasFocus() || document.querySelector('.modal-backdrop.open') || !document.contains(lastModalTrigger) ||
+     lastModalTrigger.closest?.('[inert], [hidden], [aria-hidden="true"]') || lastModalTrigger.matches?.(':disabled') ||
+     lastModalTrigger.checkVisibility?.({visibilityProperty:true})===false)return;
+  lastModalTrigger.focus();
+}
+function focusModal(modal){
+  var epoch=modalFocusEpoch;
+  requestAnimationFrame(function(){
+    if(epoch!==modalFocusEpoch || !modal.classList.contains('open') || !document.contains(modal) ||
+       modal.contains?.(document.activeElement) || otherDialogHasFocus(modal))return;
+    // Paint can rebuild the wizard stage, disable a button, or retire the dialog.
+    var target=modalFocusable(modal)[0];
+    if(target)target.focus();
+  });
+}
 function trapGenericModalFocus(event){
   if(event.key!=='Tab')return;
   var modal=document.querySelector('.modal-backdrop.open:not(#modal-weather-live):not(#modal-smart-hub)');
-  if(!modal)return;
+  if(!modal || otherDialogHasFocus(modal))return;
   var active=document.activeElement;
   var child=modal.id==='modal-destination'&&modal.querySelector('[data-wizard-mate-modal]:not([hidden]) .navo-intelligence-sheet');
   if(child){

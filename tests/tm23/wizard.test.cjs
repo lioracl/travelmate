@@ -229,3 +229,82 @@ test('03 | explicit field repair and same-day selection retain one inclusive day
   assert.equal(p.handed.length,1);assert.equal(p.handed[0].days,1);
   assert.equal(p.field('duration').textContent,'1 יום');
 });
+
+function tripDialog(id='modal-day'){
+ const frames=[],trace=[],openDialogs=new Set(),scope={};
+ const doc={activeElement:null,contains:n=>n.connected!==false,querySelectorAll:()=>Array.from(openDialogs),
+   querySelector:()=>Array.from(openDialogs)[0]};
+ const model={document:doc,window:{},requestAnimationFrame:f=>frames.push(f),
+  CustomEvent:class {constructor(type){this.type=type;}}};
+ const src=read('assets/app.js'),begin=src.indexOf('var lastModalTrigger=null;'),end=src.indexOf('function showDayToast',begin);
+ assert.ok(begin>0&&end>begin);vm.runInNewContext(src.slice(begin,end),model);
+ function control(name){
+  return {name,connected:true,offsetParent:{},tabIndex:0,focus(){doc.activeElement=this;trace.push(name);},
+    closest(q){return this.blocked&&q.includes('inert')?{}:null;},matches:q=>false};
+ }
+ const opener=control('open'),a=control('first'),b=control('last'),modal={id,connected:true,
+  contains:n=>modal.fields.includes(n),querySelectorAll:()=>modal.fields,querySelector:()=>null,
+  fields:[a,b],classList:{contains:()=>openDialogs.has(modal),remove:()=>openDialogs.delete(modal)},
+  dispatchEvent(){scope.visibility?.();}};
+ function open(button=opener){
+  model.lastModalTrigger=button;openDialogs.add(modal);model.notifyDestinationModal(modal);model.focusModal(modal);
+ }
+ function press(shiftKey){
+  let stopped=false;model.trapGenericModalFocus({key:'Tab',shiftKey,preventDefault(){stopped=true;}});
+  assert.equal(stopped,true);
+ }
+ Object.assign(scope,{doc,modal,a,b,trace,opener,control,open,press,routeTab:model.trapGenericModalFocus,close:model.closeModal,frame:()=>frames.shift()?.()});
+ return scope;
+}
+for(const id of ['modal-day','modal-map','modal-destination']){
+ test('F1 • '+id+' opening, reverse and forward Tab, closing restores one trigger',()=>{
+  const f=tripDialog(id);
+  f.open();f.frame();f.press(true);f.press(false);f.close();f.close();
+  assert.deepEqual(f.trace,['first','last','first','open']);
+ });
+ test('F1 • '+id+' a closed dialog cannot reclaim focus on the next frame',()=>{
+  const f=tripDialog(id);
+  f.open();f.close();f.frame();
+  assert.deepEqual(f.trace,['open']);
+ });
+ test('F1 • '+id+' uses a replacement field when the initial target retires before paint',()=>{
+  const f=tripDialog(id);f.open();f.a.connected=false;f.modal.fields=[f.b];f.frame();
+  assert.deepEqual(f.trace,['last']);
+ });
+ test('F1 • '+id+' preserves a selection the user already made before the animation frame',()=>{
+  const f=tripDialog(id);
+  f.open();f.b.focus();f.frame();
+  assert.deepEqual(f.trace,['last']);
+ });
+ test('F1 • '+id+' reopening the same node does not inherit an old focus request',()=>{
+  const f=tripDialog(id);
+  f.open();f.close();f.open(f.control('new'));f.frame();
+  assert.deepEqual(f.trace,['open']);
+  f.frame();f.close();assert.deepEqual(f.trace,['open','first','new']);
+ });
+ test('F1 • '+id+' an opener made inert by a new layer cannot reclaim focus',()=>{
+  const f=tripDialog(id);f.open();f.frame();f.opener.blocked=true;f.close();assert.deepEqual(f.trace,['first']);
+ });
+}
+test('F1 • close callbacks cannot clear or steal the new wizard opener',()=>{
+ const f=tripDialog('modal-destination');f.open();f.frame();
+ f.visibility=()=>{f.visibility=null;f.open(f.control('new'));};
+ f.close();f.doc.activeElement=null;f.frame();f.close();
+ assert.deepEqual(f.trace,['first','first','new']);
+});
+
+test('F1 • foreground dialog keeps focus through background paint, Tab and close',()=>{
+ const f=tripDialog('modal-destination');
+ f.open();
+ const control=f.control('front'),front={contains:()=>false,getClientRects:()=>[{}]};
+ control.closest=k=>k.includes('aria-modal')?front:null;control.focus();f.frame();
+ let trapped=false;
+ // Keyboard routing and close of the background view must defer to the front dialog.
+ f.routeTab({key:'Tab',shiftKey:true,preventDefault(){trapped=true;}});
+ f.close();assert.equal(trapped,false);assert.deepEqual(f.trace,['front']);
+});
+test('F1 • an already hidden dialog does not block the opener on close',()=>{
+ const f=tripDialog('modal-destination');f.open();f.frame();
+ f.a.closest=q=>q.includes('aria-modal')?{getClientRects:()=>[]}:null;
+ f.close();assert.deepEqual(f.trace,['first','open']);
+});
