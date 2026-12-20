@@ -205,3 +205,147 @@ for(const linked of [false,true]) for(const changed of [false,true]) {
     assert.deepEqual(downloads.map(x=>x.time),changed?[]:['10:00']);
   });
 }
+
+// PR157: model the existing advisory path with its real planner and synthetic coordinates only.
+function guidance(){
+  const env={window:{dispatchEvent(){}},document:{querySelectorAll:()=>[],documentElement:{},createElement:()=>({})},
+    Date,URL,CustomEvent:class{},navigator:{onLine:false},MutationObserver:class{observe(){}}};
+  vm.runInNewContext(read('assets/trip-context.js'),env);
+  env.window.TravelMateOpeningHours={statusAtMinutes:()=>({state:'open'})};
+  vm.runInNewContext(read('assets/nearby.js'),env);
+  return {helper:env.window.TravelMateTripContext,html:env.window.TravelMateNearbyTest};
+}
+const stops=[{id:'a',name:'A',lat:32.101,lon:34.800},{id:'b',name:'B',lat:32.102,lon:34.801},
+  {id:'c',name:'C',lat:32.103,lon:34.802}];
+const search={lat:32.1,lon:34.8,availableMinutes:90,requestedAt:'2028-03-01T08:00:00Z',routeStops:3};
+
+for(const prop of ['travelMinutesBefore','transitionMinutes','travelMinutes']){
+  test('56 | never borrow '+prop+' from another leg for an unknown onward location',async()=>{
+    const {helper,html}=guidance(),next={id:'n',scheduleMode:'fixed',time:'10:00',[prop]:2};
+    const request={...search,nextFixedActivity:{record:next}};
+    assert.equal(helper.estimateTravelMinutes(stops[0],next).minutes,2,'original Plan data kept');
+    const results={dataset:{},querySelector:()=>null,querySelectorAll:()=>[],removeAttribute(){}};
+    const returned=await html.applyContextualResults(results,stops.map(p=>({...p,openingHours:'24/7'})),request);
+    assert.equal(returned.length,3,'uncertainty cannot hide the matching places');
+    assert.equal(results.dataset.contextualYellowCount,'3');
+    assert.equal(helper.buildMiniRoute(stops,request),null);
+  });
+}
+test('56 | a saved zero-duration transfer cannot erase a long return trip',()=>{
+  const {helper}=guidance();
+  const far={id:'far',lat:35.68,lon:139.7,travelMinutesBefore:0};
+  assert.equal(helper.buildMiniRoute(stops,{...search,nextFixedActivity:{record:far}}),null);
+});
+test('56 | fit and advisory warning both retain the actual trip window',()=>{
+  const {helper}=guidance();
+  for(const invalid of [null,'',false,[],NaN]){
+    const fit=helper.classifyNearbyTimeFit({availableMinutes:90,outboundMinutes:invalid,openingState:'open'});
+    assert.equal(fit.travelKnown,false);
+    assert.equal(fit.status,'yellow');
+    assert.equal(fit.usableMinutes,null);
+    assert.equal(fit.constrained,true);
+  }
+  assert.equal(helper.classifyNearbyTimeFit({availableMinutes:60,outboundMinutes:0}).status,'green');
+});
+for(const [n,limit] of [[3,150],[2,75],[0,60]])test('56 | '+n+' different stops fit '+limit+' minutes',()=>{
+  const {helper}=guidance();
+  const route=helper.buildMiniRoute(stops,{...search,availableMinutes:limit});
+  assert.equal(route?.stops.length||0,n);
+  if(route)assert.ok(route.totalEstimatedMinutes<=limit&&route.totalTravelMinutes>0);
+});
+test('56 | two listings for one place never make a two-stop route',()=>{
+  const {helper}=guidance();
+  assert.equal(helper.buildMiniRoute([stops[0],{...stops[0],name:'A again'}],search),null);
+  const mixed=helper.buildMiniRoute([stops[0],...stops],{...search,availableMinutes:150});
+  assert.equal(new Set(mixed.stops.map(x=>x.place.id)).size,3);
+});
+test('56 | a saved prior-leg estimate is not reused when the destination does have coordinates',()=>{
+  const {helper}=guidance(),next={...stops[2],id:'n',travelMinutesBefore:120};
+  const route=helper.buildMiniRoute(stops.slice(0,2),{...search,nextFixedActivity:{record:next}});
+  assert.equal(route.stops.length,2);
+  assert.ok(route.onwardMinutes>0 && route.onwardMinutes<30);
+});
+for(const [k,extra] of Object.entries({owner:{ownerId:'B'},trip:{tripId:'other'},retired:{deletedAt:'2026'},pending:{deletePending:true}})){
+  test('55/56 | '+k+' row cannot name a fixed activity or mask an available gap',()=>{
+    const {helper}=guidance(),now=new Date(2028,1,29,9),date='2028-02-29';
+    const fixed={date,scheduleMode:'fixed',duration:30};
+    const actual={...fixed,id:'own',ownerId:'A',tripId:'one',time:'12:00',title:'owned'};
+    const row=trip('one','A',{activities:[actual],savedPlaces:[{...fixed,id:'other',time:'09:05',name:'PRIVATE',...extra}]});
+    assert.equal(helper.nextFixedActivity(row,now).record.id,'own');
+    assert.equal(helper.availableMinutesForNearby(row,now),150);
+    assert.deepEqual(Array.from(helper.recordsForDate(row,date),x=>x.record.id),['own']);
+  });
+}
+test('55 | unrelated null rows do not crash the clock or hide the real next commitment',()=>{
+  const {helper}=guidance();
+  const model=trip('one','A',{activities:[null,{date:'2028-02-29',id:'x',time:'10:00',scheduleMode:'fixed'}]});
+  assert.equal(helper.nextFixedActivity(model,new Date(2028,1,29,9)).record.id,'x');
+});
+
+for (const value of [false,true,[],{},' ','01.2N']) test('55 | invalid map input '+JSON.stringify(value)+' does not become a known location',()=>{
+  const {helper}=guidance();
+  assert.equal(helper.coordinates({lat:value,lon:0}),null);
+  assert.equal(helper.coordinates({lat:0,lon:value}),null);
+  assert.equal(helper.coordinates({lat:'0',lon:0}).lat,0);
+});
+function lateGuidance(when,change){
+  const src=read('assets/nearby.js'),start=src.indexOf('\n\n',src.indexOf("results.addEventListener('click',function(event){var share="));
+  const middle=src.indexOf('    async function executeGpsSearch',start);
+  const eventStart=src.indexOf("    panel.addEventListener('travelmate:contextual-nearby',");
+  const eventEnd=src.indexOf("    mapButton.addEventListener",eventStart);
+  assert.ok(start>0 && middle>start && eventEnd>eventStart && eventStart>middle);
+  const now=new Date(2028,1,29,8),model=trip('one','A',{activities:[{id:'next',title:'Private',date:'2028-02-29',time:'12:00',lat:32,lon:34,scheduleMode:'fixed'}]});
+  let stamp=+now, pendingHint;
+  let actor='A',epoch=1,gps=0,asks=0,queries=0,matrix=0,events=0,handler;
+  const clock={search:'?id=one&owner=A'},store={getRouteTrip:()=>structuredClone(model)},stats=()=>({gps,asks,queries,matrix,events});
+  const mutate=point=>{if(when!==point)return;
+    if(change==='half-hour')stamp+=30*60*1000;
+    if(change==='trip')clock.search='?id=other&owner=A';
+    if(change==='switch')actor='other';
+    if(change==='aba')epoch+=2;
+    if(change==='edit')model.activities[0].time='09:00';
+    if(change==='retire')model.deletedAt='2028-02-29';
+  };
+  const results={dataset:{},querySelector:()=>null,querySelectorAll:()=>[],removeAttribute(){},dispatchEvent(){events++}};
+  const panel={dataset:{},addEventListener(k,fn){handler=fn},querySelector:()=>({value:'800'})};
+  const env={panel,results,Date:class extends Date{constructor(...args){super(...(args.length?args:[stamp]));}},URL,URLSearchParams,AbortController,CustomEvent:class{},MutationObserver:class{observe(){}},
+    location:clock,document:{querySelectorAll:()=>[],documentElement:{}},navigator:{onLine:true},window:{dispatchEvent(){},
+      TravelMateCloud:{currentUserId:()=>actor,currentIdentityGeneration:()=>epoch},TravelMateTripStore:store,
+      TravelMateRouting:{matrix:async()=>{matrix++;mutate('matrix');pendingHint=results.dataset.contextualRouting;return null}}},
+    searchLocationContext:{type:'gps'},searchSequence:0,currentSearchController:null,currentPlaces:[],selectedCategoryKeys:['food'],
+    gpsButton:{},mapSearch:{},controls:{executeButton:{},resetResults:{}},status:{classList:{remove(){},add(){}}},
+    gpsRequestPending:false,placeNameSearchInput:{value:''},selectedPoint:null,lastPoint:null,lastGps:null,
+    requestGpsConsent:async()=>{asks++;mutate('prompt');return 'once'},currentPosition:async()=>{gps++;mutate('gps');return {coords:{latitude:32.1,longitude:34.8,accuracy:3}}},
+    normalizeCategoryKeys:x=>x,renderMapMarkers(){},queryFor:()=>'',isAbortError:()=>false,
+    overpassPlaces:async()=>{queries++;mutate('lookup');return {elements:[]}},renderPlaces:()=>stops.slice()};
+  vm.runInNewContext(read('assets/trip-context.js'),env);
+  vm.runInNewContext(src,env);
+  env.applyContextualResults=env.window.TravelMateNearbyTest.applyContextualResults;
+  vm.runInNewContext(src.slice(start,middle)+src.slice(eventStart,eventEnd),env);
+  const detail={trip:structuredClone(model),now,bufferMinutes:30,categories:['food']};
+  mutate('initial');
+  return {results,stats,env,pendingHint:()=>pendingHint,run:()=>handler({detail}),auto:()=>env.searchAt(32.1,34.8,3)};
+}
+for(const [when,change] of [['initial','trip'],['initial','switch'],['prompt','aba'],['prompt','retire'],['gps','switch'],['gps','edit'],['lookup','trip'],['lookup','switch'],['matrix','aba'],['matrix','edit'],['matrix','retire'],['prompt','half-hour'],['gps','half-hour'],['matrix','half-hour'],['lookup','half-hour'],['none','stable']]){
+  test('55 | contextual selection at '+when+' / '+change+' preserves matching places without stale advice',async()=>{
+    const h=lateGuidance(when,change);await h.run();
+    const lookup=['lookup','matrix','none'].includes(when),routed=['matrix','none'].includes(when);
+    assert.deepEqual(h.stats(),{asks:+(when!=='initial'),gps:+!['initial','prompt'].includes(when),queries:+lookup,matrix:+routed,events:+(when==='none')});
+    assert.equal(h.env.currentPlaces.length,lookup?3:0);
+    assert.equal(h.results.dataset.contextualRouting,when==='none'?'estimate':undefined);
+    assert.equal(h.env.gpsRequestPending,false);
+    if(lookup)assert.equal(h.env.controls.resetResults.disabled,false);
+  });
+}
+test('55 | automatic context invalidated by a rescheduled commitment during matrix lookup',async()=>{
+  const h=lateGuidance('matrix','edit');await h.auto();
+  assert.equal(h.stats().matrix,1);assert.equal(h.stats().events,0);
+  assert.equal(h.env.currentPlaces.length,3);assert.equal(h.results.dataset.contextualRouting,undefined);
+});
+
+test('55 | only ordinary matching places appear while awaiting a scoped matrix response',async()=>{
+  const h=lateGuidance('matrix','switch');await h.run();
+  assert.equal(h.stats().matrix,1);
+  assert.equal(h.pendingHint(),undefined);
+  assert.equal(h.env.currentPlaces.length,3);
+});

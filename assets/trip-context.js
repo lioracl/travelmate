@@ -101,10 +101,15 @@ function scheduleMode(item){
   if(raw==='flexible'||raw==='free')return'flexible';
   return'planned'
 }
+function currentScheduleRow(trip,item){
+  return item && !item.deleted && !item.deletedAt && !item.deleted_at && !item.deletePending &&
+    (item.ownerId==null || String(item.ownerId)===String(trip.ownerId)) &&
+    (item.tripId==null || String(item.tripId)===String(trip.id));
+}
 function recordsForDate(trip,date){
   return (trip&&trip.activities||[]).map(function(item){return{kind:'activity',record:item}})
     .concat((trip&&trip.savedPlaces||[]).map(function(item){return{kind:'place',record:item}}))
-    .filter(function(entry){return String(entry.record.date||'')===String(date||'')})
+    .filter(function(entry){return currentScheduleRow(trip,entry.record)&&String(entry.record.date||'')===String(date||'')})
 }
 function explicitDayMode(trip,date){
   var value=String(trip&&trip.dayModes&&trip.dayModes[date]||'').toLowerCase();
@@ -123,7 +128,9 @@ function dayMode(trip,date){
 }
 function coordinates(record){
   var rawLat=record&&(record.lat!==undefined?record.lat:record.latitude),rawLon=record&&(record.lon!==undefined?record.lon:record.lng!==undefined?record.lng:record.longitude);
-  if(rawLat===null||rawLat===undefined||rawLon===null||rawLon===undefined||String(rawLat).trim()===''||String(rawLon).trim()==='')return null;
+  if(![rawLat,rawLon].every(function(value){
+    return typeof value==='number'||(typeof value==='string'&&value.trim()!=='')
+  }))return null;
   var lat=Number(rawLat),lon=Number(rawLon);
   if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)return null;
   return{lat:lat,lon:lon}
@@ -256,7 +263,7 @@ function transitionAssessmentsForDate(trip,date,options){
 function scheduledEntries(trip,dayStamp){
   var entries=[];
   function include(record,kind){
-    if(!record||record.done===true)return;
+    if(!currentScheduleRow(trip,record)||record.done===true)return;
     var mode=scheduleMode(record),time=minutes(record.time);
     if(mode==='flexible'||mode==='window'||time===null)return;
     var offset=(civilDay(record.date)-dayStamp)/60000;
@@ -405,14 +412,28 @@ function requestedMiniRouteStops(value){
   var twoOnly=/(?:\b(?:2|two)\s+(?:nearby\s+)?(?:places?|stops?)\b|(?:שני(?:ים)?|שתי)\s+(?:מקומות?|תחנות?))/i.test(text)&&!/(?:\b(?:3|three)\b|שלוש(?:ה)?)/i.test(text);
   return twoOnly?2:3
 }
+// A duration stored on a scheduled stop belongs to its original approach, not to an arbitrary POI.
+function nearbyDestination(point){
+  if(!point)return null;
+  var {travelMinutesBefore,transitionMinutes,travelMinutes,...destination}=point;
+  return destination;
+}
 function buildMiniRoute(places,request,travelLookup){
   request=request||{};var available=Number(request.availableMinutes),target=Math.min(3,Math.max(2,Math.round(Number(request.routeStops||3)))),origin=coordinates(request);
   if(!Number.isFinite(available)||available<60||!origin)return null;
-  var pool=(Array.isArray(places)?places:[]).filter(function(place){return coordinates(place)}).slice(0,6),next=request.nextFixedActivity&&request.nextFixedActivity.record;
+  var seen=new Set(), next=request.nextFixedActivity&&request.nextFixedActivity.record;
+  var pool=(Array.isArray(places)?places:[]).filter(function(place){
+    var point=coordinates(place);
+    if(!point)return false;
+    var key=place.id!=null && String(place.id).trim() ? 'id:'+place.id : 'point:'+point.lat+','+point.lon;
+    if(seen.has(key))return false;
+    seen.add(key);
+    return true;
+  }).slice(0,6);
   function travelLeg(from,to){
     var supplied=typeof travelLookup==='function' && travelLookup(from,to);
     var minutes=supplied ? nonnegativeMinutes(supplied.minutes) : null;
-    return minutes===null ? estimateTravelMinutes(from,to) : {minutes:minutes,source:supplied.source};
+    return minutes===null ? estimateTravelMinutes(from,nearbyDestination(to)) : {minutes:minutes,source:supplied.source};
   }
   function evaluate(sequence){
     var previous=origin,legs=[],travel=0,live=true;
@@ -435,7 +456,10 @@ function buildMiniRoute(places,request,travelLookup){
 
 function classifyNearbyTimeFit(options){
   options=options||{};
-  var available=options.availableMinutes===null||options.availableMinutes===undefined?null:Number(options.availableMinutes),outbound=Number(options.outboundMinutes),onward=Number(options.onwardMinutes||0),known=options.travelKnown!==false&&Number.isFinite(outbound)&&outbound>=0&&Number.isFinite(onward)&&onward>=0;
+  var available=options.availableMinutes==null?null:Number(options.availableMinutes);
+  var outbound=nonnegativeMinutes(options.outboundMinutes);
+  var onward=options.onwardMinutes===undefined?0:nonnegativeMinutes(options.onwardMinutes);
+  var known=options.travelKnown!==false && outbound!==null && onward!==null;
   var usable=available!==null&&Number.isFinite(available)&&known?Math.max(0,available-outbound-onward):null;
   var status=options.openingState==='closed'?'red':known&&usable!==null&&usable<30?'red':!known||options.openingState==='unknown'?'yellow':usable===null?'green':usable<45?'yellow':'green';
   return Object.freeze({status:status,usableMinutes:usable,constrained:available!==null&&Number.isFinite(available),travelKnown:known})
@@ -491,6 +515,7 @@ window.TravelMateTripContext=Object.freeze({
   parseMateNearbyIntent:parseMateNearbyIntent,
   classifyNearbyTimeFit:classifyNearbyTimeFit,
   buildNearbyRequest:buildNearbyRequest,
+  nearbyDestination:nearbyDestination,
   buildMiniRoute:buildMiniRoute
 })
 })();
