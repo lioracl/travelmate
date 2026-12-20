@@ -641,7 +641,7 @@
       if(!editScope.admitted(saved) || saved.activities?.some(item=>String(item.id)===String(id)))
        throw Error('ACTIVITY_REMOVE_UNCONFIRMED');
       retire(false);
-      document.dispatchEvent(new CustomEvent('travelmate:activities-updated',{detail:{tripId:verified.id,activityId:id}}));
+      window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:verified.id,activityId:id,action:'removed'});
       enhance();
       const next=document.querySelector('#plan .v121-plan-native [data-wave-activity-open]');
       const nextId=next?.closest('[data-wave-activity-id]')?.dataset.waveActivityId;

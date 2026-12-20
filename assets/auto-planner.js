@@ -147,7 +147,7 @@ function mountCandidatePlanner(store, sync, buildActivity, buildMetadata) {
               !matches(row.confirmed,receipt)) throw Error('ACTIVITY_UNCONFIRMED');
           if (!published) {
             published=true;
-            document.dispatchEvent(new Event('travelmate:activities-updated'));
+            window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId,activityId:attempt.id,action:'undo'});
           }
         }
         running=compensate().finally(()=>{running=null;});
@@ -187,7 +187,7 @@ function mountCandidatePlanner(store, sync, buildActivity, buildMetadata) {
       recovery={signature,receipt:ref,base:row.revision,id:attempt.id,published:true};
       if(!attempt.published){
         attempt.published=true;
-        document.dispatchEvent(new CustomEvent('travelmate:activities-updated',{detail:local}));
+        window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId,activityId:local.activityId,action:id==null?'created':'updated'});
       }
       if (!current()) throw Error('ACTIVITY_CONTEXT_CHANGED');
       if (!alreadyConfirmed && navigator.onLine!==false) {
@@ -369,7 +369,7 @@ async function placeActivity(scope, fields, view) {
   if (!belongs(row) || !created || JSON.stringify(created) !== JSON.stringify(accepted))
     throw Error('ACTIVITY_UNCONFIRMED');
   var fingerprint = JSON.stringify(created);
-  document.dispatchEvent(new Event('travelmate:activities-updated'));
+  window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:scope.tripId,activityId,action:'created'});
   return { tripId:scope.tripId, activityId:activityId, recovered, async undo(isCurrent) {
     if (!authorized() || !isCurrent()) throw Error('ACTIVITY_CONTEXT_CHANGED');
     var result = await store.updateTrip(scope.tripId, function (draft, current) {
@@ -384,7 +384,7 @@ async function placeActivity(scope, fields, view) {
     if (!authorized() || !belongs(result) || result.saved === false || !belongs(latest) ||
         latest.activities?.some(function (activity) { return activity.id === activityId; }))
       throw Error('ACTIVITY_NOT_SAVED');
-    document.dispatchEvent(new Event('travelmate:activities-updated'));
+    window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:scope.tripId,activityId,action:'undo'});
   }};
 }
 window.TravelMatePlannerPlacement = Object.freeze({placeActivity});
@@ -430,7 +430,17 @@ Object.assign(record,fields);
 return {trip:draft,id:record.id};
 }
 // Keep the submitting view bound while the projection lock is pending.
-function commitActivityMetadata(context,activityId,fields,view){var now=window.TravelMatePlanner.context();if(!context||!now||context.userId!==now.userId||context.generation!==now.generation||context.epoch!==now.epoch||context.trip.id!==now.trip.id)throw Error('ACTIVITY_CONTEXT_CHANGED');var draft=buildMetadata(JSON.parse(JSON.stringify(context.trip)),activityId,fields,now).trip;return persistPlan(draft,context.trip,['activities'],function(){render();document.dispatchEvent(new Event('travelmate:activities-updated'));return true;},view?.current);}
+function commitActivityMetadata(context,activityId,fields,view){
+  var now=window.TravelMatePlanner.context();
+  if(!context||!now||context.userId!==now.userId||context.generation!==now.generation||context.epoch!==now.epoch||
+    context.trip.id!==now.trip.id)throw Error('ACTIVITY_CONTEXT_CHANGED');
+  var draft=buildMetadata(JSON.parse(JSON.stringify(context.trip)),activityId,fields,now).trip;
+  return persistPlan(draft,context.trip,['activities'],function(changed){
+    render();
+    if(changed)window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:context.trip.id,activityId});
+    return true;
+  },view?.current);
+}
 function samePlanAuthority(){var route=new URLSearchParams(location.search),cloud=window.TravelMateCloud,user=String((cloud&&cloud.currentUserId?cloud.currentUserId():localStorage.getItem('travelmate-active-user'))||''),generation=cloud&&cloud.currentIdentityGeneration?cloud.currentIdentityGeneration():null;if(cloud!==planCloud||window.TravelMateTripStore!==planStore||user!==planUserId||generation!==planGeneration||route.get('id')!==String(id)||route.get('owner')!==planRouteOwner)return false;if(window.TravelMateNext25Source&&!window.TravelMateNext25Source.snapshot())return false;return true;}
 function invalidatePlanner(){planRouteRevision++;planRetired=true;clearTimeout(noteSaveTimer);noteSaveTimer=0;noteDrafts.clear();noteFlushRequested=false;container.replaceChildren();composer.querySelectorAll('input,textarea').forEach(function(n){n.value='';});if(composer.elements.date)composer.elements.date.replaceChildren();composer.classList.remove('open');var label=toolbar.querySelector('[data-planner-progress-label]');if(label)label.textContent='';var bar=toolbar.querySelector('[data-planner-progress-bar]');if(bar)bar.style.width='0';if(calendarModal){closeCalendar(true);calendarModal.remove();calendarModal=null;}document.querySelector('.v121-plan-native')?.remove();trip.activities=[];trip.savedPlaces=[];trip.dayNotes={};}
 function activatePlanner(){if(!samePlanAuthority())return false;var fresh=window.TravelMateTripStore.getTrip(id,trip.ownerId);if(!fresh||String(fresh.ownerId||'')!==String(trip.ownerId||''))return false;trip=JSON.parse(JSON.stringify(fresh));trip.activities=trip.activities||[];trip.savedPlaces=trip.savedPlaces||[];trip.dayNotes=trip.dayNotes||{};planBaseline=JSON.parse(JSON.stringify(fresh));dateOptions=[];var dateStart=new Date(trip.start+'T12:00:00');if(!Number.isFinite(dateStart.getTime())||Number(trip.days)<1||Number(trip.days)>60)return false;for(var n=0;n<Number(trip.days);n++){var day=new Date(dateStart.getFullYear(),dateStart.getMonth(),dateStart.getDate()+n,12),value=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');dateOptions.push({value:value,label:'יום '+(n+1)+' · '+new Intl.DateTimeFormat('he-IL',{day:'numeric',month:'long'}).format(day)});}if(composer.elements.date){composer.elements.date.replaceChildren();dateOptions.forEach(function(d){var o=document.createElement('option');o.value=d.value;o.textContent=d.label;composer.elements.date.append(o);});}planRetired=false;render();return true;}
@@ -506,9 +516,11 @@ function sortChronologically(){trip.activities.sort(function(a,b){return String(
      }))throw Error('ACTIVITY_NOT_SAVED');
      trip=planCopy(latest);
      planBaseline=JSON.parse(JSON.stringify(latest));
-     return onAccepted();
+     return onAccepted(changed);
    }
+   var changed=true;
    var options={userId:planUserId,generation:planGeneration,itineraryCurrent:current};
+   if(fields.length===1 && fields[0]==='activities')options.onActivitiesUnchanged=()=>{changed=false;};
    if(selectedWindow)options.selectedWindow=selectedWindow;
    if(dayNoteDate!==undefined)options.dayNoteDate=dayNoteDate;
    var admission=store.saveTripFields(draft,baseline,fields,options);
@@ -620,9 +632,9 @@ commitActivity:function(context,activityId,fields,view,selectedWindow,draftActiv
   } else if(draftActivityId && activityId==null) {
     result.id=result.trip.activities.at(-1).id=draftActivityId;
   }
-  return persistPlan(result.trip,context.trip,['activities'],function(){
+  return persistPlan(result.trip,context.trip,['activities'],function(changed){
     render();
-    document.dispatchEvent(new Event('travelmate:activities-updated'));
+    if(changed)window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:context.trip.id,activityId:result.id,action:activityId==null?'created':'updated'});
     return result.id;
   },view?.current,selectedWindow);
 }

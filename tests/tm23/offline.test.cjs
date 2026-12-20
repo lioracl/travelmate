@@ -406,3 +406,38 @@ for(const rtl of [true,false])test('07 • visible focus wins over selected date
  assert.equal(c.selected(),day);
  assert.equal(c.h.find('.v121-plan-dates').scrollLeft,0);
 });
+
+test('E1 • 26 removes exactly the read-back activity and publishes one scoped update',async t=>{
+ const c=await open();t.after(()=>c.stop());
+ const h=c.h,out=[],fire=h.document.dispatchEvent?.bind(h.document);
+ h.document.dispatchEvent=e=>{
+  if(e.type==='travelmate:activities-updated')out.push({detail:{...e.detail},remaining:c.read().activities.length});
+  return fire?.(e);
+ };
+ require('node:vm').runInNewContext(fs.readFileSync(path.resolve(__dirname,'../../assets/event-contracts.js'),'utf8'),h.sandbox);
+ c.service.refreshOwnedItineraryProjection=async (_,valid)=>valid();
+ c.note();detailButton(c,'מחיקת הפעילות').click();await flush();assert.deepEqual(out,[]);
+ detailButton(c,'מחיקה').click();await flush();
+ assert.deepEqual(out,[{detail:{tripId:'T',activityId:'third',action:'removed',source:'planner'},remaining:2}]);
+});
+
+test('E1 • repeating a note unchanged is successful without a commit notification',async t=>{
+ const c=await open();t.after(()=>c.stop());
+ const h=c.h,out=[],planner=h.window.TravelMatePlanner;
+ h.window.TravelMateEvents={names:{activitiesUpdated:'updated'},emit(name,detail){out.push({...detail});}};
+ const save=txt=>planner.setActivityNote(planner.context(),'third',txt);
+ assert.equal(await save('מקור'),true);
+ assert.deepEqual(out,[]);
+ assert.equal(await save('עדכון'),true);
+ assert.equal(await save('עדכון'),true);
+ assert.deepEqual(out,[{tripId:'T',activityId:'third'}]);
+ assert.equal(c.read().activities[2].notes,'עדכון');
+});
+
+for(const mode of ['note','row','detail'])test('E1 • under-lock same value from another tab must not notify twice: '+mode,async t=>{
+ const {c,release}=await suspended(t,mode),out=[];
+ c.h.window.TravelMateEvents={names:{activitiesUpdated:'updated'},emit(name,detail){out.push({...detail});}};
+ changeProjection(c,r=>{if(mode==='note')r.notes='עדכון לבדיקה';else r.done=true;});
+ const prior=c.m.get(active);await release();
+ assert.deepEqual(ids(c),[]);assert.equal(c.m.get(active),prior);assert.deepEqual(out,[]);
+});

@@ -976,18 +976,32 @@
       assertSaveContext(saveContext, 'NOT_WRITTEN', options);
       if (!current || String(current.ownerId || '') !== String(originalTrip.ownerId || '')) return null;
       var next = applyTripFields(current, requestedTrip, originalTrip, requestedFields);
-      return next === false ? copy(current) : persistTrip(next, options, saveContext);
+      if (next !== false) return persistTrip(next, options, saveContext);
+      if (requestedFields.length===1 && requestedFields[0]==='activities') options.onActivitiesUnchanged?.();
+      return copy(current);
     }
     function applyFieldsUnderLock() {
         // Freeze the intended delta before permission and lock acquisition can suspend.
-        return saveContext.service.editTripFields(originalTrip.id, String(originalTrip.ownerId || ''), saveContext.actor,
+        // Only the merge under the lock knows if another tab already applied our intent.
+        var unchanged=false;
+        var result=saveContext.service.editTripFields(originalTrip.id, String(originalTrip.ownerId || ''), saveContext.actor,
           saveContext.generation, options.delay, function (current) {
             if (itinerary?.activities) assertActivityIdentity(current.activities);
-            if (selectedWindow && !validateSelectedWindow(selectedWindow,current,originalTrip,saveContext)) return false;
+            if (selectedWindow && !validateSelectedWindow(selectedWindow,current,originalTrip,saveContext)) {
+              unchanged=true;
+              return false;
+            }
             if (note) return applyDayNoteChange(current,note);
             var next = applyTripFields(current, requestedTrip, originalTrip, requestedFields);
-            return itinerary && equal(next,current) ? false : next;
+            unchanged=next===false || Boolean(itinerary && equal(next,current));
+            return unchanged ? false : next;
           }, undefined, itinerary);
+        if (requestedFields.length!==1 || requestedFields[0]!=='activities' || !options.onActivitiesUnchanged) return result;
+        function finish(saved) {
+          if (unchanged) options.onActivitiesUnchanged();
+          return saved;
+        }
+        return result?.then ? result.then(finish) : finish(result);
     }
   }
 

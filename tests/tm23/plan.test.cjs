@@ -414,3 +414,48 @@ test('28 • Nearby and Smart Trip must not spend the fixed activity’s longer 
  assert.equal(request().availableMinutes,0);
  assert.doesNotMatch(suggest().kind,/^(free|weather|rest)-window$/);
 });
+
+for(const candidate of [false,true])test('E1 • Smart Trip publishes one normalized, scoped event per confirmed move and Undo, candidate='+candidate,async t=>{
+  const b=await smart(t,today,{},candidate);
+  b.load('assets/event-contracts.js');
+  const out=[],read=()=>candidate?b.journal().trip:b.disk();
+  b.doc.dispatchEvent=e=>{
+    if(e.type==='travelmate:activities-updated')out.push({detail:copy(e.detail),stored:read().activities[1].time});
+  };
+  b.review();b.cmd('confirm').click();assert.deepEqual(out,[]);
+  b.cmd('apply').click();b.cmd('apply').click();
+  await until(()=>!b.cmd('undo')?.hidden,'confirmed and Undo available');
+  b.cmd('undo').click();b.cmd('undo').click();
+  await until(()=>read().activities[1].time==='13:10','Undo durably restored');await tick();
+  const shown=(action,stored)=>({detail:{tripId:'one',activityId:'X',action,source:'smart-trip'},stored});
+  assert.deepEqual(out,[shown('updated','13:30'),shown('undo','13:10')]);
+});
+
+test('E1 • Smart Trip plan control Apply/Undo preserve the proposed id until the promise resolves',async()=>{
+  const events=[],listeners={},tag=()=>({dataset:{},setAttribute(){},removeAttribute(){},
+   addEventListener(k,fn){(listeners[k]??=[]).push(fn);}});
+  let row={id:'T',ownerId:'A',activities:[{id:'a',title:'museum',date:'2026-10-13',time:'15:00',scheduleMode:'flexible'}],savedPlaces:[]},writes=0;
+  const panel={...tag(),querySelector(){return null;}},card={...tag(),querySelector(){return panel;}};
+  const plan={...tag(),prepend(check){check.nextSibling=card;},querySelector(){return null;}};
+  const win={location:{pathname:'/trip',search:'?id=T&owner=A'},navigator:{onLine:false},addEventListener(){},
+    TravelMateCloud:{currentIdentityGeneration:()=>9,currentUserId:()=>'A'},
+    TravelMateTripContext:{scheduleMode:a=>a.scheduleMode},
+    TravelMateTripStore:{getRouteTrip:()=>copy(row),captureEditScope:()=>({current:()=>true}),
+      async saveTripFields(next){await tick();row={...next,syncMutationId:'event-test-'+(++writes)};return copy(row);}},
+    TravelMateEvents:{names:{activitiesUpdated:'updated'},emit(n,d){events.push({...d});}},
+    TravelMateSmartTripDecisions:{...require('../../assets/smart-trip-decisions.js'),
+      analyze:()=>({recommendations:[],date:'2026-10-13'})},
+    document:{querySelector:k=>k==='#plan'?plan:card,createElement:tag,addEventListener(){}}};
+  require('../../assets/smart-trip-actions.js').mount(win);
+  listeners.click[0]();
+  listeners.submit[0]({target:{matches:()=>true,elements:{activity:{value:'a'},time:{value:'16:00'}}},preventDefault(){}});
+  async function step(name){
+    const button={...tag(),dataset:{smartStep:name},isConnected:true};
+    listeners.click.at(-1)({target:{closest:k=>k==='[data-smart-step]'?button:null}});
+    await tick();await tick();
+  }
+  await step('confirm');assert.deepEqual(events,[]);
+  await step('apply');assert.equal(row.activities[0].time,'16:00');
+  await step('undo');assert.equal(row.activities[0].time,'15:00');assert.equal(writes,2);
+  assert.deepEqual(events,['updated','undo'].map(action=>({tripId:'T',activityId:'a',action,source:'smart-trip'})));
+});

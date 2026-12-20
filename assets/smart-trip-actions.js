@@ -316,13 +316,14 @@
   var pendingStep=null;
   plan.addEventListener('click',function(event){
    var button=event.target.closest('[data-smart-step]');if(!button)return;
-   var step=button.dataset.smartStep, trip=id(), owner=account(), epoch=generation(), sourceRoute=route();
+   var step=button.dataset.smartStep, trip=id(), owner=account(), epoch=generation(), sourceRoute=route(), activityId=preview?.activityId;
    // A retired view may preview and cancel. Keep its pending write fenced in the same scope.
    if(pendingStep && pendingStep.current() && (!pendingStep.retired || step==='apply' || step==='undo'))return;
    function sameContext(){return id()===trip && account()===owner && generation()===epoch && route()===sourceRoute;}
    function advance(){
     if(!active || !sameContext())return;
-    if(step==='apply'||step==='undo')win.TravelMateEvents.emit(win.TravelMateEvents.names.activitiesUpdated,{tripId:trip,source:'smart-trip'});
+    if(step==='apply'||step==='undo')win.TravelMateEvents.emit(win.TravelMateEvents.names.activitiesUpdated,{tripId:trip,activityId:activityId,
+     action:step==='undo'?'undo':'updated',source:'smart-trip'});
     message=step==='apply'?'השינוי נשמר; אפשר לבטל אותו.':step==='undo'?'השעה המקורית שוחזרה.':step==='cancel'?'ההצעה בוטלה. התוכנית לא השתנתה.':'האישור התקבל; השמירה תתבצע רק בהחלה.';
     paint(step==='confirm'?'[data-smart-step="apply"]':step==='apply'?'[data-smart-step="undo"]':'[data-smart-move] select');
    }

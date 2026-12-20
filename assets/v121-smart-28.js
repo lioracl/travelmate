@@ -100,9 +100,9 @@
     return h*60+m>=current;
    });
   }
-  function publish(receipt){
-   if(current()) document.dispatchEvent(new CustomEvent('travelmate:activities-updated',
-    {detail:{tripId:id,source:'smart-trip',...(receipt?{mutationId:receipt.mutationId}: {})}}));
+  function publish(name){
+   if(current()) window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:id,activityId:item.activityId,
+    action:name==='undo'?'undo':'updated',source:'smart-trip'});
   }
   try {
    if(candidate){
@@ -116,7 +116,7 @@
       if(!alive() || result.receipt?.id!==id || result.receipt.ownerId!==user || !result.receipt.mutationId)
        throw Error('SMART_TRIP_CONTEXT_CHANGED');
       if(!published.has(result.receipt.mutationId)){
-       published.add(result.receipt.mutationId);publish(result.receipt);
+       published.add(result.receipt.mutationId);publish(name);
       }
       return result;
      });
@@ -163,7 +163,7 @@
     const original=flow;
     function announced(name){
      const result=original[name]();
-     const after=value=>{publish();return value;};
+     const after=value=>{publish(name);return value;};
      return result?.then?result.then(after):after(result);
     }
     let undoing;
@@ -352,7 +352,7 @@
      if(!saved?.syncMutationId || saved.syncMutationId===baseline.syncMutationId ||
         saved.activities?.find(activity=>String(activity.id)===durableMove.activityId)?.time!==durableMove.oldTime)
       throw Error('SMART_TRIP_SAVE_FAILED');
-     document.dispatchEvent(new CustomEvent('travelmate:activities-updated',{detail:{tripId:id,source:'smart-trip'}}));
+     window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:id,activityId:durableMove.activityId,action:'undo',source:'smart-trip'});
      status.textContent='השעה המקורית שוחזרה בתוכנית המקומית.';
      undo.remove();back.focus();
     } catch (_) {

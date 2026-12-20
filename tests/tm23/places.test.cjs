@@ -349,3 +349,57 @@ test('55 | only ordinary matching places appear while awaiting a scoped matrix r
   assert.equal(h.pendingHint(),undefined);
   assert.equal(h.env.currentPlaces.length,3);
 });
+
+test('E1 • Undo visit signals the specific activity once after verified restoration',async t=>{
+  const x=await placesWriter(t),out=[];
+  x.win.document=x.s.document;
+  x.s.document.dispatchEvent=e=>{if(e.type==='travelmate:activities-updated')out.push({...e.detail,remaining:x.disk().activities.length});};
+  x.load('assets/event-contracts.js');
+  const receipt=await x.schedule();
+  assert.ok(receipt.activityId);assert.deepEqual(out,[]);
+  await receipt.undo(x.guard);
+  assert.deepEqual(out,[{tripId:'one',activityId:receipt.activityId,action:'undo',source:'places',remaining:1}]);
+});
+
+for(const mode of ['no-op','change','retired','lease'])test('E1 • time edit receipt and pending Undo only admit a live change '+mode,async t=>{
+  const x=await placesWriter(t),out=[],activity=x.scope.trip.activities[0],before={...activity,time:'10:00'};
+  const token=x.cloud.currentSessionLease().lineage;
+  const next=mode==='no-op'?before.time:'11:00';
+  let visible=true,epoch=token,count=0;
+  x.win.TravelMateEvents={names:{activitiesUpdated:'updated'},emit(name,detail){out.push({...detail});}};
+  x.win.TravelMateCloud={...x.cloud,currentSessionLease:()=>({lineage:epoch}),
+   async editOwnedSavedPlaceTime(binding,active){
+    assert.ok(active());count++;
+    assert.equal(binding.time,count===1?next:before.time);
+    const saved={...x.scope.trip,activities:[{...before,time:binding.time}]};
+    if(count===2){
+     if(mode==='retired')visible=false;
+     if(mode==='lease')epoch='other';
+    }
+    return saved;
+   }};
+  const receipt=await x.s.editPlaceTime(x.scope,x.place,before,next,()=>visible,token,false);
+  if(mode==='no-op'){assert.equal(receipt.changed,false);assert.equal(receipt.undo,null);}
+  else{
+   assert.ok(receipt.undo);
+   await receipt.undo(()=>visible);
+  }
+  assert.deepEqual(out,mode==='change'?[{tripId:'one',activityId:before.id,source:'places',action:'undo'}]:[]);
+  assert.equal(count,mode==='no-op'?1:2);
+});
+test('E1 • retirement in the final microtask of a restored visit prevents an obsolete event',async t=>{
+ const x=await placesWriter(t),out=[];
+ x.win.TravelMateEvents={names:{activitiesUpdated:'updated'},emit(name,detail){out.push({...detail});}};
+ const receipt=await x.schedule(),cloud=x.win.TravelMateCloud;
+ let visible=true,matched=false;
+ x.win.TravelMateCloud={...cloud,async editTripFields(...args){
+  const row=await cloud.editTripFields(...args);
+  return new Proxy(row,{get(target,key){
+   if(key==='saved'){matched=true;queueMicrotask(()=>{visible=false;});}
+   return target[key];
+  }});
+ }};
+ await receipt.undo(()=>visible&&x.guard());
+ assert.equal(matched,true);assert.equal(visible,false);
+ assert.deepEqual(out,[]);assert.equal(x.disk().activities.length,1);
+});

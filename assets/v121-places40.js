@@ -580,7 +580,10 @@
         if(verifyUndo)verifyUndo(before,undoBaseline);
         return changes.map(change=>({...change,before:change.after,after:change.before}));
       },placeLineage);
-      document.dispatchEvent(new Event('travelmate:activities-updated'));
+      if(!stillCurrent() || store!==window.TravelMateTripStore || (placeLineage!==undefined &&
+        (cloud!==window.TravelMateCloud || cloud.currentSessionLease?.()?.lineage!==placeLineage)))return;
+      window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:scope.tripId,
+        activityId:changes.find(change=>change.field==='activities')?.id,source:'places',action:'undo'});
     }:null};
   }
   function recordChange(field,before,after) { return {field,id:(before || after).id,before,after}; }
@@ -604,7 +607,7 @@
     var updated=result && oneRecord(result,'activities',activity.id);
     if (!updated || !sameRecord(updated,{...activity,time}) || !sameRecord(oneRecord(result,'savedPlaces',place.id),place))
       throw Error('ACTIVITY_UNCONFIRMED');
-    return {tripId:scope.tripId,activityId:updated.id,undo:activity.time===time || !activity.time ? null : async function(check) {
+    return {tripId:scope.tripId,activityId:updated.id,changed:activity.time!==time,undo:activity.time===time || !activity.time ? null : async function(check) {
       var current=context()?.trip;
       if (!owns(check) || !current) throw Error('PLACE_CONTEXT_CHANGED');
       var admitted=()=>owns(check);
@@ -625,8 +628,9 @@
         if (ack?.mutationId!==result.syncMutationId || ack?.revision!==current.cloudRevision || !result.syncMutationId) current=result;
       }
       var restored=await cloud.editOwnedSavedPlaceTime(binding(current,updated,activity.time),admitted);
+      if (!owns(check)) return;
       if (!restored || !sameRecord(oneRecord(restored,'activities',activity.id),activity)) throw Error('ACTIVITY_UNCONFIRMED');
-      document.dispatchEvent(new Event('travelmate:activities-updated'));
+      window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:scope.tripId,activityId:activity.id,source:'places',action:'undo'});
     }};
   }
   function createPlaceSchedule(scope, place, fields, guard, lineage) {
@@ -706,7 +710,8 @@
       if(!guard())return;
       if(onChange)onChange();
       else if(remove && screen==='11')open('12'); else if(screen==='11')render(); else renderResults();
-      document.dispatchEvent(new Event('travelmate:activities-updated'));
+      window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:scope.tripId,activityId:link.activity?.id,
+        source:'places',action:remove?'unlinked':'unscheduled'});
       announce(remove?'המקום הוסר מהמקומות השמורים.':'השיבוץ הוסר מהמקום השמור.');
       offerPlacementUndo(receipt,scope,remove?'ביטול הסרת המקום':'החזרת השיבוץ',focusKey)?.focus();
     }).catch(error=>{
@@ -1412,8 +1417,10 @@
         if (!receipt || receipt.tripId!==c.tripId || !receipt.activityId || (!editing && planner?.candidateAdmission && !receipt.mutationId))
           throw Error('ACTIVITY_UNCONFIRMED');
         returnFromPlacement();
-        if(editing || !planner?.candidateAdmission)document.dispatchEvent(new Event('travelmate:activities-updated'));
-        announce(receipt.recovered ? 'לא התקבל אישור תשובה. השיבוץ אומת בנתוני הטיול המקומיים.'
+        if((editing ? receipt.changed : !planner?.candidateAdmission) && same(c,context()))
+          window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:c.tripId,
+          activityId:receipt.activityId,source:'places',action:editing?'updated':'created'});
+        announce(editing && !receipt.changed ? 'השעה לא השתנתה.' : receipt.recovered ? 'לא התקבל אישור תשובה. השיבוץ אומת בנתוני הטיול המקומיים.'
           : receipt.remote==='CONFIRMED' ? 'השיבוץ נשמר וסונכרן.' : 'השיבוץ נשמר בתוכנית המקומית.');
         if (receipt.undo) offerPlacementUndo(receipt,c,link.activity?'ביטול עדכון השיבוץ':'ביטול ההוספה');
       } catch (error) {
