@@ -1244,12 +1244,13 @@
 
   async function openAccountModal(event) {
     var admit = arguments[1];
+    var opening = accountBackdrop.__travelMateOpening = {};
     lastAccountOpenButton = event && event.currentTarget ? event.currentTarget : lastAccountOpenButton;
     if (window.TravelMateFeatures && typeof window.TravelMateFeatures.ensureAccount === 'function') {
       try { await window.TravelMateFeatures.ensureAccount(); }
       catch (error) { console.error('TravelMate account feature failed to load', error); }
     }
-    if(admit&&!admit())return;
+    if(accountBackdrop.__travelMateOpening!==opening || (admit && !admit()))return false;
     if (window.TravelMateSecurity && window.TravelMateSecurity.resumeCaptcha) window.TravelMateSecurity.resumeCaptcha();
     accountBackdrop.__travelMateSignInFocusGeneration = (accountBackdrop.__travelMateSignInFocusGeneration || 0) + 1;
     accountBackdrop.hidden = false;
@@ -1261,6 +1262,7 @@
   }
 
   function closeAccountModal() {
+    accountBackdrop.__travelMateOpening = null;
     accountBackdrop.__travelMateSignInFocusGeneration = (accountBackdrop.__travelMateSignInFocusGeneration || 0) + 1;
     if (window.TravelMateSecurity && window.TravelMateSecurity.pauseCaptcha) window.TravelMateSecurity.pauseCaptcha();
     accountBackdrop.hidden = true;
@@ -1633,6 +1635,24 @@
     if (error.code === 'invalid_credentials' || /invalid login credentials/i.test(String(error.message || ''))) authForm.elements.password.focus();
   }
 
+  function beginAccountFeedback(text) {
+    var focus=accountBackdrop.__travelMateSignInFocusGeneration;
+    var mode=v121AuthMode, generation=sessionGeneration, api=cloud;
+    var token=accountBackdrop.__travelMateFeedback={};
+    setMessage(text);
+    function current() {
+      return accountBackdrop.__travelMateFeedback===token && api===cloud && generation===sessionGeneration &&
+        mode===v121AuthMode && accountBackdrop.__travelMateSignInFocusGeneration===focus;
+    }
+    function writable() { return current() && message.textContent===text; }
+    function finish() {
+      if (accountBackdrop.__travelMateFeedback!==token) return;
+      if (!current() && message.textContent===text) setMessage('');
+      accountBackdrop.__travelMateFeedback=null;
+    }
+    return {current:current,writable:writable,finish:finish};
+  }
+
   function isHomeDemonstration(screens) {
     if (window.TravelMateWave60PreviewEnabled !== true) return false;
     return screens.includes(new URLSearchParams(window.location.search).get('screen'));
@@ -1655,17 +1675,21 @@
       setMessage('שירות ההתחברות עדיין נטען. נסו שוב בעוד רגע.', true);
       return;
     }
+    if(submitButton.disabled)return;
     submitButton.disabled = true;
     submitButton.setAttribute('aria-busy', 'true');
-    setMessage('מתחבר/ת…');
+    var feedback=beginAccountFeedback('מתחבר/ת…');
     try {
       var result = await cloud.signIn(authForm.elements.email.value.trim(), authForm.elements.password.value);
-      if (result.error) { setMessage(authMessage(result.error), true); focusInvalidSignIn(result.error, focusGeneration); }
+      if (result.error && feedback.writable()) { setMessage(authMessage(result.error), true); focusInvalidSignIn(result.error, focusGeneration); }
     } catch (error) {
       console.error('TravelMate sign in failed', error);
-      setMessage(authMessage(error), true);
-      focusInvalidSignIn(error, focusGeneration);
+      if (feedback.writable()) {
+        setMessage(authMessage(error), true);
+        focusInvalidSignIn(error, focusGeneration);
+      }
     } finally {
+      feedback.finish();
       submitButton.disabled = false;
       submitButton.removeAttribute('aria-busy');
     }
@@ -1771,16 +1795,19 @@
       return;
     }
     var button = event.currentTarget;
+    if(button.disabled)return;
     button.disabled = true;
-    setMessage('יוצר/ת חשבון…');
+    var feedback=beginAccountFeedback('יוצר/ת חשבון…');
     try {
       var result = await cloud.signUp(authForm.elements.email.value.trim(), authForm.elements.password.value, cloud.authRedirectUrl());
+      if (!feedback.writable())return;
       if (result.error) setMessage(authMessage(result.error), true);
       else if (!result.data.session && result.data.user && Array.isArray(result.data.user.identities) && !result.data.user.identities.length) setMessage('כבר קיים חשבון עם הכתובת הזו. לחץ על „לא קיבלתי מייל” לשליחה חוזרת, או נסה להתחבר.');
       else if (!result.data.session) setMessage('בקשת ההרשמה התקבלה. בדוק גם בספאם; אם המייל לא הגיע, לחץ על „שלח שוב”.');
     } catch (error) {
-      setMessage(authMessage(error), true);
+      if(feedback.writable())setMessage(authMessage(error), true);
     } finally {
+      feedback.finish();
       button.disabled = false;
     }
   });
@@ -1789,41 +1816,52 @@
     if (stopDemoAuthentication()) return;
     if (!authForm.elements.email.reportValidity()) return;
     var button = event.currentTarget;
+    if(button.disabled)return;
     button.disabled = true;
-    setMessage('שולח קישור לאיפוס הסיסמה…');
+    var feedback=beginAccountFeedback('שולח קישור לאיפוס הסיסמה…');
     try {
       var result = await cloud.resetPassword(authForm.elements.email.value.trim(), cloud.authRedirectUrl());
       if (result.error) {
-        setMessage(authMessage(result.error), true);
+        if(feedback.writable())setMessage(authMessage(result.error), true);
         button.disabled = false;
         return;
       }
-      setMessage('קישור לאיפוס הסיסמה נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
-      button.textContent = 'נשלח · אפשר שוב בעוד דקה';
+      if(feedback.writable())setMessage('קישור לאיפוס הסיסמה נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
+      button.textContent=feedback.current()?'נשלח · אפשר שוב בעוד דקה':'אפשר שוב בעוד דקה';
       setTimeout(function () {
         button.disabled = false;
         button.textContent = 'שכחתי סיסמה';
       }, 60000);
     } catch (error) {
-      setMessage(authMessage(error), true);
+      if(feedback.writable())setMessage(authMessage(error), true);
       button.disabled = false;
+    } finally {
+      feedback.finish();
     }
   });
   accountPanel.querySelector('[data-cloud-resend]').addEventListener('click', async function (event) {
     if (stopDemoAuthentication()) return;
     if (!authForm.elements.email.reportValidity()) return;
-    var button = event.currentTarget; button.disabled = true; setMessage('שולח שוב את מייל האימות…');
+    var button = event.currentTarget;
+    if(button.disabled)return;
+    var field=authForm.elements.email, address=field.value.trim();
+    button.disabled = true;
+    var feedback=beginAccountFeedback('שולח שוב את מייל האימות…');
+    function sameForm(){
+      return feedback.current() && authForm.elements.email===field && field.value.trim()===address;
+    }
     var sent = false;
     try {
-      var result = await cloud.resendSignup(authForm.elements.email.value.trim(), cloud.authRedirectUrl());
-      if (result.error) { setMessage(authMessage(result.error), true); return; }
+      var result = await cloud.resendSignup(address, cloud.authRedirectUrl());
+      if (result.error) { if(sameForm() && feedback.writable())setMessage(authMessage(result.error), true); return; }
       sent = true;
-      setMessage('מייל אימות נוסף נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
-      button.textContent = 'נשלח · אפשר שוב בעוד דקה';
+      if(sameForm() && feedback.writable())setMessage('מייל אימות נוסף נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
+      button.textContent = sameForm()?'נשלח · אפשר שוב בעוד דקה':'אפשר שוב בעוד דקה';
       setTimeout(function () { button.disabled = false; button.textContent = 'לא קיבלתי מייל · שלח שוב'; }, 60000);
     } catch (error) {
-      setMessage(authMessage(error), true);
+      if(sameForm() && feedback.writable())setMessage(authMessage(error), true);
     } finally {
+      feedback.finish();
       if (!sent) button.disabled = false;
     }
   });

@@ -683,6 +683,26 @@
   }
   if (tripListAnnouncer.textContent !== message) tripListAnnouncer.textContent = message;
  }
+ // Each asynchronous account opening belongs to one exact visit and identity.
+ var accountVisit=null;
+ async function showAccountForm(view){
+  if(!view.current())return;
+  try{
+   const opened=await view.api.openAccount(view.mode,()=>view.current());
+   if(opened===false || !view.current())return;
+   const panel=document.querySelector('[data-cloud-account]');
+   if(!panel)return;
+   let guest=panel.querySelector('[data-native-guest]');
+   if(!guest){
+    guest=button('להמשיך כאורח',()=>{});
+    guest.dataset.nativeGuest='';guest.dataset.v121Unavailable='true';guest.dataset.v121TargetScreen='80';
+    guest.setAttribute('aria-disabled','true');panel.append(guest);
+   }
+   guest.hidden=view.mode!=='login';
+  }catch(_){
+   if(view.current())message('לא ניתן לפתוח את טופס החשבון כעת');
+  }
+ }
  function render(){
   if(!owner())return;
   if(window.TravelMateProfile40?.isOpen()&&window.TravelMateProfile40.refresh())return;
@@ -840,9 +860,33 @@
    box.append(open,edit,archive,deleteTripAction(trip,d));
   }host.append(box);}
   else if(['23','24'].includes(state.screen)&&d.user){host.append(heading('החשבון כבר מחובר','TravelMate'),button('חזרה לבית',()=>go('19'),'v121-primary'));}
-  else if(['23','24'].includes(state.screen)){host.append(heading(state.screen==='23'?'כניסה לחשבון':'הרשמה ושחזור גישה','TravelMate'));var b=el('section','v121-home-card');b.append(el('h2','','החשבון שלי'),row('התחברות','פתיחת טופס החשבון המאובטח','lock',()=>owner().openAccount()),row('הרשמה / שחזור','אותו בעל חשבון, ללא שליחת פרטים אוטומטית','key',()=>{go(state.screen==='23'?'24':'23');owner().openAccount();}));host.append(b);}
+  else if(['23','24'].includes(state.screen)){
+   const visit=state, api=owner(), login=visit.screen==='23';
+   const mode=login?'login':visit.authMode==='recovery'?'recovery':'signup';
+   const panel=el('section','v121-home-card');
+   const initial=accountVisit?.route!==visit || accountVisit.api!==api || accountVisit.epoch!==d.generation;
+   if(initial){
+    accountVisit={api,route:visit,mode,epoch:d.generation,current(){
+     if(accountVisit!==this || state!==visit || owner()!==api)return false;
+     const live=data();
+     return !live.user && live.generation===this.epoch;
+    }};
+   }
+   const view=accountVisit;
+   host.append(heading(login?'כניסה לחשבון':'הרשמה ושחזור גישה','TravelMate'));
+   panel.append(el('h2','','החשבון שלי'),
+    row(login?'התחברות':mode==='recovery'?'שחזור גישה':'הרשמה','פתיחת טופס החשבון המאובטח','lock',()=>{if(panel.isConnected)void showAccountForm(view);}),
+    row(login?'הרשמה / שחזור':'חזרה להתחברות','ללא שליחת פרטים אוטומטית','key',()=>{
+     if(panel.isConnected && view.current())go(login?'24':'23');
+    }));
+   host.append(panel);
+   if(initial)void showAccountForm(view);
+  }
   else {host.append(heading('הטיול אינו זמין','ההרשאה או בחירת הטיול השתנו'),button('חזרה לטיולים',()=>go('01'),'v121-primary'));}
-  if(['23','24'].includes(state.screen)&&!d.user){Promise.resolve(owner().openAccount(state.screen==='23'?'login':(state.authMode==='recovery'?'recovery':'signup'),()=>['23','24'].includes(state.screen)&&!data().user)).then(()=>{var panel=document.querySelector('[data-cloud-account]');if(!panel)return;var guest=panel.querySelector('[data-native-guest]');if(!guest){guest=button('להמשיך כאורח',()=>{});guest.dataset.nativeGuest='';guest.dataset.v121Unavailable='true';guest.dataset.v121TargetScreen='80';guest.setAttribute('aria-disabled','true');panel.append(guest);}guest.hidden=state.screen!=='23';}).catch(()=>message('לא ניתן לפתוח את טופס החשבון כעת'));}else owner().closeAccount();
+  if(!['23','24'].includes(state.screen) || d.user){
+   accountVisit=null;
+   owner().closeAccount();
+  }
   var note=el('p','v121-home-foot','TravelMate');host.append(note);var bottom=dock();if(bottom.dataset.mateLease!=='true')host.append(bottom);
   void restoreTripReturnFocus(d);
   restoreArchiveSummaryFocus(d);

@@ -567,3 +567,159 @@ test('19 • Nearby feedback never overwrites the account date-edit cancellation
  action(f,'nav:56').click();assert.equal(retirement.textContent,previous);
  assert.match(hText(f.doc.body),/בחרו טיול פעיל/);
 });
+
+function authDoors(mode='login'){
+ const f=mount('01',{user:null,trips:[],tripList:{showTrips:false,phase:'initial'}});
+ const calls=[],notify={dispatch:0};
+ const api=f.win.TravelMateHomeOwner;
+ api.openAccount=(mode,admit)=>{
+  const gate=Promise.withResolvers(),log={mode,admit,gate};calls.push(log);
+  return gate.promise.then(()=>{log.visible=!admit||admit();});
+ };
+ const go=(screen,tripId='',options={})=>{f.routes.push([screen]);f.onRoute({screen,tripId,authMode:options.authMode??'signup'});};
+ f.win.TravelMateHomeNavigation.navigate=go;
+ f.onRoute({screen:mode==='login'?'23':'24',authMode:mode});
+ return {...f,calls,notify};
+}
+for(const [source,target,actionName]of [['login','signup','הרשמה / שחזור'],['signup','login','חזרה להתחברות'],['recovery','login','חזרה להתחברות']]){
+ test('23/24 • '+source+' → '+target+' requests once and retains only the current form after out-of-order load',async()=>{
+  const f=authDoors(source);
+  const change=action(f,actionName);assert.ok(change);
+  change.click();assert.equal(f.calls.length,2);assert.equal(f.calls[0].mode,source);
+  assert.equal(f.calls[1].mode,target);
+  f.calls[1].gate.resolve();await later();f.calls[0].gate.resolve();await later();
+  assert.equal(f.calls[0].visible,false);assert.equal(f.calls[1].visible,true);
+  assert.equal(f.routes.length,1);
+  change.click();assert.equal(f.calls.length,2);
+ });
+}
+for(const change of ['account','generation','left']){
+ test('23 • a late manual open is denied after '+change+' without a second prompt',async()=>{
+  const f=authDoors();f.calls[0].gate.resolve();await later();
+  action(f,'התחברות').click();
+  if(change==='left')f.onRoute({screen:'19',tripId:''});
+  if(change==='generation')f.x.generation++;
+  if(change==='account')f.x.user={id:'B'};
+  f.calls[1].gate.resolve();await later();
+  assert.equal(f.calls[1].visible,false);assert.equal(f.routes.length,0);
+ });
+}
+function modal23(){
+ const vm=require('node:vm'),src=require('node:fs').readFileSync('assets/home.js','utf8');
+ const start=src.indexOf('  async function openAccountModal('),end=src.indexOf('  accountOpenButtons.forEach',start);
+ assert.ok(end>start&&start>0);
+ const gates=[],actions=[];
+ const backdrop={hidden:true,setAttribute(){}};
+ const win={TravelMateSecurity:{resumeCaptcha:()=>actions.push('resume'),pauseCaptcha:()=>actions.push('pause')},
+  TravelMateFeatures:{ensureAccount:()=>{const g=Promise.withResolvers();gates.push(g);return g.promise;}}};
+ const env={window:win,accountBackdrop:backdrop,lastAccountOpenButton:null,document:{body:{classList:{add(){},remove(){}}}},
+  accountPanel:{querySelector:()=>({focus:()=>actions.push('focus')})}};
+ vm.runInNewContext(src.slice(start,end),env);
+ return {env,actions,gates,backdrop};
+}
+test('23 • closing a pending account modal prevents late CAPTCHA activation and focus',async()=>{
+ const f=modal23(),promise=f.env.openAccountModal();f.env.closeAccountModal();f.gates[0].resolve();await promise;
+ assert.equal(f.backdrop.hidden,true);assert.deepEqual(f.actions,['pause']);
+});
+test('24 • competing opens resume CAPTCHA and move keyboard focus only once',async()=>{
+ const f=modal23(),first=f.env.openAccountModal(),second=f.env.openAccountModal();
+ f.gates[1].resolve();await second;f.gates[0].resolve();await first;
+ assert.deepEqual(f.actions,['resume','focus']);assert.equal(f.backdrop.hidden,false);
+});
+
+async function resend23(t,scenario) {
+ const vm=require('node:vm'),fs=require('node:fs');
+ const p=require.resolve('../tm22/home-resend.test.cjs'),file=fs.readFileSync(p,'utf8');
+ const cut=file.indexOf("for(const outcome of ['reject'");
+ assert.ok(cut>0);
+ // Retain a handle to the synthetic email field for a mid-request input event.
+ const stop=file.indexOf('  return {button,msg,gate,actions,timeouts,resets,address};');assert.ok(stop>0&&stop<cut);
+ const init=vm.runInNewContext(file.slice(0,stop)+"  return {button,msg,gate,actions,timeouts,resets,address,form:found.get('[data-cloud-auth-form]')};}\nhome",{require:require('node:module').createRequire(p),URL,URLSearchParams,setImmediate,setInterval,clearInterval});
+ return init(t,scenario);
+}
+test('23 • a duplicate listener dispatch during a pending resend cannot reach the synthetic provider twice',async t=>{
+ const h=await resend23(t,'success'),first=h.button.press();await h.gate.started;
+ const replay=h.button.listeners.click[0]({currentTarget:h.button});await later();h.gate.resume();await Promise.all([first,replay]);
+ assert.equal(h.actions.length,1);assert.equal(h.timeouts.filter(x=>x.ms===60000).length,1);
+});
+
+for(const outcome of ['success','error','reject'])test('23 • ignore a late '+outcome+' resend message after the address changes, retain the real throttle',async t=>{
+ const h=await resend23(t,outcome),first=h.button.press();await h.gate.started;
+ h.form.elements.email.value='later@example.invalid';
+ for(const handler of h.form.listeners.input||[])handler({target:h.form.elements.email});
+ h.msg.textContent='מידע לטופס המעודכן';
+ h.gate.resume();await first;
+ assert.equal(h.msg.textContent,'מידע לטופס המעודכן');
+ assert.equal(h.actions.length,1);
+ assert.equal(h.button.disabled,outcome==='success');
+ assert.equal(h.timeouts.filter(x=>x.ms===60000).length,outcome==='success'?1:0);
+});
+
+test('24 • another account action keeps its status even if the email value stayed identical',async t=>{
+ const h=await resend23(t,'success'),pending=h.button.press();await h.gate.started;
+ h.msg.textContent='פעולה אחרת הושלמה';
+ h.gate.resume();await pending;
+ assert.equal(h.msg.textContent,'פעולה אחרת הושלמה');
+ assert.equal(h.actions.length,1);assert.equal(h.button.disabled,true);
+});
+test('23 • a stale form rejection cannot surface over the current view',async()=>{
+ const f=authDoors();
+ f.onRoute({screen:'19',tripId:''});f.calls[0].gate.reject(Error('synthetic late response'));
+ await later();assert.doesNotMatch(hText(f.doc.body),/לא ניתן לפתוח/);
+});
+test('24 • continuing a current recovery view opens recovery explicitly and a current rejection is announced once',async()=>{
+ const f=authDoors('recovery');
+ f.calls[0].gate.resolve();await later();action(f,'שחזור גישה').click();
+ assert.equal(f.calls[1].mode,'recovery');f.calls[1].gate.reject(Error('synthetic current response'));await later();
+ assert.equal(f.doc.body.querySelectorAll('p.v121-notice').length,1);
+ assert.match(hText(f.doc.body),/לא ניתן לפתוח את טופס החשבון/);
+});
+
+for(const mode of ['login','signup','recovery'])test('23/24 • home refresh does not reopen '+mode+' after dismissal or steal focus',async()=>{
+ const f=authDoors(mode);
+ f.refresh();f.refresh('travelmate:home-auth');
+ assert.equal(f.calls.length,1);
+ f.calls[0].gate.resolve();await later();assert.equal(f.calls[0].visible,true);
+ f.win.TravelMateHomeOwner.closeAccount();
+ f.refresh();f.refresh('travelmate:home-auth');assert.equal(f.calls.length,1);
+ action(f,mode==='login'?'התחברות':mode==='signup'?'הרשמה':'שחזור גישה').click();
+ assert.equal(f.calls.length,2);f.calls[1].gate.resolve();await later();assert.equal(f.calls[1].visible,true);
+ f.onRoute({screen:'19',tripId:''});f.onRoute({screen:'23',tripId:''});
+ assert.equal(f.calls.length,3);
+});
+function pendingFeedback(mode,demo=false) {
+ const vm=require('node:vm'),src=require('node:fs').readFileSync('assets/home.js','utf8');
+ function part(a,b){const i=src.indexOf(a),j=src.indexOf(b,i);assert.ok(i>=0&&j>i,a);return src.slice(i,j);}
+ const gate=Promise.withResolvers(),sent=[],timers=[],events={},fields={},focus=[];
+ const control=k=>fields[k]??={disabled:false,addEventListener:(_,fn)=>{events[k]=fn;},setAttribute(){},removeAttribute(){}};
+ const message={textContent:''},trigger=mode==='login'?'login':mode==='signup'?'[data-cloud-signup]':'[data-cloud-forgot]';
+ const authForm={elements:{email:{value:'example@example.invalid',reportValidity:()=>true},password:{value:'synthetic-only',focus:()=>focus.push('pw')}},
+  reportValidity:()=>true,querySelector:control,addEventListener:(_,fn)=>{events.login=fn;}};
+ function send(){sent.push(mode);return gate.promise;}
+ const cloud={authRedirectUrl:()=>'',signIn:send,signUp:send,resetPassword:send};
+ const env={authForm,message,accountPanel:{querySelector:control},accountBackdrop:{hidden:false},sessionGeneration:1,
+  window:{TravelMateWave60PreviewEnabled:demo,location:{search:'?screen='+(mode==='login'?'23':'24')},TravelMateCloud:cloud},URLSearchParams,
+  v121AuthMode:mode,cloud,authMessage:()=> 'synthetic provider error',console:{error(){}},
+  setTimeout:(fn,ms)=>timers.push({fn,ms}),setMessage:text=>{message.textContent=text;}};
+ vm.runInNewContext(part('  function focusInvalidSignIn(','  function clearPendingAvatar(')+
+  part("  accountPanel.querySelector('[data-cloud-signup]').addEventListener","  accountPanel.querySelector('[data-cloud-resend]').addEventListener"),env);
+ return {env,gate,send:()=>events[trigger]({preventDefault(){},currentTarget:control(trigger)}),message,sent,timers,focus};
+}
+for(const mode of ['login','signup','recovery']){
+ test('23/24 • '+mode+' cannot submit while in demonstration mode',async()=>{
+  const h=pendingFeedback(mode,true);h.gate.resolve({data:{}});await h.send();assert.deepEqual(h.sent,[]);assert.match(h.message.textContent,/לא נשלחו/);
+ });
+ for (const result of ['reply','reject','current'])test('23/24 • '+mode+' feedback after '+result+' stays with its own view',async()=>{
+  const h=pendingFeedback(mode),p=h.send();assert.deepEqual(h.sent,[mode]);
+  if(result!=='current'){
+   h.env.v121AuthMode=mode==='signup'?'recovery':'signup';
+   h.message.textContent='הטופס החדש';
+  }
+  const error={code:'invalid_credentials'};
+  if(result==='reject')h.gate.reject(error);else h.gate.resolve(mode==='login'?{error}:{data:{user:{identities:[{}]}}});
+  await p;
+  if(result!=='current'){assert.equal(h.message.textContent,'הטופס החדש');assert.deepEqual(h.focus,[]);}
+  else assert.match(h.message.textContent,mode==='login'?/synthetic provider error/:mode==='signup'?/בקשת ההרשמה התקבלה/:/קישור לאיפוס הסיסמה נשלח/);
+  assert.equal(h.timers.filter(t=>t.ms===60000).length,Number(mode==='recovery'&&result!=='reject'));
+ });
+}
