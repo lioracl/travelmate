@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const src=fs.readFileSync('assets/custom-trip.js','utf8');
 function fixture(savedPlaces,activities=[]){
  const trip={id:'T',ownerId:'A',city:'QA',savedPlaces,activities};
- const context={document:{body:{dataset:{screenId:'06'}}},window:{},localTrip:()=>trip,tripUser:'A',tripId:'T',tripEpoch:1};
+ const context={document:{body:{dataset:{screenId:'06'}}},window:{TravelMateToday:require('../assets/custom-trip.js')},localTrip:()=>trip,tripUser:'A',tripId:'T',tripEpoch:1};
  vm.createContext(context);
  vm.runInContext(src.slice(src.indexOf('  function isLodgingRecord('),src.indexOf('  function formatOverviewDate(')),context);
  const snap=()=>JSON.parse(JSON.stringify(context.window.TravelMateLodging41Source.snapshot()));

@@ -50,13 +50,29 @@
     return 'planned';
   }
 
+  // Nested records inherit their trip only when no explicit conflicting identity exists.
+  function admittedRows(trip, rows) {
+    if (!trip || !Array.isArray(rows)) return [];
+    function validId(value) { return typeof value === 'string' ? value.trim() !== '' : Number.isSafeInteger(value); }
+    var counts = new Map();
+    rows.forEach(function (row) {
+      if (row && row.id != null) { var key = String(row.id); counts.set(key, (counts.get(key) || 0) + 1); }
+    });
+    return rows.filter(function (row) {
+      return row && validId(row.id) && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
+        (row.ownerId == null || (validId(row.ownerId) && String(row.ownerId) === String(trip.ownerId))) &&
+        (row.tripId == null || (validId(row.tripId) && String(row.tripId) === String(trip.id))) &&
+        counts.get(String(row.id)) === 1;
+    });
+  }
+
   function agenda(trip, date) {
     var items = [];
-    (trip && trip.activities || []).forEach(function (item) {
+    admittedRows(trip, trip && trip.activities).forEach(function (item) {
       if (!item || item.date !== date) return;
       items.push({ kind: 'activity', id: item.id, title: item.title || 'פעילות', date: item.date, time: normalizedTime(item.time), duration: Math.max(0, Number(item.duration || 0)), category: item.category || 'פעילות', scheduleMode: timingMode(item), done: item.done === true });
     });
-    (trip && trip.savedPlaces || []).forEach(function (item) {
+    admittedRows(trip, trip && trip.savedPlaces).forEach(function (item) {
       if (!item || item.date !== date) return;
       items.push({ kind: 'place', id: item.id, title: item.name || 'מקום שמור', date: item.date, time: normalizedTime(item.time), duration: Math.max(0, Number(item.duration || 0)), category: item.category || 'מקום שמור', scheduleMode: timingMode(item), done: item.done === true });
     });
@@ -82,7 +98,7 @@
   }
 
   function allItems(trip) {
-    return (trip && trip.activities || []).concat(trip && trip.savedPlaces || []).filter(function (item) { return item && item.date; });
+    return admittedRows(trip, trip && trip.activities).concat(admittedRows(trip, trip && trip.savedPlaces)).filter(function (item) { return item && item.date; });
   }
 
   function summary(trip) {
@@ -120,7 +136,7 @@
     localDateKey: localDateKey, localDateValue: localDateKey,
     dayDistance: dayDistance, daysBetween: dayDistance,
     phase: phase, tripPhase: function (trip, now) { return phase(trip, now).name.toUpperCase(); },
-    normalizedTime: normalizedTime, agenda: agenda, agendaForDate: agenda,
+    normalizedTime: normalizedTime, admittedRows: admittedRows, agenda: agenda, agendaForDate: agenda,
     currentOrNext: currentOrNext, summary: summary, firstScheduled: firstScheduled, model: model
   };
 });
@@ -505,16 +521,8 @@
     return /^(?:מלון(?: ולינה)?|מלונות|לינה|אכסניות|בתי הארחה|דירות אירוח|אתרי קמפינג|hotel|hotels|hostel|hostels|guest_houses|apartment|apartments|campgrounds|accommodation|lodging)$/i.test(category);
   }
 
-  // Nested records inherit their trip only when no explicit conflicting identity exists.
   function admittedOverviewRows(trip, rows) {
-    if (!Array.isArray(rows)) return [];
-    function validId(value) { return typeof value === 'string' ? value.trim() !== '' : Number.isSafeInteger(value); }
-    return rows.filter(function (row) {
-      return row && validId(row.id) && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
-        (row.ownerId == null || (validId(row.ownerId) && String(row.ownerId) === String(trip.ownerId))) &&
-        (row.tripId == null || (validId(row.tripId) && String(row.tripId) === String(trip.id))) &&
-        rows.filter(function (item) { return item && item.id != null && String(item.id) === String(row.id); }).length === 1;
-    });
+    return window.TravelMateToday.admittedRows(trip, rows);
   }
 
   function admittedLodgingRows(trip, rows) {

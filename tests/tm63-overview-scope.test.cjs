@@ -1,7 +1,7 @@
 ﻿'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const src=fs.readFileSync('assets/custom-trip.js','utf8');
-const ctx={normalizedTime:x=>x,overviewTimingMode:()=> 'planned'};
+const ctx={window:{TravelMateToday:require('../assets/custom-trip.js')},normalizedTime:x=>x,overviewTimingMode:()=> 'planned'};
 vm.createContext(ctx);vm.runInContext(src.slice(src.indexOf('  function overviewItems('),src.indexOf('  function overviewTimeMinutes('))+src.slice(src.indexOf('  function isLodgingRecord('),src.indexOf('  function overviewLodging(')),ctx);
 const row=(extra={})=>({id:'a',title:'Activity',name:'Place',date:'2026-12-20',time:'10:00',...extra});
 for(const extra of [{ownerId:'B'},{tripId:'U'},{deleted:true},{deletedAt:'gone'},{deleted_at:'gone'},{deletePending:true},{id:false}]){

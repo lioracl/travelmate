@@ -101,14 +101,16 @@ function scheduleMode(item){
   if(raw==='flexible'||raw==='free')return'flexible';
   return'planned'
 }
+function validScheduleId(value){return typeof value==='string'?value.trim()!=='':Number.isSafeInteger(value)}
+function scheduleRows(trip,kind){var rows=kind==='activity'?trip?.activities:trip?.savedPlaces;return Array.isArray(rows)?rows:[]}
 function currentScheduleRow(trip,item){
-  return item && !item.deleted && !item.deletedAt && !item.deleted_at && !item.deletePending &&
-    (item.ownerId==null || String(item.ownerId)===String(trip.ownerId)) &&
-    (item.tripId==null || String(item.tripId)===String(trip.id));
+  return trip && item && !item.deleted && !item.deletedAt && !item.deleted_at && !item.deletePending &&
+    (item.ownerId==null || (validScheduleId(item.ownerId)&&String(item.ownerId)===String(trip.ownerId))) &&
+    (item.tripId==null || (validScheduleId(item.tripId)&&String(item.tripId)===String(trip.id)));
 }
 function recordsForDate(trip,date){
-  return (trip&&trip.activities||[]).map(function(item){return{kind:'activity',record:item}})
-    .concat((trip&&trip.savedPlaces||[]).map(function(item){return{kind:'place',record:item}}))
+  return scheduleRows(trip,'activity').map(function(item){return{kind:'activity',record:item}})
+    .concat(scheduleRows(trip,'place').map(function(item){return{kind:'place',record:item}}))
     .filter(function(entry){return currentScheduleRow(trip,entry.record)&&String(entry.record.date||'')===String(date||'')})
 }
 function explicitDayMode(trip,date){
@@ -221,10 +223,17 @@ function transitionAssessment(previous,next,options){
   })
 }
 function transitionPairsForDate(trip,date){
-  var frontier=null,pairs=[];
+  var frontier=null,pairs=[],counts={activity:new Map(),place:new Map()};
+  ['activity','place'].forEach(function(kind){
+    scheduleRows(trip,kind).forEach(function(row){
+      if(row&&row.id!=null){var key=String(row.id);counts[kind].set(key,(counts[kind].get(key)||0)+1)}
+    })
+  });
+  function routeIdentity(entry){return validScheduleId(entry.record.id)&&counts[entry.kind].get(String(entry.record.id))===1}
+  // Ambiguous commitments still occupy time, but cannot identify a route endpoint.
   for(var next of scheduledEntries(trip,civilDay(date))){
     if(next.start>=1440)break;
-    if(frontier && frontier.duration!==null && next.start>=frontier.end && next.start>=0 && frontier.end>=0){
+    if(frontier && frontier.duration!==null && next.start>=frontier.end && next.start>=0 && frontier.end>=0&&routeIdentity(frontier)&&routeIdentity(next)){
       pairs.push({from:frontier,to:next});
     }
     if(!frontier || next.end>=frontier.end)frontier=next;
@@ -274,8 +283,8 @@ function scheduledEntries(trip,dayStamp){
     if(offset < -1440 && end < 0)return;
     entries.push({record:record,kind:kind,start:start,end:end,duration:duration});
   }
-  (trip?.activities||[]).forEach(function(record){include(record,'activity')});
-  (trip?.savedPlaces||[]).forEach(function(record){include(record,'place')});
+  scheduleRows(trip,'activity').forEach(function(record){include(record,'activity')});
+  scheduleRows(trip,'place').forEach(function(record){include(record,'place')});
   return entries.sort(function(a,b){return a.start-b.start;});
 }
 function freeTimeWindowsForDate(trip,date,options){

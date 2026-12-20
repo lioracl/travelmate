@@ -1,0 +1,12 @@
+﻿'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const sandbox={window:{}};vm.runInNewContext(fs.readFileSync('assets/trip-context.js','utf8'),sandbox);
+const api=sandbox.window.TravelMateTripContext,date='2026-12-20';
+const row=(id,time,extra={})=>({id,date,time,duration:30,scheduleMode:'fixed',lat:32.1,lon:34.8,...extra});
+const trip=(activities,savedPlaces=[])=>({id:'T',ownerId:'A',activities,savedPlaces});
+test('Schedule scope rejects non-scalar owner masquerading as actor',()=>{assert.equal(api.recordsForDate(trip([row('a','10:00',{ownerId:['A']})]),date).length,0)});
+test('Schedule scope rejects non-scalar trip masquerading as route',()=>{assert.equal(api.recordsForDate(trip([row('a','10:00',{tripId:['T']})]),date).length,0)});
+test('Routing never emits a leg into an ambiguous identifier even when collision is foreign',()=>{const t=trip([row('a','10:00'),row('b','11:00'),row('b','12:00',{ownerId:'B'})]);assert.equal(api.transitionPairsForDate(t,date).length,0)});
+test('Routing never emits a leg from a malformed identifier',()=>{const t=trip([row(false,'10:00'),row('b','11:00')]);assert.equal(api.transitionPairsForDate(t,date).length,0)});
+test('Routing preserves a valid activity/place pair sharing an id across separate namespaces',()=>{const t=trip([row('a','10:00')],[row('a','11:00')]);assert.equal(api.transitionPairsForDate(t,date).length,1)});
+test('Ambiguous scheduled rows retain their time occupancy rather than promising a free gap',()=>{const t=trip([row('a','10:00'),row('a','11:00')]);const windows=api.freeTimeWindowsForDate(t,date,{startTime:'10:00',endTime:'12:00',minimumMinutes:15});assert.ok(windows.every(w=>w.startTime!=='10:00'&&w.startTime!=='11:00'))});
