@@ -771,7 +771,7 @@
     restart();
   })();
 
-  function daysBetween(start, end) { return Math.floor((new Date(end) - new Date(start)) / 86400000) + 1; }
+  function daysBetween(start, end) { return (homeDateTime(end) - homeDateTime(start)) / 86400000 + 1; }
   function formatDate(value) { return new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(value + 'T12:00:00')); }
   function escapeText(value) { return String(value || '').replace(/[&<>"']/g, function (character) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]; }); }
 
@@ -992,6 +992,12 @@
     }
     return Boolean(await cloud.upsertLocalTrip(Object.assign({},trip,changes))) && current();
   }
+  // Editing includes archived trips. Validate civil dates without the wizard’s future-only rule.
+  function homeDateTime(value) {
+    if (typeof value !== 'string' || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+    var time = Date.parse(value+'T00:00:00Z');
+    return Number.isFinite(time) && new Date(time).toISOString().slice(0,10) === value ? time : NaN;
+  }
   var closeTripDateEditor;
   var legacyDateEditStatus;
   function reportDateEditRetirement() {
@@ -1011,6 +1017,10 @@
     legacyDateEditStatus.textContent = '';
     var actor = cloud.currentUserId();
     var generation = cloud.currentIdentityGeneration();
+    if (String(trip.ownerId || '') !== String(actor || '') || trip.deletedAt || trip.deletePending) {
+      reportDateEditRetirement();
+      return;
+    }
     var openingUrl=location.href, openingRouteVersion=homeEditRouteVersion;
     var routeCurrent;
     try { if (cloud.homeAdmission) routeCurrent = homeRouteGuard(); }
@@ -1086,11 +1096,13 @@
       var end = editor.elements.end.value;
       var days = daysBetween(start, end);
       var error = editor.querySelector('.trip-date-editor-error');
+      if (!Number.isSafeInteger(days)) { error.textContent = 'יש לבחור תאריכי יציאה וחזרה תקינים.'; return; }
       if (days < 1) { error.textContent = 'תאריך החזרה חייב להיות אחרי תאריך היציאה.'; return; }
       if (days > 60) { error.textContent = 'אפשר להגדיר טיול של עד 60 ימים.'; return; }
       if(start===trip.start && end===trip.end){close();return;}
       submitting = true;
-      save.disabled = true;
+      error.textContent = '';
+      save.disabled = editor.elements.start.disabled = editor.elements.end.disabled = true;
       try {
         if (cloud.homeAdmission) {
           var receipt=await cloud.homeAdmission.edit(trip,{start:start,end:end,days:days},current);
@@ -1100,15 +1112,16 @@
           }
           return;
         }
-        if (await saveHomeTripChange(trip,{start:start,end:end,days:days},current) && current()) {
-          hydrateCachedTrips(); close();
-        }
+        var saved = await saveHomeTripChange(trip,{start:start,end:end,days:days},current);
+        if (!current()) return;
+        if (saved) { hydrateCachedTrips(); close(); }
+        else error.textContent = 'שמירת התאריכים לא אושרה.';
       } catch (failure) {
         if (current()) error.textContent = cloud.homeAdmission
           ? 'השמירה לא הושלמה: '+failure.message : 'שמירת התאריכים לא אושרה.';
       } finally {
         submitting = false;
-        if (current()) save.disabled = false;
+        if (current()) save.disabled = editor.elements.start.disabled = editor.elements.end.disabled = false;
       }
     });
     editor.elements.start.focus();
@@ -3106,6 +3119,7 @@
       if (creation) ['country','city','start','end','budget','type'].forEach(function (name) { form.elements[name].value = creation.trip[name]; });
       if (!form.elements.country.value.trim() || !form.elements.city.value.trim()) { form.reportValidity(); return; }
       var days = daysBetween(form.elements.start.value, form.elements.end.value);
+      if (!Number.isSafeInteger(days)) { error.textContent = 'יש לבחור תאריכי יציאה וחזרה תקינים.'; return; }
       if (days < 1) { error.textContent = 'תאריך החזרה חייב להיות אחרי תאריך היציאה.'; return; }
       if (days > 60) { error.textContent = 'אפשר לבנות כרגע טיול של עד 60 ימים.'; return; }
       if (!creation) {
@@ -3439,7 +3453,12 @@
       if(scope&&(scope.userId!==String(user||'')||scope.generation!==nativeGeneration))throw new Error('TRIP_OWNER_CHANGED');
       var allowed = ['name','city','start','end','description','isActive'];
       if (Object.keys(fields).some(function (key) { return allowed.indexOf(key) < 0; })) throw new Error('INVALID_HOME_FIELD');
-      if(scope&&scope.values&&Object.keys(fields).some(function(key){return String(original[key]??'')!==String(scope.values[key]??'');}))throw new Error('TRIP_EDIT_CONFLICT');
+      // The two dates form one range, including when the other endpoint was refreshed in another tab.
+      var editsRange = Object.hasOwn(fields,'start') || Object.hasOwn(fields,'end');
+      var compare = editsRange ? Object.keys(fields).concat('start','end') : Object.keys(fields);
+      if (scope?.values && compare.some(function(key){
+        return String(original[key] ?? '') !== String(scope.values[key] ?? '');
+      })) throw new Error('TRIP_EDIT_CONFLICT');
       var retryUnchanged = !Object.keys(fields).length;
       if (retryUnchanged) {
         if (scope && scope.mutationId !== original.syncMutationId) throw new Error('TRIP_EDIT_CONFLICT');
@@ -3452,7 +3471,10 @@
         }
       }
       var next = Object.assign({}, original, fields);
-      if (next.start && next.end) { next.days = daysBetween(next.start, next.end); if (next.days < 1 || next.days > 60) throw new Error('INVALID_TRIP_DATES'); }
+      if (editsRange) {
+        next.days = daysBetween(next.start, next.end);
+        if (!(next.days >= 1 && next.days <= 60)) throw new Error('INVALID_TRIP_DATES');
+      }
       var startingSession = sessionGeneration, route = location.href, version = homeEditRouteVersion;
       function editIsCurrent() {
         return route === location.href && version === homeEditRouteVersion &&
