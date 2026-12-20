@@ -16,19 +16,57 @@
     { id: 'clear', label: 'ברור', rate: 0.9, pitch: 1.1, volume: 1 }
   ].map(function (style) { return Object.freeze(style); }));
   return function createSettings(win) {
-    function account() { try { return String((win.TravelMateCloud && win.TravelMateCloud.currentUserId ? win.TravelMateCloud.currentUserId() : win.localStorage.getItem('travelmate-active-user')) || ''); } catch (error) { return ''; } }
-    function key() { return 'travelmate-settings:' + encodeURIComponent(account() || 'guest') + ':mate-voice'; }
+    function identity() {
+      var cloud = win.TravelMateCloud;
+      return String((cloud?.currentUserId ? cloud.currentUserId() : win.localStorage.getItem('travelmate-active-user')) || '');
+    }
+    function account() { try { return identity(); } catch (_) { return ''; } }
+    function key(id = account()) { return 'travelmate-settings:' + encodeURIComponent(id || 'guest') + ':mate-voice'; }
+    function bind() {
+      var cloud = win.TravelMateCloud, store = win.localStorage;
+      function generation() { return cloud?.currentIdentityGeneration?.(); }
+      var epoch = generation(), id = identity();
+      function current() {
+        return identity() === id && generation() === epoch && win.TravelMateCloud === cloud && win.localStorage === store;
+      }
+      return { id:id, store:store, key:key(id), current:current };
+    }
     function normalize(value) {
       value = value && typeof value === 'object' ? value : {};
       return Object.freeze({ enabled: value.enabled !== false, autoSend: value.autoSend !== false, style: styles.some(function (style) { return style.id === value.style; }) ? value.style : 'auto', voiceURI: typeof value.voiceURI === 'string' ? value.voiceURI.slice(0, 500) : '' });
     }
-    function get() { try { return normalize(JSON.parse(win.localStorage.getItem(key()) || '{}')); } catch (error) { return normalize({}); } }
-    function publish() { win.dispatchEvent(new win.CustomEvent('travelmate:voice-preferences-changed', { detail: { accountId: account(), preferences: get() } })); }
+    function get() {
+      try {
+        var scope = bind(), value = normalize(JSON.parse(scope.store.getItem(scope.key) || '{}'));
+        if (scope.current()) return value;
+      } catch (_) {}
+      return normalize({});
+    }
+    function publish() {
+      var id = account(), prefs = get();
+      if (account() === id) win.dispatchEvent(new win.CustomEvent('travelmate:voice-preferences-changed', { detail: { accountId:id, preferences:prefs } }));
+    }
     function set(patch, options) {
-      if (options && options.accountId !== undefined && String(options.accountId) !== account()) return null;
-      var previous = get(), next = normalize({ autoSend: patch && typeof patch.autoSend === 'boolean' ? patch.autoSend : previous.autoSend, enabled: patch && typeof patch.enabled === 'boolean' ? patch.enabled : previous.enabled, style: patch && patch.style !== undefined ? patch.style : previous.style, voiceURI: patch && patch.voiceURI !== undefined ? patch.voiceURI : previous.voiceURI });
-      try { win.localStorage.setItem(key(), JSON.stringify(next)); } catch (error) { return null; }
-      publish(); return next;
+      try {
+        var scope = bind(), storage = scope.store, k = scope.key;
+        if (options?.accountId !== undefined && String(options.accountId) !== scope.id) return null;
+        var raw = storage.getItem(k), previous;
+        try { previous = normalize(JSON.parse(raw || '{}')); }
+        catch (_) { previous = normalize({}); }
+        var next = normalize({
+          autoSend: typeof patch?.autoSend === 'boolean' ? patch.autoSend : previous.autoSend,
+          enabled: typeof patch?.enabled === 'boolean' ? patch.enabled : previous.enabled,
+          style: patch?.style !== undefined ? patch.style : previous.style,
+          voiceURI: patch?.voiceURI !== undefined ? patch.voiceURI : previous.voiceURI
+        });
+        var encoded = JSON.stringify(next);
+        // Never re-resolve the storage key mid-write. A stale account or intervening edit retires the action.
+        if (storage.getItem(k) !== raw || !scope.current()) return null;
+        storage.setItem(k, encoded);
+        if (storage.getItem(k) !== encoded || !scope.current()) return null;
+        publish();
+        return storage.getItem(k) === encoded && scope.current() ? next : null;
+      } catch (error) { return null; }
     }
     win.addEventListener('travelmate:account-context-changed', publish);
     win.addEventListener('storage', function (event) { if (!event.key || event.key === key() || event.key === 'travelmate-active-user' && !(win.TravelMateCloud && win.TravelMateCloud.isAuthV2 && win.TravelMateCloud.isAuthV2())) publish(); });

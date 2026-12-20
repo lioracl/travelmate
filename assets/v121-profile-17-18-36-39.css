@@ -298,7 +298,7 @@ body.home-page .pf40[data-wave-screen="36"][data-render-theme="dark"] .pf40-fiel
 }
 
 /* R212 L8: the approved Screen68 selection is blue independently of the app accent. */
-.pf40[data-wave-screen="68"] .pf40-chips button[aria-pressed="true"]{background:#1468cf;border-color:#1468cf;color:#fff}
+.pf40[data-wave-screen="68"] .pf40-chips button[aria-pressed="true"]{background:var(--tm-action-primary,#1468cf);border-color:var(--tm-action-primary,#1468cf);color:#fff}
 
 /* R212 G1: canonical Profile header photo; control identity, handlers and layout stay owned by the presenter. */
 .pf40 .pf40-initial:has(>img){padding:0;overflow:hidden;border:2px solid #fff}

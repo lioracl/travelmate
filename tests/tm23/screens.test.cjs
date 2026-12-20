@@ -233,3 +233,191 @@ for(const reason of ['hide','remove','revoke','swap'])test('PR188 • open profi
  if(reason==='hide'){f.x.tripList.showTrips=true;f.refresh();assert.equal(f.panel.querySelectorAll(selector).length,2);}
  f.pilot.dispose();f.refresh();assert.equal(f.doc.querySelector(selector),null);
 });
+
+const createVoice68=require('../../assets/settings-preferences.js');
+function voice68(screen='68'){
+ return profile17(screen,f=>{
+  const {win,x}=f;
+  f.data=new Map();f.emitted=[];f.notices=[];f.loads=[];
+  const add=win.addEventListener.bind(win);
+  win.addEventListener=(type,fn,opts)=>{if(!opts?.once)return add(type,fn);
+   function once(e){win.removeEventListener(type,once);fn(e);}add(type,once);};
+  win.CustomEvent=class {constructor(type,{detail}={}){Object.assign(this,{type,detail});}};
+  win.TravelMateCloud={currentUserId:()=>x.user.id,currentIdentityGeneration:()=>x.generation};
+  win.localStorage={getItem:k=>f.data.get(k)??null,setItem:(k,v)=>f.data.set(k,v)};
+  win.TravelMateSettings=createVoice68(win);
+  win.TravelMateFeatures={load(name){f.loads.push(name);return new Promise((resolve,reject)=>Object.assign(f,{resolve,reject}));}};
+  win.TravelMateEvents={names:{askAi:'ask'},emit:(name,payload)=>f.emitted.push([name,payload.source])};
+  win.addEventListener('travelmate:ui-notice',e=>f.notices.push(e.detail.message));
+ });
+}
+const prefA='travelmate-settings:A:mate-voice';
+function selected68(f){
+ const values=f.doc.querySelector('.pf40-chips').querySelectorAll('button');
+ return values.filter(n=>n.getAttribute('aria-pressed')==='true').map(n=>n.dataset.pf40Command);
+}
+test('38 ↔ 68 • only explicit voice choice is persistent, with keyboard return, account readback and reload',()=>{
+ const f=voice68('38'),{win}=f;
+ f.cmd('voice-style').click();assert.equal(f.data.size,0);
+ f.cmd('voice-style-calm').click();assert.deepEqual(selected68(f),['voice-style-calm']);
+ assert.equal(JSON.parse(f.data.get(prefA)).style,'calm');assert.equal(f.doc.querySelector('.pf40').dataset.actionState,'LOCAL_SAVED');
+ assert.ok(f.key('Escape'));assert.equal(f.doc.activeElement,f.cmd('voice-style'));
+ assert.match(f.cmd('voice-style').querySelector('small').textContent,/רגוע/);
+ assert.equal(createVoice68(win).getVoicePreferences().style,'calm');
+ f.x.user.id='B';assert.equal(createVoice68(win).getVoicePreferences().style,'auto');
+ assert.equal(f.data.size,1);assert.deepEqual(f.loads,[]);
+});
+for(const screen of ['38','68'])test(screen+' • cross-tab storage refreshes all visible voice settings without losing focus',()=>{
+ const f=voice68(screen),button=f.cmd(screen==='38'?'voice-style':'voice-style-auto');
+ button.focus();f.data.set(prefA,JSON.stringify({style:'energetic',enabled:false}));
+ f.win.dispatchEvent({type:'storage',key:prefA});
+ if(screen==='38'){
+  assert.equal(f.doc.querySelector('[data-voice-enabled]').checked,false);
+  assert.match(button.querySelector('small').textContent,/נמרץ/);
+ }else assert.deepEqual(selected68(f),['voice-style-energetic']);
+ assert.equal(f.doc.activeElement,button);
+});
+for(const [reason,mock] of Object.entries({
+ owner:f=>{f.win.TravelMateSettings=createVoice68(f.win);},
+ disabled:f=>{f.win.localStorage.setItem=()=>{};},
+ quota:f=>{f.win.localStorage.setItem=()=>{throw Error('quota');};},
+ read:f=>{f.win.localStorage.getItem=()=>{throw Error('local unavailable');};}
+}))test('68 • reject stale or unverified save after '+reason,()=>{
+ const f=voice68();mock(f);f.cmd('voice-style-professional').click();
+ assert.equal(f.data.size,0);assert.deepEqual(selected68(f),['voice-style-auto']);
+ assert.equal(f.doc.querySelector('.pf40').dataset.actionState,'LOCAL_NOT_SAVED');
+});
+for(const mode of ['other','ABA','cloud','storage'])test('68 • storage read must not commit a preference across '+mode,()=>{
+ const f=voice68(),{win}=f;
+ const read=win.localStorage.getItem;
+ win.localStorage.getItem=k=>{
+  if(mode==='other')f.x.user.id='B';else if(mode==='ABA')f.x.generation+=2;
+  else if(mode==='cloud')win.TravelMateCloud={...win.TravelMateCloud};
+  else win.localStorage={...win.localStorage};
+  return read(k);
+ };
+ const saved=win.TravelMateSettings.setVoicePreferences({style:'clear'},{accountId:'A'});
+ assert.equal(saved,null);assert.equal(f.data.size,0);
+});
+test('68 • never report saved after a same-turn external preference replacement',()=>{
+ const f=voice68();
+ f.win.addEventListener('travelmate:voice-preferences-changed',()=>f.data.set(prefA,JSON.stringify({style:'clear'})));
+ f.cmd('voice-style-calm').click();assert.deepEqual(selected68(f),['voice-style-clear']);
+ assert.equal(f.doc.querySelector('.pf40').dataset.actionState,'LOCAL_NOT_SAVED');
+});
+function openMate68(){
+ const f=voice68();assert.deepEqual(f.loads,[]);const source=f.cmd('mate-modes');
+ source.click();assert.equal(f.api.isOpen(),false);assert.deepEqual(f.loads,[]);
+ f.refresh('popstate');assert.deepEqual(f.loads,['assistant']);return f;
+}
+test('68 → MATE • one explicit request on the same route only after overlay return and readiness',async()=>{
+ const f=openMate68();assert.deepEqual(f.emitted,[]);f.resolve(true);await later();f.refresh('popstate');await later();
+ assert.deepEqual(f.emitted,[['ask','voice-settings']]);assert.deepEqual(f.loads,['assistant']);
+});
+for(const [reason,mutate]of Object.entries({
+ account:f=>{f.x.generation+=2;},route:f=>{f.loc.href+='&trip=other';},
+ loader:f=>{f.win.TravelMateFeatures={};},emitter:f=>{f.win.TravelMateEvents={};},
+ hidden:f=>f.refresh('pagehide'),
+ reentered:f=>{f.api.open('17',f.entry);f.api.close();},
+ overlay:f=>{f.history.state={travelMateHomeOverlay:'other'};}
+}))test('68 → MATE • no stale launch or failure notice after '+reason,async()=>{
+ for(const success of [true,false]){
+  const f=openMate68();mutate(f);if(success)f.resolve(true);else f.reject(new Error('old'));
+  await later();assert.deepEqual(f.emitted,[]);assert.deepEqual(f.notices,[]);
+ }
+});
+test('68 → MATE • an unavailable assistant returns a single visible failure notice without automatic retry',async()=>{
+ for(const outcome of ['unavailable','error']){
+  const f=openMate68();if(outcome==='error')f.reject(new Error('unavailable'));else f.resolve(false);
+  await later();assert.deepEqual(f.loads,['assistant']);assert.deepEqual(f.emitted,[]);
+  assert.equal(f.notices.length,1);assert.match(f.notices[0],/MATE/);
+ }
+});
+test('68 • pressed indicator follows the approved system accent in Light and Dark',()=>{
+ const css=fs17.readFileSync('assets/v121-profile-17-18-36-39.css','utf8');
+ const choices=[...css.matchAll(/\.pf40\[data-wave-screen="68"\] \.pf40-chips button\[aria-pressed="true"\]\{([^}]+)\}/g)];
+ assert.match(choices.at(-1)[1],/background:var\(--tm-action-primary/);
+ assert.match(choices.at(-1)[1],/color:#fff/);
+ const palette=fs17.readFileSync('assets/theme.js','utf8');
+ const swatches=[...palette.matchAll(/primary: '#([\da-f]{6})'/ig)];
+ assert.ok(swatches.length>=5);
+ for(const [,hex] of swatches){
+  const [r,g,b]=hex.match(/../g).map(pair=>parseInt(pair,16)/255).map(n=>n<=0.04045?n/12.92:((n+0.055)/1.055)**2.4);
+  assert.ok(1.05/(.2126*r+.7152*g+.0722*b+.05)>=4.5,hex);
+ }
+});
+
+test('68 • failed current actor lookup cannot write a preference to the guest slot',()=>{
+ const f=voice68();
+ f.win.TravelMateCloud.currentUserId=()=>{throw Error('unavailable');};
+ assert.equal(f.win.TravelMateSettings.setVoicePreferences({style:'friendly'}),null);
+ assert.equal(f.data.size,0);
+});
+test('68 • never merge a local edit over an intervening preference write',()=>{
+ const f=voice68(),old=f.win.localStorage.getItem;
+ let count=0;
+ f.win.localStorage.getItem=k=>{
+  if(++count===2)f.data.set(prefA,JSON.stringify({style:'clear',enabled:false}));
+  return old(k);
+ };
+ f.cmd('voice-style-calm').click();
+ assert.equal(f.win.TravelMateSettings.getVoicePreferences().enabled,false);
+ assert.equal(f.win.TravelMateSettings.getVoicePreferences().style,'clear');
+ assert.deepEqual(selected68(f),['voice-style-clear']);
+ assert.equal(f.doc.querySelector('.pf40').dataset.actionState,'LOCAL_NOT_SAVED');
+});
+function voiceRouter68(){
+ return profile17('68',f=>{
+  const {win,loc,doc,history}=f;
+  loc.href='https://synthetic.invalid/index.html?screen=19';loc.search='?screen=19';
+  const stack=[];f.events=[];f.requests=[];f.transitions=0;
+  Object.assign(history,{
+   pushState(state,unused,url){stack.push([this.state,loc.href]);this.replaceState(state,unused,url);},
+   replaceState(state,unused,url){this.state=state;loc.href=String(url);loc.search=new URL(loc.href).search;},
+   back(){f.transitions++;assert.ok(stack.length);queueMicrotask(()=>{const [state,url]=stack.pop();this.replaceState(state,'',url);win.dispatchEvent({type:'popstate',state});});}
+  });
+  win.TravelMateFeatures={load(name){f.requests.push(name);return new Promise(resolve=>{f.resolve=resolve;});}};
+  win.TravelMateEvents={names:{askAi:'ask'},emit:(name,payload)=>f.events.push([name,payload.source])};
+  const path='assets/navigation-memory.js';
+  vm17.runInNewContext(fs17.readFileSync(path,'utf8'),{window:win,document:doc,location:loc,history,URLSearchParams,URL,queueMicrotask,setTimeout,clearTimeout},{filename:path});
+ });
+}
+for(const path of ['normal','queued','roundtrip'])test('68 → 14 • Home route '+path+' across actual overlay and navigation owner',async()=>{
+ const f=voiceRouter68(),nav=f.win.TravelMateHomeNavigation;
+ assert.equal(f.history.state.travelMateHomeOverlay,'profile40');
+ f.cmd('mate-modes').click();assert.equal(f.transitions,1);
+ if(path==='queued')nav.navigate('01');
+ await later();
+ if(path==='queued'){assert.deepEqual(f.requests,[]);assert.equal(nav.snapshot().screen,'01');}
+ else{
+  assert.deepEqual(f.requests,['assistant']);
+  if(path==='roundtrip'){nav.navigate('01');nav.navigate('19');}
+  f.resolve(true);
+ }
+ await later();
+ assert.deepEqual(f.events,path==='normal'?[['ask','voice-settings']]:[]);
+});
+
+test('68 • an explicit write can repair a corrupt preference in this account alone',()=>{
+ const f=voice68();f.data.set(prefA,'not json');f.data.set('travelmate-settings:B:mate-voice','keep');
+ f.cmd('voice-style-calm').click();
+ assert.deepEqual(selected68(f),['voice-style-calm']);assert.equal(JSON.parse(f.data.get(prefA)).style,'calm');
+ assert.equal(f.data.get('travelmate-settings:B:mate-voice'),'keep');
+});
+test('68 • unavailable assistant is announced by a connected visible product status and focus is restored',async()=>{
+ const f=openMate68();f.resolve(false);await later();
+ const s=f.doc.querySelector('[data-pf40-status]');
+ assert.equal(s?.getAttribute('role'),'status');assert.ok(!s.closest('[inert],[hidden]'));assert.match(s.textContent,/MATE/);
+ assert.equal(f.doc.activeElement,f.cmd('mate-modes'));
+ assert.deepEqual(f.loads,['assistant']);
+});
+for(const reason of ['about','new-focus'])test('68 • never steal focus from '+reason+' while the assistant loads',async()=>{
+ for(const ok of [true,false]){
+  const f=openMate68();
+  if(reason==='about')f.doc.body.classList.add('about-open');
+  else {const input=f.doc.createElement('input');f.doc.body.append(input);input.focus();}
+  const focus=f.doc.activeElement;f.resolve(ok);await later();
+  assert.deepEqual(f.emitted,[]);assert.deepEqual(f.notices,[]);assert.equal(f.api.isOpen(),false);
+  assert.equal(f.doc.activeElement,focus);
+ }
+});

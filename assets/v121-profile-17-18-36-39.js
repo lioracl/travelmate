@@ -12,7 +12,11 @@
   var titles = { '17': 'פרופיל', '18': 'הגדרות', '36': 'עריכת הפרופיל', '37': 'מה MATE למד עליי', '38': 'הגדרות קול ודיבור', '39': 'הגדרות מראה וצבע', '40': 'אבטחה, פרטיות ונתונים', '50':'מצב לא מקוון וסנכרון', '59':'אודות, עזרה וגרסה', '67': 'תמונה ואווטאר', '68': 'הקול של MATE' };
   var marks = { '18': 'gear', '36': 'circle-user', '37': 'heart', '38': 'microphone', '39': 'paint-brush', '40': 'shield-halved', '67': 'camera', '68': 'microphone' };
   var accents = [['blue', 'כחול', '#187aee'], ['purple', 'סגול', '#7f4de4'], ['pink', 'ורוד', '#e64b87'], ['orange', 'כתום', '#eea821'], ['green', 'ירוק', '#17b77e']];
-  var session = null, renderCleanups = [], sleeping = false;
+  var session = null, renderCleanups = [], sleeping = false, mateOpening = null;
+  function retireMateOpening() {
+    if (mateOpening) window.removeEventListener('popstate', mateOpening);
+    mateOpening = null;
+  }
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -649,7 +653,12 @@
     enabled.checked = preferenceOwner?.getVoicePreferences().enabled === true;
     enabled.setAttribute('aria-describedby','pf40-status');
     on(enabled,'change',function () {
-      if (!preferenceOwner || localVoiceOwner(identity) !== preferenceOwner) return;
+      if (!preferenceOwner || localVoiceOwner(identity) !== preferenceOwner) {
+        enabled.checked = false;
+        enabled.disabled = true;
+        say('הגדרות הקול השתנו. חזרו להגדרות ופתחו אותן מחדש.', 'LOCAL_NOT_SAVED');
+        return;
+      }
       var requested = enabled.checked;
       var saved = preferenceOwner.setVoicePreferences({enabled:requested},{accountId:identity.id});
       if (!enabled.isConnected || !same(identity,scope())) return;
@@ -659,8 +668,12 @@
       else say('העדפת הקול נשמרה במכשיר.', 'LOCAL_SAVED');
     });
     on(window,'travelmate:voice-preferences-changed',function (event) {
-      if (event.detail?.accountId === identity.id && preferenceOwner)
-        enabled.checked = preferenceOwner.getVoicePreferences().enabled === true;
+      if (event.detail?.accountId !== identity.id || !preferenceOwner || localVoiceOwner(identity) !== preferenceOwner) return;
+      var current = preferenceOwner.getVoicePreferences();
+      enabled.checked = current.enabled === true;
+      var label = preferenceOwner.getVoiceStyles().find(option=>option.id===current.style);
+      var hint = styles?.querySelector('small');
+      if (hint && label) hint.textContent = 'סגנון במכשיר: '+label.label;
     });
     voiceLabel.append(enabled);
     box.append(voiceLabel);
@@ -678,7 +691,14 @@
     var identity = session.identity, owner = localVoiceOwner(identity);
     var available = !!owner;
     var saved = available ? owner.getVoicePreferences().style : session.voiceStyle;
-    var styleSelection = saved;
+    function readSelection() {
+      if (!available || !choices.isConnected || !same(identity,scope()) || localVoiceOwner(identity) !== owner) return null;
+      var current = owner.getVoicePreferences().style;
+      choices.querySelectorAll('button').forEach(function (item) {
+        item.setAttribute('aria-pressed', String(item.dataset.pf40Command === 'voice-style-' + current));
+      });
+      return current;
+    }
     panel.append(el('p', 'pf40-voice-scope', available ? 'סגנון השיחה נשמר במכשיר לחשבון הנוכחי' : 'שמירת סגנון שיחה אינה זמינה כעת.'));
     var languageLabel = el('label', 'pf40-voice-field', 'לשון הדיבור של העוזר');
     var language = el('select');
@@ -696,17 +716,23 @@
     var styles = window.TravelMateSettings?.getVoiceStyles?.() || [];
     styles.forEach(function (style) {
       var option = btn('voice-style-' + style.id, style.label, function () {
-        if (!available || window.TravelMateCloud?.currentUserId?.() !== identity.id) {
+        if (!available || localVoiceOwner(identity) !== owner) {
           say('שמירת סגנון שיחה אינה זמינה כעת.', 'LOCAL_NOT_SAVED');
           return;
         }
         var result = owner.setVoicePreferences({style:style.id}, {accountId:identity.id});
-        if (result?.style !== style.id) {say('לא ניתן לשמור את סגנון השיחה במכשיר.', 'LOCAL_NOT_SAVED');return;}
-        styleSelection = result.style;
-        choices.querySelectorAll('button').forEach(function (item) { item.setAttribute('aria-pressed', String(item === option)); });
+        if (!option.isConnected || !same(identity,scope())) return;
+        var stored = readSelection();
+        if (stored !== style.id || result?.style !== style.id) {
+          say('לא ניתן לשמור את סגנון השיחה במכשיר.', 'LOCAL_NOT_SAVED');
+          return;
+        }
         say('סגנון ' + style.label + ' נשמר במכשיר.', 'LOCAL_SAVED');
       });
-      option.setAttribute('aria-pressed', String(styleSelection === style.id)); option.disabled = !available; choices.append(option);
+      option.setAttribute('aria-pressed', String(saved === style.id)); option.disabled = !available; choices.append(option);
+    });
+    on(window,'travelmate:voice-preferences-changed',function (event) {
+      if (event.detail?.accountId === identity.id) readSelection();
     });
     if (styles.length) panel.append(choices);
     else panel.append(info('סגנונות הקול עדיין אינם זמינים.'));
@@ -718,16 +744,44 @@
         say('פתיחת MATE אינה זמינה כעת.', 'UI_ONLY');
         return;
       }
-      async function launch() {
-        if (!same(identity,scope())) return;
-        try {
-          var ready=await features.load('assistant');
-          if (ready!==false && !session && same(identity,scope())) events.emit(events.names.askAi,{source:'voice-settings'});
-        } catch (error) {
-          window.dispatchEvent(new CustomEvent('travelmate:ui-notice',{detail:{message:'פתיחת MATE אינה זמינה כעת.'}}));
+      // Trip settings already have a verified return path. Do not race it with a Home assistant.
+      if (session.tripShortcut) {
+        if (session.tripShortcut.origin === 'mate') close();
+        else say('חזרו לטיול ופתחו בו את MATE כדי להמשיך באותו הקשר.', 'UI_ONLY');
+        return;
+      }
+      var route = location.href, ask = events.names.askAi, opener = session.opener;
+      function current() {
+        var focused = document.activeElement;
+        if (focused && focused !== document.body && focused !== document.documentElement && focused !== opener) return false;
+        if (document.body.classList.contains('about-open') || Array.from(document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open]')).some(function (n) {
+          return !n.closest('[hidden],[inert],[aria-hidden="true"]') && n.getClientRects().length && getComputedStyle(n).visibility === 'visible';
+        })) return false;
+        return mateOpening === launch && !session && !sleeping && location.href === route && !history.state?.travelMateHomeOverlay &&
+          features === window.TravelMateFeatures && events === window.TravelMateEvents && events.names?.askAi === ask &&
+          same(identity,scope());
+      }
+      function failed() {
+        if (!current()) return;
+        var message = 'פתיחת MATE אינה זמינה כעת.';
+        window.dispatchEvent(new CustomEvent('travelmate:ui-notice',{detail:{message:message}}));
+        if (current() && open('68', opener) && session?.screen === '68') {
+          say(message, 'UNAVAILABLE_SCREEN');
+          session.root.querySelector('[data-pf40-command="mate-modes"]')?.focus();
         }
       }
-      var returning = Boolean(history.state?.travelMateHomeOverlay);
+      async function launch() {
+        try {
+          if (!current()) return;
+          var ready = await features.load('assistant');
+          if (ready === false) failed();
+          else if (current()) events.emit(ask,{source:'voice-settings'});
+        } catch (_) { failed(); }
+        finally { if (mateOpening === launch) retireMateOpening(); }
+      }
+      var returning = history.state?.travelMateHomeOverlay === 'profile40';
+      retireMateOpening();
+      mateOpening = launch;
       if (returning) window.addEventListener('popstate', launch, { once: true });
       close();
       if (!returning) launch();
@@ -882,6 +936,7 @@
     var identity = scope(), nav = window.TravelMateHomeNavigation, host = document.querySelector('[data-v121-home]'), dock = host?.querySelector('.v121-home-dock');
     if (id === '40' && !privacyAvailable(identity)) return false;
     if (!identity || !nav || !host || !dock || dock.dataset.mateLease === 'true' || !window.TravelMateUserProfile) return false;
+    retireMateOpening();
     var root = el('section', 'pf40'); root.setAttribute('dir', 'rtl'); root.setAttribute('lang', 'he'); root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', 'פרופיל והגדרות — הדגמה מקומית'); root.setAttribute('aria-describedby', 'pf40-demo-label'); root.dataset.v121Synthetic = 'true';
 
     session = { identity: identity, root: root, host: host, dock: dock, dockParent: dock.parentNode, dockNext: dock.nextSibling, dockChildren: Array.from(dock.childNodes), opener: trigger || document.activeElement, stack: [], screen: id, hidden: [], previewTheme: document.documentElement?.dataset.theme === 'dark' ? 'system' : 'light', previewAccent: 'blue', modeExpanded: false, voiceLanguage: 'neutral', voiceStyle: 'auto', draft: null };
@@ -928,7 +983,7 @@
   }, true);
   window.addEventListener('beforeunload', function (e) { if (session?.draft?.dirty) { e.preventDefault(); e.returnValue = ''; } });
   // The account navigation owns the replacement entry and its focus.
-  window.addEventListener('travelmate:account-context-changed', function () { close(false, false); });
+  window.addEventListener('travelmate:account-context-changed', function () { retireMateOpening(); close(false, false); });
   function refreshProfile() {
     if (!refresh() || session.screen !== '17') return;
     var rows = ownedProfileTrips(window.TravelMateHomeOwner?.snapshot(), session.identity);
@@ -954,9 +1009,9 @@
   window.addEventListener('travelmate:theme-change', function () {
     if (session && refresh() && session.previewTheme === 'system') session.root.dataset.renderTheme = document.documentElement?.dataset.theme || 'light';
   });
-  window.addEventListener('pagehide', function () { sleeping = true; clearTimeout(shortcutRetry);shortcutRetry=null;close(false, false); });
+  window.addEventListener('pagehide', function () { sleeping = true; retireMateOpening(); clearTimeout(shortcutRetry);shortcutRetry=null;close(false, false); });
   window.addEventListener('pageshow', function (e) { if (e.persisted) { sleeping = false; window.TravelMateHomeNavigation?.closeOverlay('profile40'); } });
-  window.TravelMateHomeNavigation?.bind(function () { if (session) close(false, false); });
+  window.TravelMateHomeNavigation?.bind(function () { retireMateOpening(); if (session) close(false, false); });
   queueMicrotask(claimTripShortcut);
   window.TravelMateProfile40 = Object.freeze({ open: open, show: show, close: close, refresh: refresh, isOpen: function () { return !!session; } });
 })();
