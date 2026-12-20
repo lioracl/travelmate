@@ -1067,7 +1067,7 @@
     legacyDateEditStatus.textContent = '';
     var actor = cloud.currentUserId();
     var generation = cloud.currentIdentityGeneration();
-    if (String(trip.ownerId || '') !== String(actor || '') || trip.deletedAt || trip.deletePending) {
+    if (String(trip.ownerId || '') !== String(actor || '') || trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending) {
       reportDateEditRetirement();
       return;
     }
@@ -1116,7 +1116,7 @@
       function matches(button){
         var row=tripFromHomeCard(button?.closest('.trip-card-shell'));
         return row && String(row.id)===String(trip.id) && String(row.ownerId||'')===String(trip.ownerId||'') &&
-          !row.deletedAt && !row.deletePending && !button.disabled && !button.closest('[hidden],[inert]') && button.getClientRects().length;
+          !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending && !button.disabled && !button.closest('[hidden],[inert]') && button.getClientRects().length;
       }
       if(matches(opener)){opener.focus();return;}
       var buttons=Array.from(document.querySelectorAll('[data-trip-edit-dates]')).filter(matches);

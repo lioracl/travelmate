@@ -30,10 +30,10 @@ function events() {
     emit(k, event = {}) { return Promise.all([...listeners.get(k) || []].map(fn => fn(event))); }
   };
 }
-function openEditor({hold, previewOnly = false} = {}) {
+function openEditor({hold, previewOnly = false, flags = {}} = {}) {
   const location = {href:'https://local.invalid/?screen=01'};
   const opening = location.href;
-  const original = {id:'trip-1', ownerId:'A', start:'2028-03-23', end:'2028-03-26', days:4};
+  const original = {id:'trip-1', ownerId:'A', start:'2028-03-23', end:'2028-03-26', days:4,...flags};
   let user = 'A', generation = 9, nav, pane, notice = 0, refreshed = 0;
   const calls = [], writes = [];
   const cloud = {
@@ -145,3 +145,12 @@ test('existing home admission path keeps its own route guard', async () => {
   assert.deepEqual(h.writes,[]);
   assert.equal(h.calls.length,0);
 });
+
+for (const flag of ['deleted','deletedAt','deleted_at','deletePending']) {
+  test('Home date editor never opens a tombstoned trip: '+flag, () => {
+    const h = openEditor({flags:{[flag]:true}});
+    assert.equal(h.dialog,undefined);
+    assert.equal(h.notices(),1);
+    assert.equal(h.calls.length,0);
+  });
+}
