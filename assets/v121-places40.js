@@ -101,21 +101,34 @@
       if (!admitted || !store || !admitted.userId || admitted.epoch == null || String(admitted.ownerId) !== String(admitted.userId) ||
           !route.get('id') || route.getAll('id').length !== 1 || route.getAll('owner').length > 1 || route.has('invite') ||
           (route.has('owner') && route.get('owner') !== String(admitted.ownerId)) || String(admitted.tripId) !== route.get('id')) return null;
-      var trip = store.getTrip(admitted.tripId, admitted.ownerId);
-      if (!trip || trip.deletedAt || trip.deleted_at || trip.deletePending ||
+      var cloud = window.TravelMateCloud;
+      if (cloud?.currentUserId && cloud.currentUserId() !== admitted.userId) return null;
+      // Selection and export must stay pinned even if the store later mutates a returned row in place.
+      var trip = store.getRouteTrip ? store.getRouteTrip(admitted.tripId, admitted.ownerId) :
+        JSON.parse(JSON.stringify(store.getTrip(admitted.tripId, admitted.ownerId)));
+      if (!trip || trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending ||
           String(trip.id) !== String(admitted.tripId) || String(trip.ownerId) !== String(admitted.ownerId)) return null;
       return {trip:trip, tripId:String(admitted.tripId), userId:String(admitted.userId), ownerId:String(admitted.ownerId), epoch:admitted.epoch, generation:window.TravelMateCloud?.currentIdentityGeneration?.()};
     } catch (error) { return null; }
   }
   function same(a,b) { return !!a && !!b && a.tripId === b.tripId && a.userId === b.userId && a.ownerId === b.ownerId && a.epoch === b.epoch && a.generation===b.generation; }
   function savedRows(c) { return c && Array.isArray(c.trip.savedPlaces) ? c.trip.savedPlaces : []; }
-  function displayable(p) { return p && p.id != null && typeof p.name === 'string' && p.name.trim(); }
-  function places(c) { return savedRows(c).filter(displayable); }
+  function recordId(value) {
+    return typeof value === 'string' ? value.trim() !== '' : Number.isSafeInteger(value);
+  }
+  // Older saved rows inherit the enclosing trip. An explicit conflicting owner or trip never does.
+  function inTrip(trip, row) {
+    return row && recordId(row.id) && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
+      (row.ownerId == null || (recordId(row.ownerId) && String(row.ownerId) === String(trip.ownerId))) &&
+      (row.tripId == null || (recordId(row.tripId) && String(row.tripId) === String(trip.id)));
+  }
+  function displayable(trip,p) { return inTrip(trip,p) && typeof p.name === 'string' && p.name.trim(); }
+  function places(c) { return savedRows(c).filter(p=>displayable(c.trip,p)); }
   function uniquePlace(c,id) {
-    if (id == null) return null;
-    // A second row with an invalid display name still makes the stored ID ambiguous.
+    if (!recordId(id)) return null;
+    // Count all collisions, even with an invalid, retired or foreign row.
     var rows=savedRows(c).filter(item=>item && item.id != null && String(item.id)===String(id));
-    return rows.length===1 && displayable(rows[0]) ? rows[0] : null;
+    return rows.length===1 && displayable(c.trip,rows[0]) ? rows[0] : null;
   }
   function label(p) { return window.TravelMatePlaceLabels ? window.TravelMatePlaceLabels.category(p.category,'מקום') : String(p.category || 'מקום'); }
   function localPhoto(value) {
@@ -207,7 +220,7 @@
     return [pending,trip].every(row=>{
       const linked=oneRecord(row,'savedPlaces',place.id);
       return sameRecord(linked,place) && sameRecord(relationship(row,linked).activity,activity) &&
-        row.savedPlaces.filter(p=>p.linkedActivityId!=null && String(p.linkedActivityId)===String(activity.id)).length===1;
+        row.savedPlaces.filter(p=>p && p.linkedActivityId!=null && String(p.linkedActivityId)===String(activity.id)).length===1;
     });
   }
   async function openPlacement(scope, placeId, trigger, from) {
@@ -255,6 +268,7 @@
   var savedRead=null;
   async function openWithLinks(scope,id,trigger,placeId,cloud) {
     if(savedRead?.trigger===trigger && savedRead.current())return;
+    const original=id==='11' ? uniquePlace(scope,placeId) : null;
     const guard=itemGuard(scope), route=location.href, lineage=cloud.currentSessionLease?.()?.lineage;
     const request={trigger,current:()=>savedRead===request && guard() && location.href===route &&
       trigger.isConnected && window.TravelMateCloud===cloud && cloud.currentSessionLease?.()?.lineage===lineage};
@@ -272,6 +286,12 @@
           latest.trip.cloudUpdatedAt!==scope.trip.cloudUpdatedAt || latest.trip.updatedAt!==scope.trip.updatedAt ||
           latest.trip.syncMutationId!==scope.trip.syncMutationId) {
         announce('הטיול השתנה. פתחו שוב את המקומות.');return;
+      }
+      if (id==='11') {
+        const refreshed=uniquePlace(latest,placeId);
+        if (!original || !refreshed || !Object.keys(original).every(k=>sameRecord(original[k],refreshed[k]))) {
+          announce('המקום השתנה. בחרו אותו שוב מהרשימה.');return;
+        }
       }
       open(id,trigger,placeId,true);
       if(!confirmed && root && !disposed)announce('לא ניתן לאמת את השיבוצים כרגע. ייתכן שחלק מהמידע חסר.');
@@ -488,11 +508,17 @@
   }
   function relationship(trip, place) {
     var id=String(place.id), link=place.linkedActivityId;
-    var activities=trip.activities || [];
-    var references=activities.filter(function(item){return item.savedPlaceId!=null && String(item.savedPlaceId)===id;});
-    var linked=link==null || link==='' ? [] : activities.filter(function(item){return String(item.id)===String(link);});
-    if ((link!=null && link!=='' && (linked.length!==1 || references.length!==1 || linked[0]!==references[0])) ||
-        (references.length && linked.length!==1) || activities.some(item=>item.linkedHotelId!=null && String(item.linkedHotelId)===id)) {
+    if (!inTrip(trip,place) || (trip.activities != null && !Array.isArray(trip.activities)))
+      return {protected:true,scheduled:null};
+    var activities=(trip.activities || []).filter(Boolean);
+    var references=activities.filter(item=>item.savedPlaceId!=null && String(item.savedPlaceId)===id);
+    var hasLink=link!=null && link!=='';
+    var linked=hasLink ? activities.filter(item=>String(item.id)===String(link)) : [];
+    var shared=hasLink && (trip.savedPlaces||[]).some(item=>item && String(item.id)!==id &&
+      item.linkedActivityId!=null && String(item.linkedActivityId)===String(link));
+    if (shared || (hasLink && (!recordId(link) || linked.length!==1 || !inTrip(trip,linked[0]) ||
+        references.length!==1 || linked[0]!==references[0])) ||
+        (references.length && !hasLink) || activities.some(item=>item.linkedHotelId!=null && String(item.linkedHotelId)===id)) {
       return {protected:true, scheduled:place.date?place:null};
     }
     return {activity:linked[0],scheduled:linked[0] || (place.date?place:null)};
@@ -506,8 +532,8 @@
     };
   }
   function oneRecord(trip, field, id) {
-    var found=(trip[field]||[]).filter(item=>String(item.id)===String(id));
-    if(found.length>1)throw Error('PLACE_CHANGED');
+    var found=(trip[field]||[]).filter(item=>item && String(item.id)===String(id));
+    if(!recordId(id) || found.length>1 || (found.length && !inTrip(trip,found[0])))throw Error('PLACE_CHANGED');
     return found[0] || null;
   }
   function sameRecord(a,b){return JSON.stringify(a)===JSON.stringify(b);}
@@ -521,7 +547,8 @@
       if(!changes.length)return false;
       for(var change of changes){
         var rows=draft[change.field] || (draft[change.field]=[]);
-        var index=rows.findIndex(item=>String(item.id)===String(change.id));
+        var index=rows.findIndex(item=>item && String(item.id)===String(change.id));
+        if (change.after===null && index<0) throw Error('PLACE_CHANGED');
         if(change.index===undefined)change.index=index;
         if(change.after===null)rows.splice(index,1);
         else if(index<0)rows.splice(change.index<0?rows.length:change.index,0,change.after);
@@ -626,7 +653,7 @@
       delete saved.date;
       delete saved.time;
       return [recordChange('savedPlaces',place,saved),recordChange('activities',null,activity)];
-    },lineage).then(receipt=>({...receipt,activityId:context()?.trip.savedPlaces.find(item=>String(item.id)===String(place.id))?.linkedActivityId}));
+    },lineage).then(receipt=>({...receipt,activityId:uniquePlace(context(),place.id)?.linkedActivityId}));
   }
   function changeSavedRow(scope, place, remove, control, onChange) {
     var guard=itemGuard(scope), link=relationship(scope.trip,place);
@@ -645,7 +672,7 @@
     }
     function verifySingleForwardLink(before) {
       var activityId=link.activity?.id;
-      if(activityId!=null && (before.savedPlaces||[]).some(row=>String(row.id)!==String(place.id) &&
+      if(activityId!=null && (before.savedPlaces||[]).some(row=>row && String(row.id)!==String(place.id) &&
           String(row.linkedActivityId)===String(activityId)))throw Error('PLACE_CHANGED');
     }
     control.disabled=true;
@@ -743,11 +770,12 @@
       const api=window.TravelMateActivityPresentation;
       return api?.calendarRecord(current.activity?'activity':'place',latest.trip.id,current.scheduled);
     };
-    if(state.scheduled && !state.protected){
-      var exportControl=window.TravelMateActivityPresentation?.singleCalendarControl(container,getPlace,itemGuard(c));
+    var api=window.TravelMateActivityPresentation;
+    if(state.scheduled && !state.protected && api?.calendarRecord && api.singleCalendarControl){
+      const displayed=api.calendarRecord(state.activity?'activity':'place',c.trip.id,state.scheduled);
+      var exportControl=api.singleCalendarControl(container,getPlace,itemGuard(c),displayed);
       if(exportControl)exportControl.dataset.p40Key='ics:'+p.id;
     }
-    var api=window.TravelMateActivityPresentation;
     var isLegacy=Boolean(api?.legacyScheduledPlace?.(c.trip,p.id));
     if(activityId!=null || isLegacy) {
       var visit=button('פתיחה בתוכנית',async function(trigger){
@@ -814,10 +842,14 @@
   function row(p,c) {
     var state=relationship(c.trip,p), scheduled=state.scheduled, ambiguous=!uniquePlace(c,p.id);
     var article = el('article','p40-place'); article.dataset.p40PlaceId = String(p.id);
+    var rendered = JSON.stringify(p);
     var b = button('',function(n){
+      var live=context(), latest=uniquePlace(live,p.id);
+      if (!same(c,live) || !latest || JSON.stringify(latest)!==rendered) {
+        announce('המקום השתנה. בחרו אותו שוב מהרשימה.');return;
+      }
       if (draftPicker) {
-        var latest=uniquePlace(context(),p.id);
-        if (latest && draftPicker.select(latest)) history.back();
+        if (draftPicker.select(latest)) history.back();
       } else open('11',n,p.id);
     },'p40-place-open'); b.dataset.p40Key = 'place-'+p.id;
     b.disabled=ambiguous;
@@ -859,11 +891,11 @@
   }
   function resultList(body) { var list = el('section','p40-results'); list.dataset.p40Results = ''; list.setAttribute('aria-label','מקומות שמורים בטיול'); body.append(list); }
   function matchingProviderPlaces(trip,place) {
-    return (trip.savedPlaces||[]).filter(item=>
+    return (trip.savedPlaces||[]).filter(item=>item && (
       place.providerIds.some(id=>item.sourceId===id || item.id===id ||
         (Array.isArray(item.providerIds) && item.providerIds.includes(id))) ||
       Boolean(place.wikidata && (item.wikidata===place.wikidata ||
-        item.sourceId==='wikidata:'+place.wikidata || item.id==='wikidata:'+place.wikidata)));
+        item.sourceId==='wikidata:'+place.wikidata || item.id==='wikidata:'+place.wikidata))));
   }
   async function authorizeProviderWrite(scope,guard) {
     var cloud=window.TravelMateCloud, lease=cloud?.currentSessionLease?.(), route=location.href;
@@ -883,7 +915,7 @@
     var proof=authorized || await authorizeProviderWrite(live,guard);
     return savePlaceChanges(proof.scope,proof.current,function(before){
       var peers=matchingProviderPlaces(before,place);
-      if (peers.length>1) throw Error('PLACE_CHANGED');
+      if (peers.length>1 || (peers.length && !uniquePlace({trip:before},peers[0].id))) throw Error('PLACE_CHANGED');
       if (peers.length) return [];
       var record={...place,providerIds:[...place.providerIds],id:place.sourceId};
       if (oneRecord(before,'savedPlaces',record.id)) throw Error('PLACE_CHANGED');
@@ -916,7 +948,11 @@
         }
       });
       row.dataset.p40ProviderId=place.sourceId;
-      if (matchingProviderPlaces(context().trip,place).length) { save.disabled=true; save.textContent='נשמר'; }
+      var current=context(), peers=matchingProviderPlaces(current.trip,place);
+      if (peers.length) {
+        save.disabled=true;
+        save.textContent=peers.length===1 && uniquePlace(current,peers[0].id) ? 'נשמר' : 'לא ניתן לאמת שמירה';
+      }
       if (screen === '56') {
         var detailsButton = button('',function(control){
           if (resultCurrent()) openProviderDetails(scope,place,batch,control);
@@ -1092,7 +1128,8 @@
       if (disposed || screen !== '11' || selectedId !== id || version !== placeViewVersion ||
           document.body.dataset.tripView !== 'places' || cloud !== window.TravelMateCloud ||
           source !== window.TravelMateNext25Source || !same(scope, current)) return null;
-      return publicRecord(uniquePlace(current, id));
+      var live=publicRecord(uniquePlace(current, id));
+      return sameRecord(live,publicPlace) ? live : null;
     }
     function restoreFocus() {
       if (readPlace()) root?.querySelector('[data-p40-public-place-share]')?.focus();
@@ -1143,10 +1180,11 @@
     function paint(){
       var trip=context()?.trip;
       var peers=trip ? matchingProviderPlaces(trip,place) : [];
-      control.disabled=!trip || !window.TravelMateTripStore?.updateTrip || peers.length>1 ||
+      var unresolved=peers.length>1 || (peers.length===1 && !uniquePlace({trip},peers[0].id));
+      control.disabled=!trip || !window.TravelMateTripStore?.updateTrip || unresolved ||
         (peers.length===1 && relationship(trip,peers[0]).protected);
-      control.setAttribute('aria-pressed',String(peers.length===1));
-      control.textContent=peers.length===1?'הסרה מהמקומות השמורים':'שמירת המקום';
+      control.setAttribute('aria-pressed',String(!unresolved && peers.length===1));
+      control.textContent=unresolved?'לא ניתן לאמת שמירה':peers.length===1?'הסרה מהמקומות השמורים':'שמירת המקום';
       control.prepend(icon('heart'));
     }
     control.dataset.p40ProviderSave='';
