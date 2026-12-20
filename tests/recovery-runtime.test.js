@@ -52,7 +52,7 @@ function expenseHarness(){
   });
   context.receiptService.setAdapters({
     upload(blob,expenseId){
-      uploads.push({blob,expenseId,actor:actor.userId});
+      uploads.push({blob,expenseId,actor:active.userId});
       entered.resolve();
       return upload.promise;
     },
