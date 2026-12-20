@@ -449,8 +449,10 @@
     function current() {
       if (lease !== budgetLease || reader !== window.TravelMateBudgetRead || document.body?.dataset.tripView !== 'budget' ||
           route !== location.pathname + location.search || !reader.same(scope, reader.context())) return false;
-      var live = reader.snapshot();
-      return reader.same(scope, live) && (live.localCurrency || live.currency) === code;
+      // Identity belongs to the route context. A presentation may contain only a currency.
+      var live = reader.snapshot(), latest = reader.context();
+      return reader.same(scope, latest) && (latest.authority == null || latest.authority === 'available') &&
+        (live?.localCurrency || live?.currency) === code;
     }
     return loadCanonicalRate({
       scope: JSON.stringify([lease, scope.ownerId, scope.userId, scope.tripId, scope.epoch, scope.generation, route, code]),

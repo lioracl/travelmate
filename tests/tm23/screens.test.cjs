@@ -1057,3 +1057,16 @@ test('D5 • closing after an acknowledged photo cannot let a replaced session r
  h.ui.notify=()=>{h.env.atob=()=>JSON.stringify({sub:'A',session_id:'other',exp:4102444800});};
  await h.submit();assert.deepEqual(h.calls,['photo']);assert.equal(h.events.length,1);assert.equal(h.timers.size,0);
 });
+
+test('Z1 adaptive Home and personal summary both skip impossible days and deletion-pending rows',()=>{
+  const h=dashboard19();
+  const bad={ownerId:'A',name:'hidden',id:'bad',start:'2028-02-30',end:'2028-03-05'};
+  const deleted={ownerId:'A',name:'removed',id:'pending',deletePending:true,start:'2028-02-29',end:'2028-03-04'};
+  const valid={ownerId:'A',name:'good',id:'ok',start:'2028-03-02',end:'2028-03-04'};
+  const rows=[bad,deleted,valid];
+  const summary=()=>h.env.adaptiveHomeContext(rows,new h.env.Date());
+  assert.equal(summary().trip.id,'ok');
+  assert.equal(summary().type,'upcoming');
+  h.env.renderedTrips=new Map(rows.map(x=>[x.id,x]));
+  assert.equal(h.summary().nextTrip,valid.name);
+});

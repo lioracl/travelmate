@@ -805,6 +805,40 @@
     if (end && today > end) return { active: false, label: 'הטיול הסתיים', icon: 'fa-box-archive' };
     return { active: true, label: 'מתרחש עכשיו', icon: 'fa-location-dot', now: true };
   }
+  function personalHomeSummary(owned,actor,visible) {
+    const summary={nextTrip:'—',todayActivities:'—'};
+    if(!visible || !actor)return summary;
+    const now=new Date(), today=localDateString(now);
+    const active=row=>row && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending;
+    const eligible=owned.filter(trip=>active(trip) && trip.ownerId===actor);
+    const current=adaptiveHomeContext(eligible,now);
+    // An active trip and a future one can coexist. Use the same arrival ordering in both views.
+    const future=current.type==='current'?adaptiveHomeContext(eligible.filter(t=>t.start>today),now):current;
+    if(future.type==='upcoming')summary.nextTrip=future.trip.name || future.trip.city || future.trip.country || '—';
+    if(current.type==='current'){
+      const trip=current.trip, rows=trip.activities;
+      // A reduced projection is not evidence of an empty itinerary.
+      if(!Array.isArray(rows))return summary;
+      if(trip.days!=null){
+        // adaptiveHomeContext admits canonical dates only. Count calendar days without DST shifts.
+        const offset=(Date.parse(today+'T00:00:00Z')-Date.parse(trip.start+'T00:00:00Z'))/86400000;
+        if(!Number.isSafeInteger(offset) || offset<0)return summary;
+        if(!['number','string'].includes(typeof trip.days) || !/^[1-9]\d*$/.test(String(trip.days)) ||
+          !Number.isSafeInteger(Number(trip.days)) || offset>=Number(trip.days))return summary;
+      }
+      const counts=new Map();
+      for(const row of rows){
+        const id=String(row?.id??'').trim();
+        counts.set(id,(counts.get(id)||0)+1);
+      }
+      summary.todayActivities=rows.filter(row=>active(row) && row.date===today &&
+        ['string','number'].includes(typeof row.id) && String(row.id).trim()===String(row.id) &&
+        String(row.id)!=='' && counts.get(String(row.id))===1 && (row.ownerId==null || row.ownerId===actor) &&
+        (row.tripId==null || (['string','number'].includes(typeof row.tripId) && String(row.tripId)===String(trip.id)))).length;
+    }
+    return summary;
+  }
+
   function readStaticActivity() { try { return JSON.parse(localStorage.getItem(staticActivityKey) || '{}'); } catch (error) { return {}; } }
   function writeStaticActivity(value) { localStorage.setItem(staticActivityKey, JSON.stringify(value)); }
 
@@ -1409,41 +1443,12 @@
 
   function adaptiveHomeContext(trips,now) {
     var shared = window.TravelMateUserProfile;
-    if (shared && typeof shared.selectHomeContext === 'function') return shared.selectHomeContext(trips || [], now || new Date());
-    return { type: 'empty', trip: null };
-  }
-
-  function personalHomeSummary(owned,actor,visible) {
-    const summary={nextTrip:'—',todayActivities:'—'};
-    if(!visible || !actor)return summary;
-    const now=new Date(), today=localDateString(now);
-    const active=row=>row && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending;
-    const eligible=owned.filter(trip=>active(trip) && trip.ownerId===actor &&
-      homeDateTime(trip.start)<=homeDateTime(trip.end));
-    const current=adaptiveHomeContext(eligible,now);
-    // An active trip and a future one can coexist. Use the same arrival ordering in both views.
-    const future=current.type==='current'?adaptiveHomeContext(eligible.filter(t=>t.start>today),now):current;
-    if(future.type==='upcoming')summary.nextTrip=future.trip.name || future.trip.city || future.trip.country || '—';
-    if(current.type==='current'){
-      const trip=current.trip, rows=trip.activities;
-      // A reduced projection is not evidence of an empty itinerary.
-      if(!Array.isArray(rows))return summary;
-      if(trip.days!=null){
-        const offset=(homeDateTime(today)-homeDateTime(trip.start))/86400000;
-        if(!['number','string'].includes(typeof trip.days) || !/^[1-9]\d*$/.test(String(trip.days)) ||
-          !Number.isSafeInteger(Number(trip.days)) || offset>=Number(trip.days))return summary;
-      }
-      const counts=new Map();
-      for(const row of rows){
-        const id=String(row?.id??'').trim();
-        counts.set(id,(counts.get(id)||0)+1);
-      }
-      summary.todayActivities=rows.filter(row=>active(row) && row.date===today &&
-        ['string','number'].includes(typeof row.id) && String(row.id).trim()===String(row.id) &&
-        String(row.id)!=='' && counts.get(String(row.id))===1 && (row.ownerId==null || row.ownerId===actor) &&
-        (row.tripId==null || (['string','number'].includes(typeof row.tripId) && String(row.tripId)===String(trip.id)))).length;
+    if (shared && typeof shared.selectHomeContext === 'function') {
+      const eligible=(Array.isArray(trips)?trips:[]).filter(trip=>trip && !trip.deleted && !trip.deletedAt &&
+        !trip.deleted_at && !trip.deletePending && homeDateTime(trip.start)<=homeDateTime(trip.end));
+      return shared.selectHomeContext(eligible, now || new Date());
     }
-    return summary;
+    return { type: 'empty', trip: null };
   }
 
   function renderAdaptiveHome(trips) {
