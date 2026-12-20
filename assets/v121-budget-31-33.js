@@ -386,6 +386,12 @@
     var amount=control('input','fxAmount','סכום במטבע המקור','number');amount.input.min='0';amount.input.step='any';amount.input.inputMode='decimal';amount.input.placeholder='0.00';box.append(amount.field);
     var from=control('select','fxFrom','מטבע מקור'), direction=control('select','direction','כיוון ההמרה');
     var own='ILS', optionSignature='';
+    // Price availability can change mid-calculation. Keep the choices, never an old rate.
+    const sessionCodes=new Set();
+    function optionsFor(latest) {
+      for(const code of codes(latest))sessionCodes.add(code);
+      return Array.from(sessionCodes);
+    }
     box.append(from.field,direction.field);
     function fillDirections(latest, preferred) {
       var origin=from.input.value, local=latest.localCurrency;
@@ -393,24 +399,26 @@
       option(direction.input,'','בחירת כיוון ההמרה');
       direction.input.disabled=!origin;
       if(!origin)return;
-      var available=codes(latest).map(function (target) { return origin+':'+target; });
+      var available=optionsFor(latest).map(function (target) { return origin+':'+target; });
       var reverse=origin===local ? own+':'+local : origin===own ? local+':'+own : '';
       if(local && local!==own && reverse)available.push(reverse);
       available.forEach(function (pair) { option(direction.input,pair,pair.replace(':',' → ')); });
       var defaultPair=local && origin+':'+(origin===own?(local!==own ? local : 'EUR'):own);
-      direction.input.value=available.includes(preferred)?preferred:available.includes(defaultPair)?defaultPair:'';
+      direction.input.value=preferred==null ? (available.includes(defaultPair)?defaultPair:'') :
+        (available.includes(preferred)?preferred:'');
     }
     function refreshChoices(latest) {
-      var choices=codes(latest);
+      var choices=optionsFor(latest);
       var signature=[latest.localCurrency,...choices].join(':');
       if(optionSignature===signature)return;
+      const initial=!optionSignature;
       optionSignature=signature;
       var origin=from.input.value, pair=direction.input.value;
       from.input.replaceChildren();
       option(from.input,'','בחירת מטבע מקור');
       choices.forEach(function (code) { option(from.input,code); });
-      from.input.value=choices.includes(origin)?origin:latest.localCurrency || '';
-      fillDirections(latest,pair);
+      from.input.value=initial ? latest.localCurrency || '' : (choices.includes(origin)?origin:'');
+      fillDirections(latest,initial?undefined:pair);
     }
     var result=el('output','b40-result');result.setAttribute('aria-live','polite');result.append(el('small','','תוצאת ההמרה'),el('strong','','ממתין לסכום'));box.append(result);
     var unitRate=el('bdi','b40-unit-rate');unitRate.dir='ltr';result.append(unitRate);
@@ -420,7 +428,7 @@
       refreshChoices(m);
       var selected=direction.input.value.split(':'), raw=amount.input.value.trim(), value=raw===''?null:Number(raw);
       pairLabel.textContent=selected.length===2 ? selected.join(' ↔ ') : 'המרת מטבע';
-      swap.disabled=selected.length!==2 || selected[0]===selected[1] || !codes(m).includes(selected[1]);
+      swap.disabled=selected.length!==2 || selected[0]===selected[1] || !sessionCodes.has(selected[1]);
       locationNote.hidden=Boolean(m.localCurrency);
       var rate=m.quote || m.fxEstimate;
       var invalid = amount.input.validity.badInput || (value !== null && (!Number.isFinite(value) || value < 0));
@@ -449,7 +457,7 @@
     }
     var swap=button('היפוך מטבעות',function(){
       var latest=current(), selected=direction.input.value.split(':');
-      if(!latest || selected.length!==2 || !codes(latest).includes(selected[1]))return;
+      if(!latest || selected.length!==2 || !selected.every(code=>sessionCodes.has(code)))return;
       from.input.value=selected[1];
       fillDirections(latest,selected[1]+':'+selected[0]);
       calculate();
@@ -460,7 +468,7 @@
     amount.input.addEventListener('input',calculate,{signal:signal});
     from.input.addEventListener('change',function () {
       var latest=current();if(!latest)return;
-      fillDirections(latest,'');
+      fillDirections(latest);
       calculate();
     },{signal:signal});
     direction.input.addEventListener('change',function () {

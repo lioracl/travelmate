@@ -440,3 +440,69 @@ test('A2 review mirror duplicate with same first projection removes all actions 
   assert.match(b.slot.textContent,/לזהות/);
   assert.equal(b.server.writes.length,0);
 });
+
+for(const [from,to] of [['JPY','ILS'],['USD','JPY'],['JPY','JPY']])test('32 • transient quote loss must not silently reprice '+from+' as a different currency • '+to,async t=>{
+ const b=await openBudget(t,{row:{country:'Czechia'}});b.show('32');
+ b.fill({fxFrom:from,fxAmount:1200});await b.field('fxFrom').emit('change');
+ const pair=from+':'+to;
+ assert.ok(b.field('direction').children.some(x=>x.value===pair));
+ b.fill({direction:pair});await b.field('direction').emit('change');
+ const output=b.at('.b40-result');
+ assert.equal(output.dataset.quoteState,'ready');
+ b.setQuote({...quote,rates:{ILS:4,USD:2,CZK:25}});
+ await b.field('fxAmount').emit('input');
+ assert.equal(b.field('fxFrom').value,from);assert.equal(b.field('direction').value,pair);
+ assert.equal(b.field('fxAmount').value,'1200');
+ assert.ok(b.field('direction').children.some(x=>x.value===pair));
+ assert.ok(b.field('fxFrom').children.some(x=>x.value===from));
+ assert.equal(output.dataset.quoteState,from===to?'ready':'unavailable');
+ assert.doesNotMatch(output.textContent,/1 CZK =|1 USD = 2 ILS/);
+ b.setQuote(quote);await b.field('fxAmount').emit('input');
+ assert.equal(output.dataset.quoteState,'ready');assert.equal(b.field('direction').value,pair);
+ assert.ok(output.textContent.includes('1 '+from+' = '));assert.equal(b.server.writes.length,0);
+});
+test('32 • dropping a quote between display and swap must not turn the swap into a conversion to another currency',async t=>{
+ const b=await openBudget(t,{row:{country:'Czechia'}});b.show('32');
+ b.fill({fxFrom:'JPY',fxAmount:1600});await b.field('fxFrom').emit('change');
+ assert.equal(b.field('direction').value,'JPY:ILS');
+ const swap=b.slot.querySelectorAll('button').find(n=>n.textContent.includes('היפוך מטבעות'));
+ b.setQuote(null);await swap.emit('click');
+ assert.equal(b.field('fxFrom').value,'ILS');assert.equal(b.field('direction').value,'ILS:JPY');
+ assert.equal(b.at('.b40-result').dataset.quoteState,'unavailable');
+ assert.equal(b.server.writes.length,0);
+});
+test('32 • initial CZK → ILS choice remains until the user changes it, clearing the pair is respected',async t=>{
+ const b=await openBudget(t,{row:{country:'Czechia'}});b.show('32');
+ assert.equal(b.field('fxFrom').value,'CZK');assert.equal(b.field('direction').value,'CZK:ILS');
+ b.fill({fxAmount:70,direction:''});await b.field('direction').emit('change');
+ b.setQuote(null);await b.field('fxAmount').emit('input');
+ assert.equal(b.field('direction').value,'');assert.equal(b.at('.b40-result').dataset.quoteState,'unavailable');
+ assert.equal(b.server.writes.length,0);
+});
+
+test('32 • live conversion keeps a selected pair on refresh, honors zero, takes a replacement quote and clears on revocation',async t=>{
+ const b=await openBudget(t,{row:{country:'Czechia'}});b.show('32');
+ b.fill({fxFrom:'JPY',fxAmount:160});await b.field('fxFrom').emit('change');
+ const output=b.at('.b40-result');
+ assert.match(output.textContent,/1 JPY = 0\.025 ILS/);
+ b.setQuote(null);b.ui.refresh();await settle();
+ assert.equal(b.field('fxFrom').value,'JPY');assert.equal(b.field('direction').value,'JPY:ILS');
+ assert.equal(output.dataset.quoteState,'unavailable');assert.doesNotMatch(output.textContent,/0\.025/);
+ b.fill({fxAmount:0});await b.field('fxAmount').emit('input');
+ assert.equal(output.dataset.quoteState,'ready');assert.equal(output.querySelector('bdi').hidden,true);
+ b.fill({fxAmount:160});
+ b.setQuote({...quote,rates:{...quote.rates,JPY:80}});b.ui.refresh();await settle();
+ assert.equal(output.dataset.quoteState,'ready');assert.match(output.textContent,/1 JPY = 0\.05 ILS/);
+ b.win.TravelMateCloud={...b.cloud,budgetProjectionState:()=> 'unavailable'};b.ui.refresh();await settle();
+ assert.ok(!b.field('fxAmount'));assert.doesNotMatch(b.slot.textContent,/0\.05|JPY/);assert.equal(b.server.writes.length,0);
+});
+test('32 • without an identified local currency the owner selects a pair explicitly, even after prices change',async t=>{
+ const b=await openBudget(t,{row:{country:'not a real destination'}});b.show('32');
+ assert.equal(b.field('fxFrom').value,'');assert.equal(b.field('direction').value,'');
+ b.fill({fxFrom:'USD',fxAmount:4});await b.field('fxFrom').emit('change');
+ b.fill({direction:'USD:JPY'});await b.field('direction').emit('change');
+ b.setQuote(null);b.ui.refresh();await settle();
+ assert.equal(b.field('fxFrom').value,'USD');assert.equal(b.field('direction').value,'USD:JPY');
+ assert.equal(b.at('.b40-result').dataset.quoteState,'unavailable');
+ assert.equal(b.server.writes.length,0);
+});
