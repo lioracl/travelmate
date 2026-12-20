@@ -223,10 +223,11 @@ test('a debounced queue snapshots nested trip data before later live-trip mutati
     if (name === 'wp_a_save_trip') writeSeen.resolve();
     return result;
   };
-  await c.cloud.queueTripSave(draft, 0);
+  const admission = c.cloud.queueTripSave(draft, 0);
   draft.city = 'After';
   draft.activities[0].title = 'After';
   draft.activities.push({id:'two',title:'After'});
+  await admission;
   await writeSeen.promise;
   const persisted = c.server.get(draft.id,'A').doc;
   assert.equal(persisted.city, 'Before');
@@ -235,7 +236,7 @@ test('a debounced queue snapshots nested trip data before later live-trip mutati
 });
 
 test('different trips save concurrently and a failure does not block the next same-trip save', {timeout:3500}, async t => {
-  const c = await runtime(t, ledger([]));
+  const c = await runtime(t, ledger([]), {observeSaveChains:true});
   const firstRpc = pause();
   const secondAAdmitted = deferred();
   const writes = [];
@@ -276,22 +277,23 @@ test('different trips save concurrently and a failure does not block the next sa
     assert.equal(after.saved,true);
     assert.deepEqual(writes,['A1','B1','A2','A3']);
     assert.equal(c.server.get('first-trip').doc.city,'A3');
+    assert.equal(c.win.readSaveChainCount(),0);
   } finally {
     firstRpc.resume();
   }
 });
 
-test('offline edit survives a fresh runtime and synchronizes once on reconnect', async t => {
+test('offline edit survives a fresh runtime and synchronizes once on reconnect', {timeout:3500}, async t => {
   const doc = trip('restart-trip','A');
   const c = await runtime(t,ledger([doc]));
   const row = await c.cloud.getTrip(doc.id,'A');
   c.nav.onLine = false;
   const changed = structuredClone(row);
   changed.activities[0].note = 'Offline edit';
-  const pending = await c.store.saveTripFields(changed,row,['activities'],{
-    userId:'A',generation:c.cloud.currentIdentityGeneration(),delay:90000
-  });
-  assert.equal(pending.syncStatus,'pending');
+  await assert.rejects(c.cloud.saveTrip(changed,'A'), {code:'OFFLINE'});
+  const pending = c.disk(doc.id);
+  assert.equal(pending.syncStatus,'failed');
+  assert.equal(c.server.calls.filter(call=>call.name==='wp_a_save_trip').length,1);
   assert.ok(pending.syncMutationId);
   assert.equal(c.server.writes.length,0);
   assert.deepEqual(c.disk(doc.id),c.backup(doc.id));
@@ -304,14 +306,19 @@ test('offline edit survives a fresh runtime and synchronizes once on reconnect',
     if (name === 'wp_a_save_trip') { fresh.state.intercept = null; await gate.wait(); }
     return result;
   };
+  const restored = Promise.withResolvers();
+  restored.promise.catch(() => {});
+  fresh.win.addEventListener('travelmate:sync-restored', restored.resolve);
+  fresh.win.addEventListener('travelmate:sync-error', event=>restored.reject(event.detail));
   fresh.nav.onLine = true;
-  const syncing = fresh.cloud.syncLocalTrips();
-  await gate.started;
+  fresh.win.dispatchEvent({type:'online'});
+  const synced = restored.promise.then(()=>'completed');
   try {
+    assert.equal(await Promise.race([gate.started.then(()=>'at write'),synced]),'at write');
     assert.equal(fresh.disk(doc.id).syncStatus,'pending');
     assert.deepEqual(c.server.writes.map(x=>x.mutation),[pending.syncMutationId]);
   } finally { gate.resume(); }
-  await syncing;
+  await restored.promise;
   assert.equal(fresh.disk(doc.id).activities[0].note,'Offline edit');
   assert.equal(fresh.disk(doc.id).syncStatus,'synced');
   assert.deepEqual(fresh.disk(doc.id),fresh.backup(doc.id));
@@ -326,9 +333,13 @@ test('an older Realtime update cannot overwrite a newer local revision', async t
   const c = await runtime(t,server);
   await c.cloud.syncLocalTrips();
   const local = c.disk(doc.id,'B');
-  const feed = await itineraryFeed(c,doc,()=>assert.fail('stale row must not be delivered'));
+  const updates = [];
+  const feed = await itineraryFeed(c,doc,row=>updates.push(row));
   server.set(doc,6);
+  const callStart = server.calls.length;
   try { await feed.signal(); } finally { feed.close(); }
+  assert.ok(server.calls.slice(callStart).some(call=>call.name==='wp_a_trip_rows'));
+  assert.deepEqual(updates,[]);
   assert.equal(local.cloudRevision,7);
   assert.deepEqual(c.disk(doc.id,'B'),local);
   assert.deepEqual(c.backup(doc.id,'B','A'),local);

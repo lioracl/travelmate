@@ -81,7 +81,7 @@ test('explicit Mate duration is capped by the next fixed commitment',()=>{
 
 test('Mate reuses Places contextual-nearby and never requests GPS directly',()=>{
   const assistant=read('assets/ai-assistant.js'),nearby=read('assets/nearby.js'),app=read('assets/app.js');
-  assert.match(app,/assistant:\{styles:\['smart-hub\.css'\],scripts:\['settings-preferences\.js','voice-providers\.js','mate-voice\.js','trip-context\.js','ai-assistant\.js','smart-hub\.js'\]\}/);
+  assert.match(app,/assistant:\{styles:\['ai-assistant\.css','smart-hub\.css'\],scripts:\['settings-preferences\.js','voice-providers\.js','mate-voice\.js','trip-context\.js','ai-assistant\.js','smart-hub\.js'\]\}/);
   assert.match(assistant,/parseMateNearbyIntent\(content\)/);
   assert.match(assistant,/features\.load\('places'\)/);
   assert.match(assistant,/navigation\.open\('places'\)/);
@@ -94,13 +94,16 @@ test('Mate reuses Places contextual-nearby and never requests GPS directly',()=>
 test('local nearby action returns before the normal Gemini path',()=>{
   const assistant=read('assets/ai-assistant.js');
   const sendStart=assistant.indexOf('async function sendMessage');
-  const invoke=assistant.indexOf('var result = await invokeAssistant(client, state.messages.slice(-12));',sendStart);
+  const invoke=assistant.indexOf('var result = await invokeAssistant(client, state.messages.slice(-12), null, session, requestContext);',sendStart);
   const localBranch=assistant.indexOf('if (nearbyAction)',sendStart);
-  const localReturn=assistant.indexOf('return;',localBranch);
+  const branchEnd=assistant.indexOf("    setBusy(true); setStatus('חושב על התשובה",localBranch);
+  const localReturn=assistant.lastIndexOf('return;',branchEnd);
+  assert.ok(branchEnd>localReturn);
+  assert.match(assistant.slice(localBranch,branchEnd),/await openContextualNearby\(nearbyAction\);[\s\S]*?finally \{ finishMessage\(\); \}\s*return;\s*\}$/m);
   assert.ok(sendStart>=0&&localBranch>sendStart&&localReturn>localBranch&&invoke>localReturn);
   assert.match(assistant,/המיקום יתבקש רק דרך מסך ההסכמה הקיים/);
   assert.match(assistant,/שום מקום לא יישמר או יתווסף לתוכנית אוטומטית/);
-  assert.match(assistant,/invokeAssistant\(client, state\.messages\.slice\(-12\)\)/);
+  assert.match(assistant,/invokeAssistant\(client, state\.messages\.slice\(-12\), null, session, requestContext\)/);
 });
 
 test('Mate requests Mini Route only from explicit nearby route language',()=>{

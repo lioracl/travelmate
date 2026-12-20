@@ -129,7 +129,15 @@ async function runtime(t,server=ledger(),options={}) {
   win.window=win;
   const ctx=vm.createContext(win);
   function load(rel){vm.runInContext(read(rel),ctx,{filename:rel});}
-  load('assets/cloud-sync.js');
+  if(options.observeSaveChains){
+    const cloudSource=read('assets/cloud-sync.js');
+    const exportMarker='  window.TravelMateCloud = {';
+    assert.equal(cloudSource.split(exportMarker).length,2);
+    vm.runInContext(cloudSource.replace(exportMarker,
+      '  window.readSaveChainCount = function () { return saveChains.size; };\n'+exportMarker),ctx,{filename:'assets/cloud-sync.js'});
+  } else {
+    load('assets/cloud-sync.js');
+  }
   load('assets/trip-store.js');
   const cloud=win.TravelMateCloud, store=win.TravelMateTripStore;
   await cloud.onAuthChange((_,__,projection)=>delivered?.resolve(projection));

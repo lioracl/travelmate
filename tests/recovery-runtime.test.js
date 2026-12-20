@@ -40,6 +40,16 @@ test('deterministic receipt mock: failed receipt storage permits retry without p
   h.context.selectedReceiptFile=()=>null;await h.form.onsubmit(event);assert.equal(h.saves(),1);assert.equal(h.context.state.expenses.length,1);
 });
 test('expense validation rejects nonpositive and nonfinite amounts without persistence',async t=>{
+  let admitted=0;
+  for (const amount of ['0','-1','Infinity','bad']) {
+    const h=expenseHarness();
+    h.context.receiptService={saveExpense(){ admitted++; }};
+    h.form.amount.value=amount;
+    await h.form.onsubmit({preventDefault(){}});
+    assert.equal(h.context.state.expenses.length,0);
+    assert.equal(h.saves(),0);
+  }
+  assert.equal(admitted,0);
   const budget=await openBudget(t);
   const service=budget.service(), before=budget.disk(), backup=budget.backup();
   for(const amount of [0,-1,Infinity,Number('bad')]){
