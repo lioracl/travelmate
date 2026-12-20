@@ -169,10 +169,20 @@ async function overlappingStorage() {
   const trip={id:'synthetic',ownerId:'A',expenses:[{...receipt}]};
   const foreign={...trip,ownerId:'B',expenses:[]};
   const pending=deferred(), requests=[];
-  const from=client.storage.from;
-  client.storage.from=bucket=>({...from(bucket),download:async path=>{
-    requests.push({bucket,path});await pending.promise;return {data:payload};
-  }});
+  const from=client.storage.from, vaultObjects=new Map();
+  client.storage.from=bucket=>{
+    const storage=from(bucket);
+    return {...storage,upload:async(path,bytes,options)=>{
+      const result=await storage.upload(path,bytes,options);
+      if(!result.error)vaultObjects.set(path,bytes);
+      return result;
+    },download:async path=>{
+      // Receipts and encrypted vault files are different objects. The current
+      // uploader must read back the exact ciphertext before inserting metadata.
+      if(path===receipt.receiptPath){requests.push({bucket,path});await pending.promise;return {data:payload};}
+      return vaultObjects.has(path)?{data:vaultObjects.get(path)}:{error:{statusCode:404}};
+    }};
+  };
   cloud.getLocalTripsStrict=()=>[foreign,trip];
   const session=q.user, scope={userId:'A',trip};
   vm.runInContext(fs.readFileSync(path.join(sourceRoot,'assets/budget-expense-service.js'),'utf8'),ctx);
