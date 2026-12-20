@@ -815,7 +815,7 @@ function initTripPlacePlanner(){if(document.body.dataset.screenId==='06')return;
     try{
       for(var imageIndex=0;imageIndex<missing.length;imageIndex++){
         var place=missing[imageIndex],media=null;
-        try{media=await window.TravelMateNearby.resolveMedia({id:place.sourceId||place.id,name:place.name,lat:Number(place.lat),lon:Number(place.lon),category:place.category||'',type:place.type||'',source:place.source||'',wikidata:place.wikidata||'',wikipedia:place.wikipedia||place.wikipediaUrl||'',commons:place.commons||'',image:''})}catch(error){}
+        try{media=await window.TravelMateNearby.resolveMedia({id:place.sourceId||place.id,name:place.name,lat:place.lat,lon:place.lon,category:place.category||'',type:place.type||'',source:place.source||'',wikidata:place.wikidata||'',wikipedia:place.wikipedia||place.wikipediaUrl||'',commons:place.commons||'',image:''})}catch(error){}
         if(placesWritePending||placesBaseline!==baseBeforeLookup||!lookupScope.current())return false;
         mediaUpdates.push({place:place,media:media});
       }
