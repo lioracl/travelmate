@@ -29,7 +29,9 @@ test('secondary tools stay grouped under More while Settings is a separate sideb
   const more = html.match(/<details class="trip-sidebar-more"[\s\S]*?<\/details>/);
   assert.ok(more, 'More menu must exist');
   assert.match(more[0], /data-view="group"/);
-  assert.match(more[0], /data-view="memories"/);
+  assert.match(more[0], /data-a63-open="46"/); // Native Memories/Album launcher supersedes the legacy hash.
+  const presenter=read("assets/v121-screen-63.js");
+  assert.match(presenter,/launchers\.forEach\(launcher => launcher\.addEventListener\(\x27click\x27, \(\) => open\(launcher\)\)\)/);
   assert.match(more[0], /data-smart-hub-open/);
   assert.match(more[0], /data-about-open/);
   assert.doesNotMatch(more[0], /data-security-open|trip-archive/);

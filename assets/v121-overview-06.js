@@ -414,9 +414,16 @@
     toolElement('p','כל כלי הטיול — בהקשר הטיול הנבחר',hero);
     var list=toolElement('div','',stage);list.className='v121-tools51-list';
     var direct = function(selector) {
+      function admittedTarget() {
+        var matches=document.querySelectorAll(selector), target=matches.length===1?matches[0]:null;
+        return target?.isConnected && !target.disabled && target.getAttribute('aria-disabled')!=='true' ? target : null;
+      }
+      if (!admittedTarget()) return null;
       return function () {
+        var target=admittedTarget();
+        if (!target) {toolsStatus.textContent='הכלי אינו זמין כעת.';return;}
         closeTools(false,true);
-        try {document.querySelector(selector)?.click();}
+        try {if(target.isConnected && !target.disabled)target.click();}
         finally {history.closeOverlay('tools51');}
       };
     };

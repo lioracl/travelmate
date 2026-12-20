@@ -83,7 +83,7 @@ test('lazy secondary features use the static More menu instead of mutating prima
   const experience = read('assets/trip-experience.js');
   assert.match(custom, /trip-sidebar-more/);
   assert.match(custom, /data-view="group"/);
-  assert.match(custom, /data-view="memories"/);
+  assert.match(custom, /data-a63-open="46"/);
   assert.doesNotMatch(collaboration, /querySelector\('\.sidebar nav'\)/);
   assert.doesNotMatch(experience, /querySelector\('\.sidebar nav'\)/);
 });
