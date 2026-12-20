@@ -2,6 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+const vm=require('node:vm');
 
 const source=fs.readFileSync('assets/profile-wizard.js','utf8');
 const css=fs.readFileSync('assets/profile-wizard.css','utf8');
@@ -109,11 +110,47 @@ test('wizard keeps normal next-state logic while direct interests mode bypasses 
 test('wizard X stays usable during loading and avatar work but is protected during an actual save',()=>{
   assert.match(source,/busy=false,saving=false/);
   assert.match(source,/button:not\(\[data-profile-wizard-close\]\),input,select/);
-  assert.match(source,/if\(close\)close\.disabled=saving/);
-  assert.match(source,/busy=true;saving=true;var avatarSaved=false/);
-  assert.match(source,/finally\{saving=false;/);
+  assert.match(source,/busy=true;saving=true;var avatarSaved=false;setMutationDisabled\(true\)/);
+  assert.match(source,/finally\{if\(currentWizard\(generation\)\)finishProfileSave\(\);\}/);
   assert.match(source,/\(saving&&force!==true\)/);
   assert.doesNotMatch(source,/busy&&force!==true&&ownerId/);
+
+  const lock=source.indexOf('function setMutationDisabled(');
+  const lockEnd=source.indexOf('async function stillCurrentOwner(',lock);
+  const finish=source.indexOf('function finishProfileSave(');
+  const finishEnd=source.indexOf('async function saveProfileSafely(',finish);
+  assert.ok(lock>=0 && lockEnd>lock && finish>=0 && finishEnd>finish);
+  const close={disabled:false}, controls=[{},{}], busyFlag={};
+  const context={
+    saving:false,busy:true,nativeEdit:null,closeTimer:0,wizardMode:'interests',
+    all:selector=>selector.startsWith('button:')?controls:[],
+    el:selector=>selector==='[data-profile-wizard-close]'?close:{
+      setAttribute:(name,value)=>{busyFlag[name]=value;}
+    },
+    syncPhotoActions(){},updateOnlineState(){}
+  };
+  vm.runInNewContext(source.slice(lock,lockEnd)+source.slice(finish,finishEnd),context);
+  context.setMutationDisabled(true);
+  assert.equal(close.disabled,false);
+  assert.ok(controls.every(control=>control.disabled));
+  assert.equal(busyFlag['aria-busy'],'true');
+
+  context.saving=true;
+  context.setMutationDisabled(true);
+  assert.equal(close.disabled,true);
+  context.finishProfileSave();
+  assert.equal(close.disabled,false);
+  assert.ok(controls.every(control=>!control.disabled));
+  assert.equal(busyFlag['aria-busy'],'false');
+
+  // A save acknowledgement must unlock dismissal, but keep edits disabled during its confirmation.
+  context.saving=true;
+  context.closeTimer=1;
+  context.setMutationDisabled(true);
+  context.finishProfileSave();
+  assert.equal(close.disabled,false);
+  assert.ok(controls.every(control=>control.disabled));
+  assert.equal(busyFlag['aria-busy'],'false');
 });
 
 test('three-step onboarding collects approved interests without enabling learning',()=>{

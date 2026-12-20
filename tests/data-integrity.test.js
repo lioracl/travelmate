@@ -85,28 +85,64 @@ test('a delayed Trip Intelligence response stays with its originating state', as
   assert.equal(context.rendered, undefined);
 });
 
-test('a delayed Trip Intelligence response is discarded when its own trip context changes', async () => {
-  const pending = deferred();
-  const active = { key: 'NEW_TRIP:synthetic', context: { tripId: 'draft', city: 'A' }, requestId: 0, busy: false };
-  const context = {
-    state: active,
-    ui: { stale: {}, content: {}, save: {} },
-    window: { TravelMateNavo: { request: () => pending.promise, friendlyError: String } },
-    fingerprint: (value) => JSON.stringify(value),
-    promptFor: (value) => `prompt:${value.city}`,
-    recommendationFor: (value, answer) => ({ title: value.city, body: answer }),
-    newResponseId: () => 'response-stale',
-    renderState() { context.rendered = true; },
-    updateBannerState() {},
-    escapeHtml: String
+test('a delayed Trip Intelligence response is discarded when its own trip context changes', {timeout:3000}, async () => {
+  const pending=deferred(), reachedProvider=deferred(), requests=[];
+  const elements=Object.fromEntries(Object.entries({
+    city:'Tokyo',country:'JP',start:'2028-02-28',end:'2028-03-02',budget:'100',type:'סולו'
+  }).map(([name,value])=>[name,{value}]));
+  const form={elements}, ask={}, bannerTitle={}, bannerDescription={};
+  const ui={stale:{},content:{},save:{},backdrop:{querySelector:()=>ask},
+    banner:{querySelector:selector=>selector==='strong'?bannerTitle:bannerDescription}};
+  const draft={active:true,ownerId:'A',generation:1,revision:1};
+  const context={
+    state:null, states:Object.create(null), ui,
+    MODE:{NEW_TRIP:'NEW_TRIP'}, legacyContexts:new WeakMap(), newTripSessionId:1,responseSequence:0,declaredPreferences:{},
+    document:{querySelector:selector=>selector==='[data-destination-form]'?form:null},
+    window:{TravelMateWizardDraft:{current:()=>draft},TravelMateNavo:{
+      request(_messages,submitted){
+        requests.push(submitted.destination);
+        reachedProvider.resolve(submitted.destination);
+        return requests.length===1?pending.promise:Promise.resolve({answer:'CURRENT_OSAKA_RESPONSE',data:{}});
+      },
+      responseIncomplete:()=>false,friendlyError:String
+    }},
+    normalizeContext:(input,contextMode)=>({...input,contextMode,learnedPreferences:[]}),
+    intelligenceAuthorityCurrent:submitted=>submitted.draftOwnerId===draft.ownerId,
+    promptFor:submitted=>'prompt:'+submitted.destination,
+    recommendationFor:(_submitted,answer)=>({body:answer}),
+    renderAnswer:String,updateBannerState(){},escapeHtml:String
   };
-  vm.runInNewContext(sourceSlice('assets/trip-intelligence.js', '  async function generate()', '\n  async function continueAnswer'), context);
-  const request = context.generate();
-  active.context = { tripId: 'draft', city: 'B' };
-  pending.resolve({ answer: 'stale response', data: {} });
+  const file='assets/trip-intelligence.js';
+  for(const [start,end] of [
+    ['  function emptyState(', '  var state = emptyState('],
+    ['  function contextKey(', '  function clean('],
+    ['  function fingerprint(', '  function monthLabel('],
+    ['  function formContext(', '  function enhanceTripType('],
+    ['  function renderState(', '  async function continueAnswer(']
+  ]) vm.runInNewContext(sourceSlice(file,start,end),context);
+  context.syncNewTrip(form);
+  const request=context.generate();
+  try {
+    assert.equal(await reachedProvider.promise,'Tokyo');
+    assert.equal(ui.save.disabled,true);
+    elements.city.value='Osaka';
+    context.syncNewTrip(form);
+    assert.equal(context.state.context.destination,'Osaka');
+  } finally { pending.resolve({answer:'STALE_TOKYO_RESPONSE',data:{}}); }
   await request;
-  assert.equal(active.recommendation, null);
-  assert.equal(context.rendered, true);
+  assert.equal(context.state.recommendation,null);
+  assert.equal(context.state.pendingSave,false);
+  assert.equal(ui.stale.hidden,false);
+  assert.match(ui.content.innerHTML,/navo-intelligence-empty/);
+  assert.doesNotMatch(ui.content.innerHTML,/STALE_TOKYO_RESPONSE/);
+  assert.equal(ui.save.disabled,true);
+  assert.equal(ask.disabled,true);
+  assert.equal(context.state.busy,false);
+
+  await context.generate();
+  assert.deepEqual(requests,['Tokyo','Osaka']);
+  assert.match(ui.content.innerHTML,/CURRENT_OSAKA_RESPONSE/);
+  assert.equal(ui.save.disabled,false);
 });
 
 test('trip cloud writes are serialized and an older completion cannot replace newer local data', async () => {
