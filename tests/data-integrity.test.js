@@ -578,7 +578,7 @@ test('a delayed getTrip response cannot resurrect a trip deleted while the read 
 test('a delayed full-sync response cannot resurrect a trip deleted while sync was pending', async t => {
   const doc = trip('deleted-sync','A');
   const shared = trip(doc.id,'B',{city:'Shared twin'});
-  const other = trip('a-unrelated','A');
+  const other = trip('z-unrelated','A');
   const server = ledger([doc,shared,other]);
   server.share(shared.id,'B','A','viewer');
   const c = await runtime(t,server);
@@ -676,6 +676,34 @@ test('full sync retains both recovery copies when a deletion acknowledgement is 
   }
   assert.equal(c.disk(doc.id),undefined);
   assert.equal(c.backup(doc.id),undefined);
+});
+
+test('full sync fails closed when the server rejects a cursor retired during paging', async t => {
+  const doc = trip('cursor-deleted','A');
+  const earlier = trip('a-first','A');
+  const later = trip('z-last','A');
+  const c = await runtime(t,ledger([earlier,doc,later]));
+  await c.cloud.syncLocalTrips();
+  const current = c.disk(doc.id);
+  const page = pause();
+  c.state.intercept = async (name,result) => {
+    if (name === 'wp_a_trip_rows') {
+      c.state.intercept = null;
+      await page.wait();
+    }
+    return result;
+  };
+  const syncing = c.cloud.syncLocalTrips();
+  const rejected = assert.rejects(syncing,e => e.code === 'BAD_CURSOR');
+  await page.started;
+  try { assert.equal((await c.cloud.deleteTrip(current,'A')).deleted,true); }
+  finally { page.resume(); }
+  await rejected;
+  assert.equal(c.disk(doc.id),undefined);
+  assert.equal(c.backup(doc.id),undefined);
+  assert.equal(c.disk(earlier.id).id,earlier.id);
+  assert.equal(c.disk(later.id).id,later.id);
+  assert.deepEqual(c.server.writes.map(x=>x.name),['delete_travel_trip']);
 });
 test('Realtime callbacks from user A are ignored after switching to user B', async t => {
   const shared = trip('shared-trip','owner',{city:'A remote'});
