@@ -2558,9 +2558,13 @@
             return;
           }
           preferencesRevision += 1;
-          var accepted = datesStep03.select(dateButton.dataset.wizardDate);
+          // With no selection highlighted, never combine a tap with an earlier, hidden draft.
+          var value = dateButton.dataset.wizardDate;
+          var repairing = Boolean(pendingDateFields);
+          var accepted = repairing ? datesStep03.setDates(value, '') : datesStep03.select(value);
           if (accepted) pendingDateFields = null;
-          datesPanel.querySelector('[data-wizard-dates-status]').textContent = accepted ? '' : 'משך הטיול יכול להיות עד 60 ימים.';
+          datesPanel.querySelector('[data-wizard-dates-status]').textContent = accepted ?
+            (repairing ? 'נבחר תאריך יציאה. בחרו גם תאריך חזרה.' : '') : 'משך הטיול יכול להיות עד 60 ימים.';
         }
         renderDatesStep03();
       });

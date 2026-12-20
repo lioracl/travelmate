@@ -149,3 +149,83 @@ test('21 | archiving alone preserves old unparseable dates, rather than repairin
     assert.deepEqual([d.start,d.end,d.days,d.isActive],[base.start,base.end,4,false]);
   }
 });
+
+// Exercise native date field events and the calendar together, including the handoff to 04.
+function datePicker(){
+  const code=read('assets/home.js');
+  function part(a,b){const i=code.indexOf(a), j=code.indexOf(b,i+1);assert.ok(i>=0&&j>i);return code.slice(i,j);}
+  function target(){
+    return {
+      value:'',textContent:'',disabled:false, dataset:{}, listeners:{},hidden:false,
+      addEventListener(k,f){this.listeners[k]=f;},removeAttribute(k){delete this[k];},
+      setAttribute(k,v){this[k]=String(v);},focus(){env.document.activeElement=this;},
+      emit(type){this.listeners[type]({target:this});}
+    };
+  }
+  const panel=target(), selectors=new Map(), handed=[];
+  const field=k=>panel.querySelector('[data-wizard-dates-'+k+']');
+  panel.querySelector=k=>{if(!selectors.has(k))selectors.set(k,target());return selectors.get(k);};
+  const env={
+    datesPanel:panel, preferencesPanel:{}, document:{visibilityState:'visible'},window:{},
+    creationModal:{classList:{contains:()=>true},dispatchEvent:event=>{handed.push(event.detail);}},
+    wizardStage:'dates',wizardDraftIdentity:()=>({active:true}),cloud:{currentUserId:()=>"A"},
+    creationGeneration:()=>2,currentSession:{user:{id:"A"}},creation:null,creationPresentation:2,preferencesRevision:0,
+    draftOwner:'A',draftGeneration:2, destinationStep02B:{destination:()=>({city:'Tokyo',country:'JP'})},
+    passDestination02BToExistingForm:()=>true,advanceWizardStep(){},showPreferencesStep04(){},
+    form:{elements:{start:{},end:{}}},CustomEvent:class{constructor(k,x){this.detail=x.detail;}},
+    Date:class extends Date{constructor(...args){super(...(args.length?args:[new Date(2028,1,4,12).getTime()]));}}
+  };
+  vm.runInNewContext([
+    part('function validWizardDate03(', '// Dates 03 state end'),
+    part('function localDateString(', '\n'),
+    part('function wizardDatesCurrent(', 'function wizardPreferencesActive('),
+    part('function renderWizardDuration(', 'function showSummaryStep05('),
+    'var datesStep03=createDatesStep03({owner:()=>draftOwner,generation:()=>draftGeneration});',
+    part('var pendingDateFields =', 'function expiredWizardRange('),
+    'renderDatesStep03("open");'
+  ].join('\n'),env,{filename:'assets/home.js'});
+  function set(name,value){const f=field(name);f.value=value;f.emit('input');f.emit('change');}
+  function click(selector,date){const n=target();n.dataset.wizardDate=date;n.closest=q=>q===selector?n:null;panel.listeners.click({target:n});}
+  return {field,set,handed,day:d=>click('[data-wizard-date]',d),
+    next:()=>click('[data-wizard-dates-continue]'),month:()=>click('[data-wizard-dates-next]')};
+}
+
+for (const [fieldName,bad] of [['departure',''],['departure','2028-02-03'],['return','2028-02-09'],['return','2028-04-30']]) {
+  test('03 | calendar after invalid '+fieldName+' '+bad+' must never reuse an invisible date',()=>{
+    const p=datePicker();
+    p.set('departure','2028-02-10');
+    p.set(fieldName,bad);
+    p.next();assert.equal(p.handed.length,0);
+    assert.equal(p.field('continue').disabled,true);
+    assert.equal(p.field(fieldName).value,bad);
+    assert.ok(p.field('status').textContent);
+    assert.equal(p.field('departure')['aria-invalid'],'true');
+    assert.doesNotMatch(p.field('calendar').innerHTML,/aria-pressed="true"/);
+    p.day('2028-02-15');
+    assert.equal(p.field('departure').value,'2028-02-15');
+    assert.equal(p.field('return').value,'');
+    assert.equal(p.field('continue').disabled,true);
+    assert.equal(p.field('duration').textContent,'—');
+    p.next();assert.equal(p.handed.length,0);
+    p.day('2028-02-19');
+    assert.equal(p.field('continue').disabled,false);
+    assert.equal(p.field('return')['aria-invalid'],undefined);
+    p.next();
+    assert.equal(p.handed.length,1);
+    assert.deepEqual({...p.handed[0]}, {city:'Tokyo',country:'JP',start:'2028-02-15',end:'2028-02-19',
+      days:5,flexible:false,owner:'A',generation:2});
+  });
+}
+test('03 | a valid visible start can still be combined with a cross-month calendar end',()=>{
+  const p=datePicker();
+  p.set('departure','2028-02-29');p.month();p.day('2028-03-01');p.next();
+  assert.equal(p.handed.length,1);
+  assert.equal(p.handed[0].days,2);
+});
+test('03 | explicit field repair and same-day selection retain one inclusive day',()=>{
+  const p=datePicker();
+  p.set('departure','2028-02-15');p.set('return','2028-02-09');p.set('return','2028-02-15');
+  p.next();
+  assert.equal(p.handed.length,1);assert.equal(p.handed[0].days,1);
+  assert.equal(p.field('duration').textContent,'1 יום');
+});
