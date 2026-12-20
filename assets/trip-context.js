@@ -327,7 +327,10 @@ function availableMinutesUntilNextFixed(trip,now,bufferMinutes){
   var moment=now instanceof Date?now:new Date(now||Date.now()),next=nextFixedActivity(trip,moment);
   if(!next)return null;
   var current=moment.getHours()*60+moment.getMinutes();
-  return Math.max(0,next.start-current-Number(bufferMinutes||30))
+  // Nearby's independent reserve and the activity's arrival lead overlap.
+  // Use the longer one, without adding them or discarding an explicit zero.
+  var reserve=Math.max(nonnegativeMinutes(bufferMinutes)??30,nonnegativeMinutes(next.record.arrivalBufferMinutes)??0);
+  return Math.max(0,next.start-current-reserve)
 }
 function availableMinutesForNearby(trip,now,windows){
   var moment=now instanceof Date?now:new Date(now||Date.now());

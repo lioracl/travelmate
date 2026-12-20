@@ -347,3 +347,70 @@ test('B2 a foreign activity reference cannot remove a legitimate owned place fro
   b.button('הורדת קובץ ICS').click();
   assert.equal(b.downloads[0].length,1);assert.equal(b.downloads[0][0].title,place.name);
 });
+
+function plannerBuffer(){
+ const {doc}=mount('06'),env={document:doc,window:{},Date};
+ const {read}=require('../tm22/runtime.cjs'),vm=require('node:vm');
+ vm.runInNewContext(read('assets/trip-context.js'),env);
+ const src=read('assets/auto-planner.js'),left=src.indexOf('function arrivalBufferValue('),right=src.indexOf('// Placement uses',left);
+ assert.ok(left>0&&right>left);
+ vm.runInNewContext(src.slice(left,right),env);
+ const input=doc.createElement('select'),label=doc.createElement('div'),mode={value:'fixed'};
+ for(const value of [0,5,10,15,20,30,45]){const n=doc.createElement('option');n.value=String(value);input.append(n);}
+ Object.defineProperty(input,'options',{get:()=>input.children});
+ const form={elements:{scheduleMode:mode,arrivalBufferMinutes:input},querySelector:key=>{assert.equal(key,'[data-arrival-buffer]');return label;}};
+ return {env,input,form,label,mode,ctx:env.window.TravelMateTripContext,edit:d=>{
+  const a=d.activities[0],data={title:'Train',date:today,time:'11:00',scheduleMode:mode.value,duration:'45'};
+  if(!input.disabled)data.arrivalBufferMinutes=input.value;
+  return env.applyActivityFields(d,a?.id,data,{trip:copy(d)},date=>date===today,'activity');
+ }};
+}
+for(const [value,expected] of [[false,10],[true,10],[[],10],[['5'],10],['  ',10],[-1,10],['0',0],[0,0],[5,5],[23,23],[' 15 ',15],[null,10]]) {
+ test('25 • arrival buffer loads '+JSON.stringify(value)+' consistently with 28 advice through edit and reopen',()=>{
+  const {env,form,input,edit,ctx,mode,label}=plannerBuffer();
+  const record={id:'station',scheduleMode:'fixed',time:'11:00',lat:32.11,lon:34.85,arrivalBufferMinutes:value};
+  const prev={time:'09:00',duration:50,lat:32.08,lon:34.78};
+  assert.equal(ctx.transitionAssessment(prev,record).bufferMinutes,expected);
+  env.loadArrivalBuffer(form,record);
+  assert.equal(input.value,String(expected));assert.equal(label.hidden,false);
+  const d={activities:[record]};
+  edit(d);const saved=copy(d).activities[0];assert.equal(saved.arrivalBufferMinutes,expected);
+  env.loadArrivalBuffer(form,saved);assert.equal(input.options.filter(n=>n.value===input.value).length,1);
+  mode.value='flexible';env.syncArrivalBuffer(form);
+  assert.equal(label.hidden,true);assert.equal(input.disabled,true);edit(d);
+  assert.equal(Object.hasOwn(d.activities[0],'arrivalBufferMinutes'),false);
+ });
+}
+test('25 • explicit zero on fixed creation persists as a number and does not leak to the next composer',()=>{
+ const {env,form,input,edit}=plannerBuffer(),d={activities:[]};
+ env.loadArrivalBuffer(form,null);input.value='0';edit(d);assert.equal(copy(d).activities[0].arrivalBufferMinutes,0);
+ env.loadArrivalBuffer(form,{arrivalBufferMinutes:17});assert.equal(input.options.length,8);
+ env.loadArrivalBuffer(form,null);assert.equal(input.options.length,7);assert.equal(input.value,'10');
+});
+test('28 • explicit zero buffer at a fixed commitment differs from legacy default and no completed record consumes time',()=>{
+ const {ctx}=plannerBuffer(),now=new Date(2028,1,29,10,0);
+ const t={activities:[{date:today,time:'11:00',scheduleMode:'fixed',duration:30}],savedPlaces:[]};
+ for(const [buf,available] of [[undefined,30],[0,60],['0',60],[5,55],[80,0],[true,30],['  ',30],[-1,30]]){
+  assert.equal(ctx.availableMinutesUntilNextFixed(t,now,buf),available,JSON.stringify(buf));
+ }
+ t.activities[0].done=true;assert.equal(ctx.availableMinutesUntilNextFixed(t,now,0),null);
+});
+
+test('28 • Nearby and Smart Trip must not spend the fixed activity’s longer arrival lead',()=>{
+ const {ctx}=plannerBuffer(),now=new Date(2028,1,29,10,0);
+ const item={date:today,time:'11:20',title:'Train',duration:30,id:'ride',scheduleMode:'fixed',arrivalBufferMinutes:45};
+ const t={id:'T',start:today,end:tomorrow,days:2,activities:[item],savedPlaces:[]};
+ const api=require('../../assets/smart-trip-mode.js'),helpers={context:ctx,today:require('../../assets/custom-trip.js')};
+ const suggest=()=>api.buildSuggestion(t,now,{},{ready:false},helpers);
+ const request=()=>ctx.buildNearbyRequest({trip:t,now,position:{lat:32.1,lon:34.8},bufferMinutes:30});
+ assert.equal(request().availableMinutes,35);
+ assert.doesNotMatch(suggest().kind,/^(free|weather|rest)-window$/);
+ item.arrivalBufferMinutes=0;
+ // Zero removes the extra arrival lead; suggestions still reserve their own caller-provided 30 minutes.
+ assert.equal(ctx.availableMinutesUntilNextFixed(t,now,0),80);
+ assert.equal(request().availableMinutes,50);
+ assert.match(suggest().kind,/^(free|weather|rest)-window$/);
+ item.arrivalBufferMinutes=95;
+ assert.equal(request().availableMinutes,0);
+ assert.doesNotMatch(suggest().kind,/^(free|weather|rest)-window$/);
+});
