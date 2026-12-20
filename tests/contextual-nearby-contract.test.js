@@ -49,7 +49,7 @@ test('Mini Route chooses a compact 2-3 stop sequence only when it fits',()=>{
   assert.equal(fallback.stops.length,2);assert.ok(fallback.totalEstimatedMinutes<=75);
   assert.equal(helper.buildMiniRoute(places,{lat:32.1,lon:34.8,availableMinutes:60,routeStops:3}),null);
   const blankNext=helper.buildMiniRoute(places,{lat:32.1,lon:34.8,availableMinutes:90,routeStops:2,nextFixedActivity:{record:{lat:'',lon:''}}});
-  assert.equal(blankNext.stops.length,2);assert.equal(blankNext.onwardMinutes,0);
+  assert.equal(blankNext,null); // No onward estimate is available; never assume zero travel.
   assert.equal(helper.coordinates({lat:'',lon:''}),null);
 });
 

@@ -428,7 +428,9 @@ function buildMiniRoute(places,request,travelLookup){
   var pool=(Array.isArray(places)?places:[]).filter(function(place){
     var point=coordinates(place);
     if(!point)return false;
-    var key=place.id!=null && String(place.id).trim() ? 'id:'+place.id : 'point:'+point.lat+','+point.lon;
+    var validId=typeof place.id==='string' ? place.id.trim()!=='' : Number.isSafeInteger(place.id);
+    var provider=typeof place.source==='string' ? place.source.trim().toLowerCase() : '';
+    var key=validId ? JSON.stringify(['id',provider,String(place.id)]) : JSON.stringify(['point',point.lat,point.lon]);
     if(seen.has(key))return false;
     seen.add(key);
     return true;

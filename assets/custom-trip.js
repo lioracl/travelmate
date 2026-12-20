@@ -432,7 +432,7 @@
 
   function overviewItems(trip, includeDone) {
     var items = [];
-    (trip.activities || []).forEach(function (activity) {
+    admittedOverviewRows(trip, trip.activities).forEach(function (activity) {
       if (!activity || !activity.date || (!includeDone && activity.done)) return;
       items.push({
         kind: 'activity',
@@ -446,7 +446,7 @@
         scheduleMode: overviewTimingMode(activity)
       });
     });
-    (trip.savedPlaces || []).forEach(function (place) {
+    admittedOverviewRows(trip, trip.savedPlaces).forEach(function (place) {
       if (!place || !place.date || (!includeDone && place.done)) return;
       items.push({
         kind: 'place',
@@ -506,16 +506,19 @@
   }
 
   // Nested records inherit their trip only when no explicit conflicting identity exists.
-  function admittedLodgingRows(trip, rows) {
+  function admittedOverviewRows(trip, rows) {
     if (!Array.isArray(rows)) return [];
     function validId(value) { return typeof value === 'string' ? value.trim() !== '' : Number.isSafeInteger(value); }
     return rows.filter(function (row) {
       return row && validId(row.id) && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
         (row.ownerId == null || (validId(row.ownerId) && String(row.ownerId) === String(trip.ownerId))) &&
         (row.tripId == null || (validId(row.tripId) && String(row.tripId) === String(trip.id))) &&
-        rows.filter(function (item) { return item && item.id != null && String(item.id) === String(row.id); }).length === 1 &&
-        isLodgingRecord(row);
+        rows.filter(function (item) { return item && item.id != null && String(item.id) === String(row.id); }).length === 1;
     });
+  }
+
+  function admittedLodgingRows(trip, rows) {
+    return admittedOverviewRows(trip, rows).filter(isLodgingRecord);
   }
 
   function overviewLodging(trip) {
