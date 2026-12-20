@@ -15,11 +15,38 @@ test('top back exits only from Overview and stays inside the trip elsewhere',()=
   assert.match(nav,/travelMateHistory: tripKey/);
   assert.match(nav,/travelMateRoot: true/);
   assert.match(nav,/travelMateGuard: true/);
-  assert.match(nav,/window\.addEventListener\('travelmate:viewchange', updateExitButtons\)/);
+  assert.match(nav,/window\.addEventListener\('travelmate:viewchange', function \(\) \{ updateExitButtons\(\); syncDockSelection\(\); \}\)/);
+
+  const start=nav.indexOf('  function updateExitButtons()');
+  const end=nav.indexOf('  function addSectionBackButtons()',start);
+  assert.ok(start>=0 && end>start);
+  const attrs=new Map([['href','../../index.html']]);
+  const button={
+    dataset:{},
+    classList:{contains:()=>true},
+    getAttribute:name=>attrs.get(name),
+    setAttribute:(name,value)=>attrs.set(name,value)
+  };
+  let view='plan';
+  const context={
+    currentView:()=>view,
+    overviewUrl:()=>'?id=trip-1&view=overview',
+    document:{querySelectorAll:()=>[button]}
+  };
+  vm.runInNewContext(nav.slice(start,end),context);
+  context.updateExitButtons();
+  assert.equal(attrs.get('href'),'?id=trip-1&view=overview');
+  assert.equal(attrs.get('aria-label'),'חזרה לסקירת הטיול');
+  view='overview';
+  context.updateExitButtons();
+  assert.equal(attrs.get('href'),'../../index.html');
+  assert.equal(attrs.get('aria-label'),'חזרה לכל הטיולים');
 });
 
 test('successful conflict resolution reloads the chosen canonical trip state',()=>{
-  assert.match(custom,/renderSyncConflictBanner\(result\.trip\);\s*window\.location\.reload\(\);/);
+  const live = custom.match(/if \(epoch !== tripEpoch \|\| !currentTripContext\(\)\) return;\s*if \(result && result\.trip\) \{[\s\S]*?window\.location\.reload\(\);/);
+  assert.ok(live);
+  assert.match(live[0], /if \(!scope\.recovery\) \{\s*renderTrip\(result\.trip\);\s*renderSyncConflictBanner\(result\.trip\);\s*\}/);
 });
 
 test('stale save completion cannot recreate a resolved conflict',()=>{

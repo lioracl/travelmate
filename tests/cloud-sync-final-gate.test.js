@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
+const {decodeFinancialRow} = require('../assets/cloud-sync.js');
 const source = fs.readFileSync(path.join(root, 'assets', 'cloud-sync.js'), 'utf8');
 
 function functionSource(name) {
@@ -40,8 +41,7 @@ function bootBoundary() {
     functionSource('cloneTrip') + '\n' +
     functionSource('stripTransientSyncState') + '\n' +
     functionSource('tripForCloud') + '\n' +
-    functionSource('fromRow') + '\n' +
-    'api = { tripForCloud, fromRow };',
+    'api = { tripForCloud };',
     context
   );
   return context.api;
@@ -81,7 +81,6 @@ test('outbound cloud payload strips only local sync/delete control state', () =>
 });
 
 test('inbound cloud hydration ignores legacy polluted transient metadata', () => {
-  const api = bootBoundary();
   const row = {
     id: 'trip-1',
     user_id: 'owner-1',
@@ -108,7 +107,14 @@ test('inbound cloud hydration ignores legacy polluted transient metadata', () =>
     }
   };
 
-  const trip = api.fromRow(row);
+  // Private financial fields come from the owner's validated projection.
+  const personal = {...row.payload, budget:1500};
+  const trip = decodeFinancialRow(row, personal);
+  const shared = decodeFinancialRow(row);
+  assert.equal(shared.budget, undefined);
+  assert.equal(shared.expenses, undefined);
+  assert.equal(shared.budgetUnlimited, undefined);
+  assert.equal(shared.syncConflict, undefined);
 
   assert.equal(trip.syncStatus, 'synced');
   assert.equal(trip.cloudRevision, 8);
@@ -125,8 +131,7 @@ test('inbound cloud hydration ignores legacy polluted transient metadata', () =>
 });
 
 test('canonical row columns override stale copies inside payload', () => {
-  const api = bootBoundary();
-  const trip = api.fromRow({
+  const trip = decodeFinancialRow({
     id: 'canonical-id',
     user_id: 'owner-2',
     country: 'Japan',
@@ -140,7 +145,7 @@ test('canonical row columns override stale copies inside payload', () => {
     revision: 3,
     deleted_at: null,
     payload: { id: 'stale-id', city: 'Old City', budget: 1, days: 99, cloudRevision: 2 }
-  });
+  }, {id:'stale-id',city:'Old City',days:99,cloudRevision:2,budget:900});
   assert.equal(trip.id, 'canonical-id');
   assert.equal(trip.city, 'Tokyo');
   assert.equal(trip.budget, 900);

@@ -57,7 +57,10 @@ test('Mate keeps a lightweight launcher and loads assistant runtime only on inte
   const app=read('assets/app.js');
   const assistant=read('assets/ai-assistant.js');
   assert.match(intelligence,/document\.querySelector\('\[data-navo-trip-banner\]'\) \|\| document\.createElement\('aside'\)/);
-  assert.match(intelligence,/ensureAssistant\?window\.TravelMateFeatures\.ensureAssistant\(\):Promise\.resolve\(\)/);
+  const launch = intelligence.match(/banner\.querySelector\('\[data-navo-open\]'\)\.addEventListener\('click', async function \(\) \{[\s\S]*?\n      \}\);/);
+  assert.ok(launch);
+  assert.match(launch[0], /if \(!overviewCurrent\(\) \|\| !currentTrip\(\)\) return;[\s\S]*?await window\.TravelMateFeatures\?\.ensureAssistant\?\.\(\)/);
+  assert.match(launch[0], /request !== openRequest[\s\S]*?route !== legacyIdentity[\s\S]*?openSheet/);
   assert.match(app,/function createAssistantShell\(\)/);
   assert.match(app,/loadFeature\('assistant'\)/);
   assert.doesNotMatch(app,/scheduleIdleFeature\('assistant'/);

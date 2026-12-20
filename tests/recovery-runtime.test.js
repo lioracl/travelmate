@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
+const {openBudget,values}=require('./tm22/budget-runtime.cjs');
 const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8').replaceAll(String.fromCharCode(13),'');
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject};}
 function gpsHarness(){
@@ -38,9 +39,17 @@ test('deterministic receipt mock: failed receipt storage permits retry without p
   const h=expenseHarness(),event={preventDefault(){}};const first=h.form.onsubmit(event);h.upload.reject(Error('mock offline'));await first;assert.equal(h.saves(),0);assert.equal(h.button.disabled,false);
   h.context.selectedReceiptFile=()=>null;await h.form.onsubmit(event);assert.equal(h.saves(),1);assert.equal(h.context.state.expenses.length,1);
 });
-test('expense validation rejects nonpositive and nonfinite amounts without persistence',async()=>{
-  for(const value of ['0','-1','Infinity','bad']){const h=expenseHarness();h.form.amount.value=value;await h.form.onsubmit({preventDefault(){}});assert.equal(h.saves(),0);assert.equal(h.context.state.expenses.length,0);}
+test('expense validation rejects nonpositive and nonfinite amounts without persistence',async t=>{
+  const budget=await openBudget(t);
+  const service=budget.service(), before=budget.disk(), backup=budget.backup();
+  for(const amount of [0,-1,Infinity,Number('bad')]){
+    await assert.rejects(service.save({id:'QA-invalid'}, {...values,amount}), /INVALID_EXPENSE/);
+    assert.deepEqual(budget.disk(),before);
+    assert.deepEqual(budget.backup(),backup);
+    assert.equal(budget.server.writes.length,0);
+  }
 });
+
 test('receipt completion after account switch cannot persist to another owner',async()=>{
   const h=expenseHarness();const first=h.form.onsubmit({preventDefault(){}});h.context.experienceIsCurrent=()=>false;h.upload.resolve('private/mock');await first;assert.equal(h.saves(),0);assert.equal(h.context.state.expenses.length,0);
 });
@@ -60,7 +69,37 @@ test('Plan navigation uses valid coordinates and never converts blank coordinate
 });
 
 test('expense inputs are snapshotted before delayed receipt upload',async()=>{const h=expenseHarness();const first=h.form.onsubmit({preventDefault(){}});h.form.amount.value='999';h.form.note.value='Later edit';h.upload.resolve('private/mock');await first;assert.equal(h.context.state.expenses[0].amount,42.5);assert.equal(h.context.state.expenses[0].note,'Deterministic QA');});
-test('identity conversion remains exact without any exchange rates',()=>{const source=read('assets/trip-experience.js');const ctx={state:{rate:null,rates:{},ilsRates:{ILS:1}}};vm.runInNewContext(source.split('\n').filter(line=>/^  function (currencyRateInIls|convertCurrency|currencyConversionReady)\(/.test(line)).join('\n')+'; convert=convertCurrency; ready=currencyConversionReady;',ctx);assert.equal(ctx.convert(100,'EUR','EUR'),100);assert.equal(ctx.ready('EUR','EUR'),true);assert.equal(ctx.ready('EUR','ILS'),false);});
-test('exhausted live providers mark rates unavailable without fabricating a rate',async()=>{const source=read('assets/trip-experience.js');const start=source.indexOf('  async function loadRate()'),end=source.indexOf('  function currencyRateInIls(',start);let renders=0;const ctx={state:{localCurrency:'EUR',rate:null,rates:{},ilsRates:{ILS:1}},readJson:()=>null,fetchRateJson:async()=>{throw Error('controlled provider failure')},renderCurrency(){},renderCurrencyConverter(){renders++},writeJson(){}};vm.runInNewContext(source.slice(start,end)+'; run=loadRate;',ctx);await ctx.run();assert.equal(ctx.state.rateUnavailable,true);assert.equal(ctx.state.rate,null);assert.equal(renders,1);});
+function fxHarness(context) {
+  const source=read('assets/trip-experience.js');
+  const start=source.indexOf('  async function fetchRateJson(');
+  const end=source.indexOf('  function secondaryMoneyFromEuros(',start);
+  assert.ok(start>=0 && end>start);
+  vm.runInNewContext(source.slice(start,end)+'; run=loadRate; convert=convertCurrency; ready=currencyConversionReady;',context);
+  return context;
+}
+test('identity conversion remains exact without any exchange rates',()=>{
+  const ctx=fxHarness({state:{rate:null,rates:{},ilsRates:{ILS:1}}});
+  assert.equal(ctx.convert(100,'EUR','EUR'),100);
+  assert.equal(ctx.ready('EUR','EUR'),true);
+  assert.equal(ctx.ready('EUR','ILS'),false);
+});
+test('exhausted live providers mark rates unavailable without fabricating a rate',async()=>{
+  const requests=[];
+  let renders=0;
+  const ctx=fxHarness({
+    state:{localCurrency:'EUR',rate:null,rates:{},ilsRates:{ILS:1}},
+    readJson:()=>null,
+    fetch:async url=>{requests.push(new URL(url).hostname);throw Error('controlled provider failure');},
+    renderCurrency(){},
+    renderCurrencyConverter(){renders++;},
+    writeJson(){assert.fail('A failed quote must not populate the cache');}
+  });
+  await ctx.run();
+  assert.deepEqual(requests,['open.er-api.com','api.exchangerate-api.com','api.frankfurter.dev']);
+  assert.equal(ctx.state.rateUnavailable,true);
+  assert.equal(ctx.state.rate,null);
+  assert.equal(ctx.ready('EUR','ILS'),false);
+  assert.equal(renders,1);
+});
 
 test('unavailable-rate guard treats raw foreign expenses as pending without mutating data',()=>{const source=read('assets/trip-experience.js').split('\n').find(line=>line.includes('function pendingExpenseConversions('));const state={rates:{},expenses:[{amount:100,currency:'ILS'}]},before=JSON.stringify(state.expenses),ctx={state};vm.runInNewContext(source+'; pending=pendingExpenseConversions;',ctx);assert.equal(ctx.pending(),true);assert.equal(JSON.stringify(state.expenses),before);state.rates.ILS=4;assert.equal(ctx.pending(),false);state.expenses=[{amount:42,currency:'EUR'}];state.rates={};assert.equal(ctx.pending(),false);});

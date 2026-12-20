@@ -145,20 +145,28 @@ test('client timeout releases the queue and retries with the same mutation id', 
   assert.equal(c.server.writes.length,1);
 });
 
-test('client sends the legacy cloud timestamp when a hydrated trip lacks a revision', async () => {
-  const legacy = { id: 'legacy-trip', ownerId: 'user-1', country: 'Test', city: 'Legacy', start: '2026-01-01', end: '2026-01-02', days: 1, cloudUpdatedAt: '2026-09-12T10:00:00.000Z' };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([legacy])]]);
-  let rpcParams;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc(name, params) { rpcParams = params; return Promise.resolve({ error: null, data: [{ result_status: 'saved', result_revision: 2, result_updated_at: '2026-09-13T12:00:00.000Z' }] }); }
+async function legacyTimestampWrite(t, id, timestamp) {
+  const c=await runtime(t,ledger([]));
+  const legacy=trip(id,'A',{city:'Legacy',cloudUpdatedAt:timestamp,budget:0});
+  await c.cloud.upsertLocalTrip(legacy,'A');
+  const rpc=c.sdk.rpc, calls=[];
+  c.sdk.rpc=(name,params)=>{
+    if(name!=='wp_a_save_trip') return rpc(name,params);
+    calls.push(params);
+    return Promise.resolve({data:[{result_status:'saved',result_revision:2,result_updated_at:'2026-09-13T13:00:00.000Z'}]});
   };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { crypto: { randomUUID: () => '22222222-2222-4222-8222-222222222222' }, __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  await context.window.TravelMateCloud.saveTrip(legacy);
-  assert.equal(rpcParams.p_expected_revision, null);
-  assert.equal(rpcParams.p_expected_updated_at, legacy.cloudUpdatedAt);
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].cloudRevision, 2);
+  const ack=await c.cloud.saveTrip({...legacy,city:'Legacy edited'},'A');
+  assert.equal(ack.saved,true);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].p_owner_id,'A');
+  assert.equal(calls[0].p_trip_id,id);
+  assert.equal(calls[0].p_expected_revision,null);
+  assert.equal(calls[0].p_expected_updated_at,timestamp);
+  assert.equal(c.disk(id).cloudRevision,2);
+  assert.equal(c.disk(id).city,'Legacy edited');
+}
+test('client sends the legacy cloud timestamp when a hydrated trip lacks a revision', async t => {
+  await legacyTimestampWrite(t,'legacy-trip','2026-09-12T10:00:00.000Z');
 });
 
 test('client records a server revision conflict without marking the stale payload synced', async t => {
@@ -315,17 +323,8 @@ test('full sync discovers a tombstone and removes stale local data without attem
   assert.ok(!calls.includes('wp_a_save_trip') && !calls.includes('delete_travel_trip'));
 });
 
-test('legacy transition sends the exact hydrated PostgreSQL timestamp without JavaScript normalization', async () => {
-  const timestamp = '2026-09-13T12:34:56.123456+00:00';
-  let sent;
-  const trip = { id: 'microseconds', ownerId: 'user-1', country: 'Test', city: 'Legacy', start: '2026-01-01', end: '2026-01-02', days: 1, cloudUpdatedAt: timestamp };
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc: async (name, params) => { sent = params.p_expected_updated_at; return { error: null, data: [{ result_status: 'saved', result_revision: 2, result_updated_at: timestamp }] }; }
-  };
-  const { context } = clientContext(client, [trip]);
-  await context.window.TravelMateCloud.saveTrip(trip);
-  assert.equal(sent, timestamp);
+test('legacy transition sends the exact hydrated PostgreSQL timestamp without JavaScript normalization', async t => {
+  await legacyTimestampWrite(t,'microseconds','2026-09-13T12:34:56.123456+00:00');
 });
 
 test('historical direct-write client retains its local edit when migration revokes cloud mutation', async () => {
