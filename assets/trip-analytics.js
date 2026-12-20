@@ -167,7 +167,7 @@ function buildPersonalStats(trips,authenticatedUserId){
   var list=Array.isArray(trips)?trips:[];
   var userId=String(authenticatedUserId||'');
   var ownedAll=list.filter(function(trip){
-    return trip&&String(trip.ownerId||'')===userId&&!trip.deletedAt&&!trip.deletePending;
+    return Boolean(userId.trim())&&trip&&String(trip.ownerId||'')===userId&&!trip.deletedAt&&!trip.deletePending;
   });
   var owned=ownedAll.slice(0,50);
   var stats={
