@@ -269,14 +269,29 @@
     main.append(box);
   }
 
+  function ownedProfileTrips(data, identity) {
+    if (!data?.ready || !identity.id || data.generation !== identity.generation ||
+        data.user?.id !== identity.id || data.tripList?.showTrips !== true || !Array.isArray(data.trips)) return null;
+    var byId = new Map();
+    data.trips.forEach(function (t) {
+      if (t?.ownerId !== identity.id || typeof t.id !== 'string' || !t.id.trim() || t.id !== t.id.trim()) return;
+      byId.set(t.id, byId.has(t.id) || t.deleted || t.deletedAt || t.deleted_at || t.deletePending ? null : t);
+    });
+    return Array.from(byId.values()).filter(Boolean);
+  }
+  function profileCardKey(t) {
+    return [t.id, t.ownerId, t.city, t.country, t.name, t.start, t.end, t.image, t.imageUrl];
+  }
   function profile(main) {
     var data = window.TravelMateHomeOwner?.snapshot(), identity = session.identity;
     var user = data?.ready && data.generation === identity.generation && identity.id &&
       String(data.user?.id || '') === identity.id ? data.user : null;
     var owner = window.TravelMateUserProfile;
     var account = user ? owner.fromUser({user_metadata:user.user_metadata}) : null;
-    var tripsAvailable = !!user && Array.isArray(data.trips);
-    var trips = tripsAvailable ? data.trips.filter(trip => trip?.id && String(trip.ownerId || '') === identity.id) : [];
+    var available = ownedProfileTrips(data, identity);
+    var tripsAvailable = !!user && available !== null;
+    var trips = tripsAvailable ? available : [];
+    session.profileKey = JSON.stringify(available && trips.map(profileCardKey));
     var interests = account?.preferences.interests || [];
     var items = account ? owner.preferenceSummary(account.preferences).items : [];
     var interestArt = {
@@ -350,12 +365,13 @@
     var format = new Intl.DateTimeFormat('he-IL', {day:'numeric', month:'short', year:'numeric', timeZone:'UTC'});
     ordered.forEach(function (trip,index) {
       var title = [trip.city, trip.country].filter(Boolean).join(', ') || trip.name || 'טיול';
+      var visible = profileCardKey(trip);
       var button=btn('recent-'+index,'',function () {
-        var snapshot=window.TravelMateHomeOwner?.snapshot();
-        if (!snapshot?.ready || snapshot.generation!==identity.generation ||
-            String(snapshot.user?.id||'')!==identity.id ||
-            !snapshot.trips?.some(current=>String(current.id)===String(trip.id)&&String(current.ownerId||'')===identity.id)) {
-          unavailable('פתיחת הטיול','UNAVAILABLE_OWNER');return;
+        var current = ownedProfileTrips(window.TravelMateHomeOwner?.snapshot(), identity)
+          ?.find(function (row) { return row.id === trip.id; });
+        if (!button.isConnected || !current || !profileCardKey(current).every(function (v, i) { return v === visible[i]; })) {
+          say('פרטי הטיול השתנו או שאינם זמינים. חזרו לרשימת הטיולים ובחרו מחדש.', 'UNAVAILABLE_OWNER');
+          return;
         }
         var url=new URL('trip/custom/index.html',location.href);
         url.searchParams.set('id',String(trip.id));url.searchParams.set('owner',identity.id);
@@ -893,22 +909,39 @@
       (updateHistory!==false || !fromOverlay);
     if (returning) returnToTripShortcut(old,fromOverlay);
     if (updateHistory !== false) window.TravelMateHomeNavigation?.closeOverlay('profile40');
-    if (restoreFocus !== false && old.opener?.isConnected && same(old.identity, scope())) old.opener.focus({ preventScroll: true });
+    if (restoreFocus !== false && old.opener?.isConnected && !old.opener.disabled &&
+        !old.opener.closest('[hidden],[inert]') && same(old.identity, scope())) old.opener.focus({ preventScroll: true });
   }
   document.addEventListener('keydown', function (e) {
     if (!session || !refresh() || session.editorLease?.isOpen()) return;
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); back(); }
     if (e.key === 'Tab') {
-      var controls = Array.from(session.root.querySelectorAll('button,input,select,textarea')).filter(function (n) { return !n.disabled && n.getClientRects().length; });
-      var first = controls[0], last = controls[controls.length - 1];
-      if (e.shiftKey && (document.activeElement === first || document.activeElement === session.root.querySelector('h1'))) { e.preventDefault(); last?.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+      var controls = Array.from(session.root.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')).filter(function (n) {
+        return !n.disabled && !(n.tabIndex < 0) && !n.closest('[hidden],[inert]') && n.getClientRects().length;
+      });
+      var first = controls[0], last = controls[controls.length - 1], current = document.activeElement;
+      if (!controls.includes(current) || current === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        ((e.shiftKey ? last : first) || session.root.querySelector('h1'))?.focus();
+      }
     }
   }, true);
   window.addEventListener('beforeunload', function (e) { if (session?.draft?.dirty) { e.preventDefault(); e.returnValue = ''; } });
   // The account navigation owns the replacement entry and its focus.
   window.addEventListener('travelmate:account-context-changed', function () { close(false, false); });
-  window.addEventListener('travelmate:home-auth', refresh);
+  function refreshProfile() {
+    if (!refresh() || session.screen !== '17') return;
+    var rows = ownedProfileTrips(window.TravelMateHomeOwner?.snapshot(), session.identity);
+    if (JSON.stringify(rows && rows.map(profileCardKey)) === session.profileKey) return;
+    var key = document.activeElement?.dataset.pf40Command;
+    // A recent-N button could now open another trip. Return to the list action instead.
+    render();
+    if (key) Array.from(session.root.querySelectorAll('button')).find(function (n) {
+      return n.dataset.pf40Command === (key.startsWith('recent-') ? 'all-trips' : key);
+    })?.focus();
+  }
+  window.addEventListener('travelmate:home-auth', refreshProfile);
+  window.addEventListener('travelmate:home-rendered', refreshProfile);
   window.addEventListener('travelmate:home-auth', ()=>queueMicrotask(claimTripShortcut));
   window.addEventListener('pageshow', ()=>queueMicrotask(claimTripShortcut));
   window.addEventListener('travelmate:profile-change', function (event) {

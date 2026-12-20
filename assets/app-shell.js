@@ -469,6 +469,9 @@
     if (destinationOwner() !== view) return; // A getter may synchronously retire this view.
     if (!view.binding || !view.binding.known || !binding || !binding.known || !sameDestination(view.binding, binding)) invalidate();
   }
+  function refreshPilotTrips() {
+    if (active?.mode === 'profile') active.refreshTrips?.(false);
+  }
   function homeAuthChanged(event) {
     if (!destinationOwner()) { invalidate(); return; }
     if (!event.detail || event.detail.authenticated !== true) { invalidate(); return; }
@@ -787,43 +790,59 @@
     var stats = card(view, host, 'הטיולים שלך', 'suitcase');
     stats.classList.add('tm121-metrics');
     // No fabricated rating/photo/place counts from the approved example.
-    var cachedTrips = [], tripsReadable = false;
-    try {
-      var cloud = window.TravelMateCloud;
-      if (cloud && typeof cloud.getCachedTrips === 'function') {
-        cachedTrips = cloud.getCachedTrips();
-        tripsReadable = Array.isArray(cachedTrips);
-        if (!tripsReadable) cachedTrips = [];
-      }
-    } catch (error) { cachedTrips = []; }
+    var count;
     ['מקומות שביקרתי','טיולים','תמונות','דירוג'].forEach(function (label, index) {
       var cell = element('div','tm121-metric');
-      cell.append(element('strong','',index === 1 && tripsReadable ? String(cachedTrips.length) : '—'), element('span','',label));
+      cell.append(element('strong','','—'), element('span','',label));
+      if (index === 1) count = cell.querySelector('strong');
       stats.appendChild(cell);
     });
     gap(view, stats, 'ספירת מקומות, תמונות ודירוג אינה מחוברת לתצוגה זו.', 'profile-metrics');
     var trips = card(view, host, 'טיולים אחרונים', 'suitcase');
     var tripList = element('div','tm121-recent-trips');
     trips.appendChild(tripList);
-    cachedTrips.filter(function (trip) { return trip && trip.id; }).slice().sort(function (a,b) {
-      return String(b.start || '').localeCompare(String(a.start || ''));
-    }).slice(0,3).forEach(function (trip) {
-      var item = element('article','tm121-recent-trip');
-      var images = window.TravelMateDestinationImages;
-      var source = images && images.cached && images.cached(trip.city,trip.country);
-      if (source) {
+    var empty = gap(view, trips, '', 'profile-trips-empty'), ownerId, generation;
+    view.refreshTrips = function (initial) {
+      tripList.replaceChildren();
+      count.textContent = '—';
+      var cachedTrips = [], tripsReadable = false;
+      try {
+        var data = window.TravelMateHomeOwner?.snapshot(), actor = data?.user?.id;
+        if (initial) { ownerId = actor; generation = data?.generation; }
+        if (actor && actor === ownerId && data.generation === generation && data.ready && data.tripList?.showTrips === true && Array.isArray(data.trips)) {
+          // Use the admitted Home list. The raw cache may also contain shared rows.
+          var byId = new Map();
+          data.trips.forEach(function (t) {
+            if (t?.ownerId !== actor || typeof t.id !== 'string' || !t.id.trim() || t.id !== t.id.trim()) return;
+            byId.set(t.id, byId.has(t.id) || t.deleted || t.deletedAt || t.deleted_at || t.deletePending ? null : t);
+          });
+          cachedTrips = Array.from(byId.values()).filter(Boolean);
+          tripsReadable = true;
+        }
+      } catch (error) { cachedTrips = []; }
+      if (tripsReadable) count.textContent = String(cachedTrips.length);
+      empty.hidden = cachedTrips.length !== 0;
+      empty.textContent = tripsReadable ? 'אין טיולים שמורים להצגה.' : 'לא ניתן לקרוא את רשימת הטיולים כעת.';
+      cachedTrips.sort(function (a,b) {
+        return String(b.start || '').localeCompare(String(a.start || ''));
+      }).slice(0,3).forEach(function (trip) {
+        var item = element('article','tm121-recent-trip');
+        var images = window.TravelMateDestinationImages;
         try {
-          var url = new URL(source,location.href);
-          if (/^https?:$/.test(url.protocol)) {
-            var photo = element('img'); photo.src = url.href; photo.alt = ''; photo.loading = 'lazy'; item.appendChild(photo);
+          var source = images?.cached?.(trip.city,trip.country);
+          if (source) {
+            var url = new URL(source,location.href);
+            if (url.origin === location.origin && /^\/assets\/v121-media\/[a-z0-9-]+\.jpg$/.test(url.pathname) && !url.search && !url.hash) {
+              var photo = element('img'); photo.src = url.href; photo.alt = ''; photo.loading = 'lazy'; item.appendChild(photo);
+            }
           }
         } catch (error) {}
-      }
-      item.append(element('strong','',String(trip.city || trip.country || 'טיול')),
-        element('small','',String(trip.start || '') + ' – ' + String(trip.end || '')));
-      tripList.appendChild(item);
-    });
-    if (!tripList.children.length) gap(view,trips,tripsReadable ? 'אין טיולים שמורים להצגה.' : 'לא ניתן לקרוא את רשימת הטיולים כעת.','profile-trips-empty');
+        item.append(element('strong','',String(trip.city || trip.country || 'טיול')),
+          element('small','',String(trip.start || '') + ' – ' + String(trip.end || '')));
+        tripList.appendChild(item);
+      });
+    };
+    view.refreshTrips(true);
     trips.appendChild(button('הצג הכל','trips','chevron-left'));
     var prefs = host.querySelector('.cloud-declared-preferences');
     move(view, prefs, host);
@@ -1011,6 +1030,10 @@
     var target = actionTarget(action);
     if (target) target.click(); // Existing canonical route/command and guards.
   }
+  function currentPilot() {
+    var current = new URLSearchParams(location.search).getAll('v12pilot');
+    return accountPilot && current.length === 1 && current[0] === requested;
+  }
   function sync() {
     if (stopped || restoring) return;
     if (dismissal && (!dismissal.view.backdrop.isConnected || !dismissal.view.backdrop.classList.contains('open'))) clearDismissal(dismissal);
@@ -1023,12 +1046,12 @@
     if (destinationRoot && destinationRoot.classList.contains('open')) {
       if (dismissal) return;
       mode = 'destination'; backdrop = destinationRoot;
-    } else if (accountPilot) {
-      ['profile','settings'].some(function (candidate) {
+    } else if (currentPilot()) {
+      var shown = ['profile','settings'].filter(function (candidate) {
         var node = document.querySelector(roots[candidate]);
-        if (node && !node.hidden) { mode = candidate; backdrop = node; return true; }
-        return false;
+        return node && !node.hidden;
       });
+      if (shown.length === 1) { mode = shown[0]; backdrop = document.querySelector(roots[mode]); }
     }
     // Auth UI remains owned by Home. Never style a signed-out/recovery form as Profile.
     if (mode === 'profile' && (!document.body.classList.contains('is-authenticated') ||
@@ -1119,15 +1142,32 @@
   function start() {
     if (stopped || pending) return;
     pending = true;
-    var ticket = epoch;
+    var ticket = epoch, entry = location.href;
+    var owner = window.TravelMateHomeOwner, startSnapshot = owner?.snapshot();
     var loader = window.TravelMateFeatures;
     Promise.resolve(loader && loader.ensureAccount ? loader.ensureAccount() : false).then(function (ready) {
       pending = false;
       if (stopped || ready === false) return;
       observeDialogs();
-      if (ticket !== epoch) return; // A changed account may open only through a new user activation.
+      if (ticket !== epoch || !currentPilot() || entry !== location.href || loader !== window.TravelMateFeatures) return;
+      if (owner) {
+        var latest = owner.snapshot();
+        if (owner !== window.TravelMateHomeOwner || !startSnapshot?.ready || !latest?.ready ||
+            latest.generation !== startSnapshot.generation || latest.user?.id !== startSnapshot.user?.id) return;
+      }
+      if (Object.values(roots).some(function (sel) {
+        var dialog = document.querySelector(sel);
+        return dialog && !dialog.hidden;
+      })) return;
       var target = actionTarget(requested);
-      if (target) target.click();
+      var focused = document.activeElement;
+      if (focused && focused !== document.body && focused !== document.documentElement && focused !== target) return;
+      if (document.body.classList.contains('about-open') || Array.from(document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open]')).some(function (n) {
+        return !n.closest('[hidden],[inert],[aria-hidden="true"]') && n.getClientRects().length && getComputedStyle(n).visibility === 'visible';
+      })) return;
+      if (target?.isConnected && !target.disabled && !target.closest('[hidden],[inert]') &&
+          target.getClientRects().length && !document.querySelector('.profile-wizard-backdrop:not([hidden])') &&
+          !destinationRoot?.classList.contains('open') && ticket === epoch) target.click();
     }, function () { pending = false; });
   }
   function dispose() {
@@ -1138,6 +1178,7 @@
     restore();
     if (observer) observer.disconnect();
     window.removeEventListener('travelmate:home-auth', homeAuthChanged);
+    window.removeEventListener('travelmate:home-rendered', refreshPilotTrips);
     window.removeEventListener('travelmate:wizard-continuity-changed', destinationContinuityChanged);
     window.removeEventListener('travelmate:wizard-draft-changed', draftChanged);
     ['click','keydown','beforeinput','input','change','submit'].forEach(function (type) { document.removeEventListener(type, guardDestinationAction, true); });
@@ -1157,6 +1198,7 @@
     document.removeEventListener('DOMContentLoaded', start);
   }
   window.addEventListener('travelmate:home-auth', homeAuthChanged);
+  window.addEventListener('travelmate:home-rendered', refreshPilotTrips);
   window.addEventListener('travelmate:wizard-continuity-changed', destinationContinuityChanged);
   window.addEventListener('travelmate:wizard-draft-changed', draftChanged);
   ['click','keydown','beforeinput','input','change','submit'].forEach(function (type) { document.addEventListener(type, guardDestinationAction, true); });

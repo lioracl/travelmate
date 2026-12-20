@@ -16,6 +16,9 @@ function mount(screen='01',preset={}){
      if(first)n.children.unshift(...values);else n.children.push(...values);};
    Object.defineProperties(n,{childNodes:{get(){return n.children}},isConnected:{get(){return n===doc.body||!!n.parentNode?.isConnected}}});
    Object.assign(n,{
+    style:{setProperty(k,v){this[k]=v;}},
+    insertBefore(c,before){if(before&&!this.children.includes(before))throw new Error('missing sibling');c.remove();c.parentNode=this;this.children.splice(before?this.children.indexOf(before):this.children.length,0,c);return c},
+    removeEventListener(k,fn){events[k]=(events[k]||[]).filter(f=>f!==fn);},
     append:(...a)=>attach(a),appendChild:c=>{attach([c]);return c},prepend:(...a)=>attach(a,true),
     replaceChildren(...a){for(const c of [...this.children])c.remove();attach(a)},
     remove(){if(!this.parentNode)return;if(this.contains(doc.activeElement))doc.activeElement=doc.body;
@@ -26,6 +29,9 @@ function mount(screen='01',preset={}){
     matches(sel){
      const exact=sel.match(/^\[data-home-action="([^"]+)"\]$/);
      if(exact)return n.dataset.homeAction===exact[1];
+     const profile=sel.match(/^\[data-pf40-command="([^"]+)"\]$/);
+     if(profile)return n.dataset.pf40Command===profile[1];
+     if(sel==='[hidden]')return !!this.hidden;
      if(sel.includes(','))return sel.split(',').some(k=>this.matches(k.trim()));
      if(sel==='[inert]')return !!this.inert;
      if(sel.includes(' ')){let i=sel.lastIndexOf(' ');return this.matches(sel.slice(i+1))&&!!this.parentNode?.closest(sel.slice(0,i));}
@@ -47,6 +53,7 @@ function mount(screen='01',preset={}){
  doc.createElement=element;doc.createTextNode=t=>Object.assign(element('#text'),{textContent:t});doc.querySelector=k=>doc.body.querySelector(k);doc.querySelectorAll=k=>doc.body.querySelectorAll(k);
  let onRoute,hook;
  const win={confirm:()=>false,addEventListener(k,f){(events[k]??=[]).push(f)},TravelMateHomeNavigation:{bind(f){onRoute=f;f({screen,tripId:''})},navigate(s,id){routes.push([s,id]);}},
+  removeEventListener(k,fn){events[k]=(events[k]||[]).filter(f=>f!==fn);},dispatchEvent(e){for(const f of [...events[e.type]||[]])f(e);return true;},
   TravelMateHomeOwner:{snapshot(){return structuredClone(x)},closeAccount(){if(hook)hook()}}};
  const loc={href:'https://synthetic.invalid/index.html?screen='+screen};
  if(screen!=='06')script.runInNewContext({document:doc,window:win,location:loc,history:{state:null},URL,queueMicrotask,console,getComputedStyle:c=>({visibility:c.style.visibility||'visible'})});
