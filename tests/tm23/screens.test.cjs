@@ -827,3 +827,107 @@ test('19 • do not show cached statistics after switching owner, even with clea
  const f=mount('19',{summaryOwner:'B',summary:{nextTrip:'חסוי',todayActivities:7}});
  assert.deepEqual(f.doc.body.querySelector('.v121-home-stats').querySelectorAll('strong').map(n=>n.textContent),['—','—']);
 });
+
+function cards06(kind='attention',href='#plan'){
+ const f=mount('06'),{win,doc,loc}=f, listeners={}, calls=[];
+ loc.href='https://synthetic.invalid/trip/custom/index.html?id=T&owner=A#overview';
+ Object.assign(doc.body.dataset,{screenId:'06',tripView:'overview'});
+ const html=fs17.readFileSync('trip/custom/index.html','utf8');
+ const type='data-overview-'+kind;
+ assert.ok(html.includes(type+'>'));
+ const card=doc.createElement('article'),body=doc.createElement('div'),control=doc.createElement(kind==='next'?'button':'a');
+ card.dataset['overview'+kind[0].toUpperCase()+kind.slice(1)]='';
+ if(kind==='attention')control.dataset.overviewAttentionLink='';
+ if(kind==='next')control.dataset.next25Open='';
+ else control.setAttribute('href',href);
+ card.append(body,control);doc.body.append(card);
+ const find=card.querySelector.bind(card);
+ card.querySelector=s=>s===':scope > a'?card.children.find(x=>x.tagName==='a'):find(s);
+ const many=doc.querySelectorAll;
+ doc.querySelectorAll=s=>s.startsWith('[data-overview-budget] > a')?(kind==='budget'?[control]:[]):many(s);
+ doc.addEventListener=(type,fn,capture)=>{(listeners[type]??=[]).push({fn,capture:capture===true})};
+ Object.assign(win,{TravelMateHistory:{navigate(key){calls.push(key)}},TravelMateActivityPresentation:{},
+  TravelMatePlaces40:{isAvailable:()=>true},TravelMateBudget40:{isAvailable:()=>true}});
+ const source=fs17.readFileSync('assets/v121-overview-06.js','utf8');
+ vm17.runInNewContext(source,{window:win,location:loc,document:doc,history:{state:null},URL,console,
+   getComputedStyle:()=>({visibility:'visible'}),MutationObserver:class{observe(){}disconnect(){}}});
+ function click(target=body,detail={}){
+   const e={button:0,target,...detail,preventDefault(){this.defaultPrevented=true},stopImmediatePropagation(){this.stop=true}};
+   for(const {fn}of [...listeners.click].sort((a,b)=>Number(b.capture)-Number(a.capture))){
+     fn(e);if(e.stop)break;
+   }
+   if(!e.defaultPrevented && target===control)calls.push(kind==='next'?'25':control.getAttribute('href'));
+ }
+ control.click=()=>click(control);
+ return Object.assign(f,{card,control,body,click,calls,recheck(){
+   for (const {fn}of listeners['travelmate:wave20-ready']) fn({});
+ }});
+}
+for(const [kind,href,expected] of [['attention','#places','#places'],['attention','#budget','#budget'],
+ ['attention','#plan','#plan'],['budget','#budget','#budget'],['next','#plan','plan']])
+ test('06 • primary card action and native control remain distinct • '+kind+' '+href,()=>{
+  const f=cards06(kind,href);f.click();assert.deepEqual(f.calls,[expected]);
+  f.click(f.control,{detail:0});assert.deepEqual(f.calls,[expected,kind==='next'?'25':expected]);
+ });
+for(const [name,modify]of Object.entries({
+  'ctrl':(f,e)=>e.ctrlKey=true,'prevented':(f,e)=>e.defaultPrevented=true,
+  'middle':(f,e)=>e.button=1,'sleep':f=>f.refresh('pagehide'),'other view':f=>f.doc.body.dataset.tripView='budget',
+  'hidden':f=>f.card.hidden=true,'hidden parent':f=>f.doc.body.inert=true,
+  'detached':f=>f.card.remove(),'changed trip':f=>f.control.setAttribute('href','?id=X&owner=A#places'),
+  'duplicate id':f=>f.control.setAttribute('href','?id=T&owner=A&id=X#budget'),
+  'destination retired':f=>f.win.TravelMateActivityPresentation=null
+}))test('06 • attention card must ignore '+name,()=>{
+ const f=cards06(),e={};modify(f,e);f.click(f.body,e);assert.deepEqual(f.calls,[]);
+});
+for (const kind of ['attention','budget'])for (const [name,alter] of Object.entries({
+ 'external':f=>f.control.setAttribute('href','https://other.invalid/#budget'),
+ 'cross-owner':f=>f.control.setAttribute('href','?owner=C&id=T#budget'),
+ 'lost admission':f=>f.win.TravelMateBudget40.isAvailable=()=>false
+}))test('06 • revalidate native '+kind+' arrow on '+name,()=>{
+ const f=cards06(kind,'#budget');alter(f);f.click(f.control);assert.deepEqual(f.calls,[]);
+});
+
+for (const interrupted of [false,true])test('06 • respect independent disabled budget links through admission refresh '+interrupted,()=>{
+ const f=cards06('budget','#budget');f.control.setAttribute('aria-disabled','true');
+ f.control.setAttribute('title','ללא גישה זמנית');
+ if(interrupted){f.win.TravelMateBudget40.isAvailable=()=>false;f.recheck();f.win.TravelMateBudget40.isAvailable=()=>true;}
+ f.recheck();f.click();assert.deepEqual(f.calls,[]);assert.equal(f.control.getAttribute('title'),'ללא גישה זמנית');
+});
+test('06 • return the budget link after a transient availability loss',()=>{
+ const f=cards06('budget','#budget');f.win.TravelMateBudget40.isAvailable=()=>false;
+ f.recheck();f.click();assert.deepEqual(f.calls,[]);
+ f.win.TravelMateBudget40.isAvailable=()=>true;f.recheck();f.click();assert.deepEqual(f.calls,['#budget']);
+});
+test('06 • narrow RTL overview leaves room for the label and thumbnail next to the touch action',()=>{
+ const css=fs17.readFileSync('assets/v121-overview-06.css','utf8');
+ const rules=css.split('\n').filter(x=>x.includes('[data-overview-next]') && x.includes('[data-overview-lodging]'));
+ const columns=rules.findLast(x=>x.includes('grid-template-columns:'));
+ assert.ok(columns.includes('minmax(0,1fr)')&&columns.includes('min(38%,70px)'),columns);
+ assert.ok(rules.some(rule=>rule.includes('>img{')&&rule.includes('max-width:100%')));
+ assert.ok(css.split('\n').some(x=>x.includes('.overview-status-card')&&x.includes('overflow-wrap:anywhere')));
+ assert.ok(css.split('\n').some(x=>x.includes('.overview-status-card')&&x.includes('focus-visible')&&x.includes('outline-offset:-')));
+ assert.ok(css.split('\n').some(x=>x.includes('.overview-status-card > button')&&x.includes('44px')));
+});
+
+function viewFromCard(f){
+ const source=fs17.readFileSync('assets/trip-redesign.js','utf8');
+ const i=source.indexOf('  function viewFromLink('),j=source.indexOf('  // Feature shortcuts',i);
+ assert.ok(i>0 && j>i);
+ const window={location:new URL(f.loc.href)};
+ return vm17.runInNewContext(source.slice(i,j)+'\nviewFromLink(link)',{
+  window,URL,link:{href:new URL(f.calls[0],f.loc.href).href}
+ });
+}
+for(const view of ['places','plan','budget'])for(const native of [true,false])
+ test('06 • the installed router opens '+view+' from a refreshed attention link under ?view=overview • native='+native,()=>{
+  const f=cards06();
+  f.loc.href='https://synthetic.invalid/trip/custom/index.html?id=T&owner=A&view=overview';
+  f.control.setAttribute('href','#'+view);
+  f.click(native?f.control:f.body);
+  assert.equal(f.calls.length,1);assert.equal(viewFromCard(f),view);
+  const target=new URL(f.calls[0],f.loc.href);assert.equal(target.searchParams.get('id'),'T');assert.equal(target.searchParams.get('owner'),'A');
+ });
+for(const conflict of ['?id=T&owner=A&view=places#budget','?id=T&owner=A&view=budget&view=plan'])
+ test('06 • the effective router must never see contradictory destinations '+conflict,()=>{
+  const f=cards06('budget','#budget');f.control.setAttribute('href',conflict);f.click();f.click(f.control);assert.deepEqual(f.calls,[]);
+ });

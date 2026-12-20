@@ -106,10 +106,14 @@ html[data-theme="dark"] body#v121-trip[data-screen-id="06"][data-trip-view="over
 /* Wave20 fidelity: preserve card geometry and keep weather content top-aligned. */
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top-widget]{align-content:start}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content .overview-status-card{height:auto;min-height:124px}
-body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div{display:grid;grid-template-columns:1fr 70px;column-gap:6px}
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div{display:grid;grid-template-columns:minmax(0,1fr) min(38%,70px);column-gap:6px}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div>small{grid-column:1/-1;margin-bottom:10px}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div>strong{grid-column:1;grid-row:2;font-size:11px}
-body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div>img{grid-column:2;grid-row:2/4;margin:0;float:none}
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div>img{grid-column:2;grid-row:2/4;margin:0;float:none;max-width:100%;object-fit:cover}
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content .overview-status-card>div{min-width:0;overflow-wrap:anywhere}
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content .overview-status-card>div>small{display:block;padding-inline-end:34px}
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content .overview-status-card>:is(a,button):focus-visible{outline-offset:-4px;border-radius:12px}
+html[data-theme="dark"] body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content .overview-status-card>:is(a,button):focus-visible{outline-color:#8bc9ff}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content :is([data-overview-next],[data-overview-lodging])>div>span{grid-column:1;grid-row:3;font-size:9px}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #main-content .overview-status-card span.overview-status-icon{font-size:17px}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] #overview [data-trip-profile-avatar]{opacity:1;filter:none}

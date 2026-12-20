@@ -55,13 +55,29 @@
   }
   function admittedPlacesEntry(node, target) {
     if (target === '08') return !!window.TravelMatePlaces40?.isAvailable();
-    if (target !== 'attention') return false;
+    if (target !== 'attention' && target !== 'budget-card') return false;
     try {
-      var url = new URL(node.getAttribute('href'), location.href), current = new URL(location.href);
-      if (url.origin !== current.origin || url.pathname !== current.pathname ||
-          ['id','owner','invite'].some(function (key) { return url.searchParams.get(key) !== current.searchParams.get(key); })) return false;
-      if (url.hash === '#places' || (!url.hash && url.searchParams.get('view') === 'places')) return !!window.TravelMatePlaces40?.isAvailable();
-      var view = url.hash.slice(1) || url.searchParams.get('view');
+      var href = node.getAttribute('href');
+      if (!href) return false;
+      var url = new URL(href, location.href), current = new URL(location.href);
+      if (url.origin !== current.origin || url.pathname !== current.pathname || url.username || url.password ||
+          ['id','owner','invite'].some(function (key) {
+            return url.searchParams.getAll(key).length > 1 || current.searchParams.getAll(key).length > 1 ||
+              url.searchParams.get(key) !== current.searchParams.get(key);
+          })) return false;
+      // custom-trip refreshes the attention arrow with a bare fragment. The router
+      // resolves query view first, so a retained ?view=overview would open Overview again.
+      const query = url.searchParams.get('view'), fragment = url.hash.slice(1);
+      const relative = href === '#' + fragment;
+      if (url.searchParams.getAll('view').length > 1 || (!relative && query && fragment && query !== fragment)) return false;
+      var view = relative ? fragment : query || fragment;
+      if (target === 'budget-card' && view !== 'budget') return false;
+      if (relative && query && query !== view && ['plan','budget','places'].includes(view)) {
+        url.hash = '';
+        url.searchParams.set('view',view);
+        node.setAttribute('href',url.href);
+      }
+      if (view === 'places') return !!window.TravelMatePlaces40?.isAvailable();
       return view === 'plan' ? !!window.TravelMateActivityPresentation :
         view === 'budget' ? !!window.TravelMateBudget40?.isAvailable() : false;
     }
@@ -74,19 +90,23 @@
     unavailable.forEach(function (entry) {
       document.querySelectorAll(entry[0]).forEach(function (node) {
         if (entry[1] === '01' || (entry[1] === '17' && (node.closest('[data-chat58-tools]') || window.TravelMateAppShell?.ownsTripHeader?.(node) || avatarShortcutScope(node))) || (entry[1] === '07' && window.TravelMateActivityPresentation) || (entry[1] === '15' && window.TravelMateBudget40 && window.TravelMateBudget40.isAvailable()) || (entry[1] === '28' && window.TravelMateSmart28) || admittedPlacesEntry(node, entry[1])) {
-          if (originalUnavailableStyles.has(node)) {
-            var initialStyle = originalUnavailableStyles.get(node);
-            if (initialStyle === null) node.removeAttribute('style');
-            else node.setAttribute('style', initialStyle);
-            originalUnavailableStyles.delete(node);
+          // Restore only a restriction imposed here. Keep unrelated locks and labels intact.
+          var original = originalUnavailableStyles.get(node);
+          if (!original) return;
+          for (const name of ['style','aria-disabled','title']) {
+            if (original[name] == null) node.removeAttribute(name);
+            else node.setAttribute(name, original[name]);
           }
-          node.disabled = false;
-          ['data-v121-unavailable','data-v121-target-screen','aria-disabled','data-feature-feedback-ready'].forEach(function(name){node.removeAttribute(name);});
-          node.removeAttribute('title');
+          if (node.tagName === 'BUTTON') node.disabled = original.disabled;
+          originalUnavailableStyles.delete(node);
+          ['data-v121-unavailable','data-v121-target-screen','data-feature-feedback-ready'].forEach(function(name){node.removeAttribute(name);});
           return;
         }
         if (node.dataset.v121Unavailable === 'true') return;
-        if (!originalUnavailableStyles.has(node)) originalUnavailableStyles.set(node, node.getAttribute('style'));
+        if (!originalUnavailableStyles.has(node)) originalUnavailableStyles.set(node,{
+          style:node.getAttribute('style'), title:node.getAttribute('title'),
+          disabled:node.disabled, 'aria-disabled':node.getAttribute('aria-disabled')
+        });
         node.dataset.v121Unavailable = 'true';
         node.dataset.v121TargetScreen = entry[1];
         node.setAttribute('aria-disabled', 'true');
@@ -99,6 +119,25 @@
   document.addEventListener('travelmate:wave20-ready',markUnavailable);
   var admissionObserver = new MutationObserver(markUnavailable);
   admissionObserver.observe(document.body, {childList:true,subtree:true});
+  function currentCard(card) {
+    return alive && !sleeping && !document.hidden && document.body.dataset.tripView === 'overview' &&
+      card.isConnected && !card.closest('[hidden],[inert],[aria-hidden="true"]');
+  }
+  function currentCardLink(card, link) {
+    return currentCard(card) && link?.isConnected && !link.hidden && !link.inert &&
+      link.getAttribute('aria-disabled') !== 'true' && link.getAttribute('aria-hidden') !== 'true' &&
+      admittedPlacesEntry(link,card.hasAttribute('data-overview-budget')?'budget-card':'attention');
+  }
+  // Admission can change between the last render and keyboard or pointer activation.
+  function guardCardLink(event) {
+    const link=event.target.closest('a');
+    const card=link?.closest('[data-overview-budget],[data-overview-attention]');
+    if (!card || card.querySelector(':scope > a')!==link || currentCardLink(card,link)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  document.addEventListener('click',guardCardLink,true);
+  document.addEventListener('auxclick',guardCardLink,true);
   document.addEventListener('click', function (event) {
     if (!event.target.closest('[data-v121-unavailable="true"]')) return;
     event.preventDefault();
@@ -121,14 +160,13 @@
       !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
     var overviewActivation = plainActivation && !sleeping && document.body.dataset.tripView === 'overview';
     var nextCard = event.target.closest('[data-overview-next]');
-    if (overviewActivation && nextCard && !event.target.closest('a,button,input,textarea,select') && !nextCard.inert && window.TravelMateActivityPresentation && window.TravelMateHistory) {
+    if (overviewActivation && nextCard && !event.target.closest('a,button,input,textarea,select') && currentCard(nextCard) && window.TravelMateActivityPresentation && window.TravelMateHistory) {
       event.preventDefault(); window.TravelMateHistory.navigate('plan'); return;
     }
     var actionCard = event.target.closest('[data-overview-budget],[data-overview-attention]');
-    if (actionCard && (overviewActivation || event.target.closest('[data-overview-attention]')) &&
-        !actionCard.inert && !event.target.closest('a,button,input,textarea,select')) {
+    if (actionCard && overviewActivation && !event.target.closest('a,button,input,textarea,select')) {
       var actionLink = actionCard.querySelector(':scope > a');
-      if (actionLink && !actionLink.hidden && actionLink.getAttribute('aria-disabled') !== 'true') {
+      if (currentCardLink(actionCard,actionLink)) {
         event.preventDefault();
         actionLink.click();
         return;
