@@ -793,7 +793,7 @@
       return initialized;
     },
     resolveMedia: function (place) { return enrichWikidata(Object.assign({}, place || {})); },
-    invalidateMedia: function (place) { var key = place && (place.id || place.wikidata || place.wikipedia || place.wikipediaUrl || place.name); if (key) placeMediaCache.delete(key); }
+    invalidateMedia: function (place) { var key = place && placeMediaKey(place); if (key) placeMediaCache.delete(key); }
   };
   window.dispatchEvent(new CustomEvent('travelmate:nearby-ready'));
   window.TravelMateNearbyTest = { applyContextualResults: applyContextualResults, renderPlaces: renderPlaces, gpsSearchRadius: gpsSearchRadius, normalizePlaceName: normalizePlaceName, poiScore: poiScore, canonicalPlaces: canonicalPlaces, wireResultTools: wireResultTools, enableRtlText: enableRtlText, keepHebrewOrEnglishLabels: keepHebrewOrEnglishLabels, categoryCount: categoryRegistry.length };
