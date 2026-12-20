@@ -1,78 +1,90 @@
 const {runtime: ownerRuntime, ledger, trip, pause} = require('./tm22/runtime.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..');
+async function sharedTripFixture(t) {
+  const own=trip('same-id','A',{city:'Own'});
+  const shared=trip(own.id,'B',{city:'Shared'});
+  const server=ledger([own,shared]);
+  server.share(shared.id,'B','A','editor');
+  const c=await ownerRuntime(t,server);
+  await c.cloud.syncLocalTrips();
+  assert.equal(c.disk(own.id,'A').city,'Own');
+  assert.equal(c.disk(shared.id,'B').city,'Shared');
+  assert.equal(c.disk(shared.id,'B').budget,undefined);
 
-function runtime(client, trips) {
-  const storage = new Map([
-    ['travelmate-active-user', 'user-1'],
-    ['travelmate-trips', JSON.stringify(trips || [])]
-  ]);
-  const context = {
-    console,
-    setTimeout,
-    clearTimeout,
-    CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; },
-    localStorage: {
-      getItem: (key) => storage.has(key) ? storage.get(key) : null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: (key) => storage.delete(key)
-    },
-    window: {
-      crypto: { randomUUID: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
-      __travelMateSupabaseClient: client,
-      dispatchEvent() {},
-      addEventListener() {}
-    },
-    document: {}
+  // The test observes the client at the shared RPC boundary. A deterministic
+  // acknowledgement exercises client routing; it does not qualify a deployed RPC.
+  const rpc=c.sdk.rpc;
+  const observed=[], sharedMutationIds=new Set();
+  c.sdk.rpc=async (name,args)=>{
+    if(name==='wp_a_save_trip' && args.p_owner_id==='B'){
+      const calls=server.calls.filter(call=>call.name==='can_edit_trip'&&
+        call.actor==='A'&&call.args.p_owner==='B'&&call.args.p_trip_id===shared.id);
+      assert.ok(calls.length>0);
+      assert.equal(c.cloud.currentUserId(),'A');
+      assert.equal(args.p_trip_id,shared.id);
+      assert.equal(args.p_trip.id,shared.id);
+      assert.equal(args.p_trip.ownerId,'B');
+      assert.equal(args.p_expected_revision,4);
+      assert.ok(args.p_mutation_id && !sharedMutationIds.has(args.p_mutation_id));
+      assert.equal(args.p_trip.budget,undefined);
+      assert.equal(args.p_trip.expenses,undefined);
+      sharedMutationIds.add(args.p_mutation_id);
+      observed.push({owner:'B',id:args.p_trip_id,mutation:args.p_mutation_id});
+      return {data:[{result_status:'saved',result_revision:5,result_updated_at:'2026-07-01T00:00:05.000Z'}]};
+    }
+    if(name==='wp_a_save_trip')observed.push({owner:args.p_owner_id,id:args.p_trip_id,mutation:args.p_mutation_id});
+    return rpc(name,args);
   };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  return { context, storage };
+  return {c,own,shared,observed};
 }
 
-test('deleting one owner trip does not suppress a shared trip with the same id', async () => {
-  const own = { id: 'same-id', ownerId: 'user-1', country: 'A', city: 'Own', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 1 };
-  const shared = { id: 'same-id', ownerId: 'owner-2', country: 'B', city: 'Shared', start: '2026-02-01', end: '2026-02-02', days: 1, cloudRevision: 4 };
-  const calls = [];
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc(name, params) {
-      calls.push({ name, params });
-      if (name === 'delete_travel_trip') return Promise.resolve({ error: null, data: [{ result_status: 'deleted', result_revision: 2, result_updated_at: '2026-09-21T12:00:00.000Z', result_deleted_at: '2026-09-21T12:00:00.000Z' }] });
-      if (name === 'save_travel_trip') return Promise.resolve({ error: null, data: [{ result_status: 'saved', result_revision: 5, result_updated_at: '2026-09-21T12:01:00.000Z', result_deleted_at: null }] });
-      throw new Error('Unexpected RPC: ' + name);
-    }
-  };
-  const { context } = runtime(client, [own, shared]);
-  await context.window.TravelMateCloud.deleteTrip(own);
-  const result = await context.window.TravelMateCloud.saveTrip(shared, 'user-1');
-  assert.equal(result.saved, true);
-  const save = calls.find((call) => call.name === 'save_travel_trip');
-  assert.ok(save);
-  assert.equal(save.params.p_owner_id, 'owner-2');
+test('deleting one owner trip does not suppress a shared trip with the same id', async t => {
+  const {c,own,shared,observed}=await sharedTripFixture(t);
+  const deleted=await c.cloud.deleteTrip(c.disk(own.id,'A'),'A');
+  assert.equal(deleted.deleted,true);
+  assert.equal(c.disk(own.id,'A'),undefined);
+  assert.equal(c.backup(own.id,'A'),undefined);
+  assert.equal(c.server.get(own.id,'A').deleted,true);
+  assert.equal(c.disk(shared.id,'B').city,'Shared');
+
+  const result=await c.cloud.saveTrip({...c.disk(shared.id,'B'),city:'Shared updated'},'A');
+  assert.equal(result.saved,true);
+  assert.deepEqual(observed.map(({owner,id})=>[owner,id]),[['B',shared.id]]);
+  assert.equal(c.disk(shared.id,'B').city,'Shared updated');
+  assert.equal(c.backup(shared.id,'B','A').city,'Shared updated');
+  assert.equal(c.disk(own.id,'A'),undefined);
+
+  c.server.share(shared.id,'B','A','viewer');
+  const before=c.disk(shared.id,'B');
+  await assert.rejects(c.cloud.saveTrip({...before,city:'Denied viewer edit'},'A'),{code:'TRIP_EDIT_FORBIDDEN'});
+  assert.equal(observed.length,1);
+  assert.deepEqual(c.disk(shared.id,'B'),before);
 });
 
-test('debounced saves for equal trip ids stay isolated by owner', async () => {
-  const first = { id: 'same-id', ownerId: 'user-1', country: 'A', city: 'Own', start: '2026-01-01', end: '2026-01-02', days: 1 };
-  const second = { id: 'same-id', ownerId: 'owner-2', country: 'B', city: 'Shared', start: '2026-02-01', end: '2026-02-02', days: 1 };
-  const owners = [];
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc(name, params) {
-      if (name !== 'save_travel_trip') throw new Error('Unexpected RPC: ' + name);
-      owners.push(params.p_owner_id);
-      return Promise.resolve({ error: null, data: [{ result_status: 'saved', result_revision: 1, result_updated_at: '2026-09-21T12:02:00.000Z', result_deleted_at: null }] });
-    }
-  };
-  const { context } = runtime(client, [first, second]);
-  context.window.TravelMateCloud.queueTripSave(first, 2);
-  context.window.TravelMateCloud.queueTripSave(second, 2);
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  assert.deepEqual(owners.sort(), ['owner-2', 'user-1']);
+test('debounced saves for equal trip ids stay isolated by owner', {timeout:3500}, async t => {
+  const {c,own,shared,observed}=await sharedTripFixture(t);
+  const ownerAck=Promise.withResolvers(), sharedAck=Promise.withResolvers();
+  const failed=Promise.withResolvers();
+  failed.promise.catch(()=>{});
+  c.win.addEventListener('travelmate:trip-synced',event=>{
+    if(event.detail.id!==own.id)return;
+    if(event.detail.ownerId==='A')ownerAck.resolve(event.detail);
+    if(event.detail.ownerId==='B')sharedAck.resolve(event.detail);
+  });
+  c.win.addEventListener('travelmate:sync-error',event=>failed.reject(event.detail));
+  const updates=await Promise.all([
+    c.cloud.queueTripSave({...c.disk(own.id,'A'),city:'Own updated'},0),
+    c.cloud.queueTripSave({...c.disk(shared.id,'B'),city:'Shared updated'},0)
+  ]);
+  const results=await Promise.race([Promise.all([ownerAck.promise,sharedAck.promise]),failed.promise]);
+  assert.deepEqual(observed.map(({owner,id})=>[owner,id]).sort(),[['A',own.id],['B',shared.id]]);
+  assert.notEqual(updates[0].syncMutationId,updates[1].syncMutationId);
+  assert.deepEqual(results.map(row=>row.mutationId),updates.map(row=>row.syncMutationId));
+  assert.equal(c.disk(own.id,'A').city,'Own updated');
+  assert.equal(c.disk(shared.id,'B').city,'Shared updated');
+  assert.equal(c.backup(shared.id,'B','A').city,'Shared updated');
 });
 
 
