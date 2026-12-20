@@ -1858,12 +1858,17 @@
     if (typeof select!=='function') return false;
     return openActivityPlace(trigger,signal,select,null);
   }
-  function openFreeTimeFromPlan(scope, day, trigger, returnToPlan) {
-    var owner=context(), navigation=window.TravelMateHistory;
-    if(!owner || disposed || root || !navigation || document.body.dataset.tripView!=='plan' ||
-       !trigger.isConnected || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day<owner.trip.start || day>owner.trip.end ||
+  function freeTimePlanOwner(scope, day) {
+    var owner=context();
+    if(!owner || disposed || !window.TravelMateHistory || document.body.dataset.tripView!=='plan' ||
+       !scope?.trip || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day<owner.trip.start || day>owner.trip.end ||
        String(scope.trip.id)!==owner.tripId || String(scope.trip.ownerId)!==owner.ownerId ||
-       scope.userId!==owner.userId || scope.generation!==owner.generation || scope.epoch!==owner.epoch)return;
+       scope.userId!==owner.userId || scope.generation!==owner.generation || scope.epoch!==owner.epoch)return null;
+    return owner;
+  }
+  function openFreeTimeFromPlan(scope, day, trigger, returnToPlan) {
+    var owner=freeTimePlanOwner(scope,day), navigation=window.TravelMateHistory;
+    if(!owner || root || !trigger?.isConnected || typeof returnToPlan!=='function')return;
     var controller=new AbortController(), timer=setTimeout(finish,2500);
     function finish(){clearTimeout(timer);controller.abort();}
     function show(){
@@ -1891,7 +1896,7 @@
   window.addEventListener('travelmate:account-context-changed',retireAccount);
   window.addEventListener('pagehide',dispose);
   window.addEventListener('pageshow',function(e){if (e.persisted && !accountRetired) {disposed = false; reset(); mount();}});
-  window.TravelMatePlaces40 = Object.freeze({mount:mount, update:update, dispose:dispose, open:open, openFreeTimeFromPlan:openFreeTimeFromPlan, openSavedPicker:openSavedPicker, openActivityDirections:openActivityDirections, isAvailable:function(){return !disposed;}});
+  window.TravelMatePlaces40 = Object.freeze({mount:mount, update:update, dispose:dispose, open:open, canOpenFreeTimeFromPlan:function(scope,day){return Boolean(freeTimePlanOwner(scope,day));}, openFreeTimeFromPlan:openFreeTimeFromPlan, openSavedPicker:openSavedPicker, openActivityDirections:openActivityDirections, isAvailable:function(){return !disposed;}});
   document.dispatchEvent(new Event('travelmate:wave20-ready'));
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',mount,{once:true}); else mount();
 })();

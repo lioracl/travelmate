@@ -1815,7 +1815,7 @@ else if(detailCurrent(note)){
   exportDay.dataset.wavePlanExport='';exportDay.disabled=!window.TravelMateCalendarExport || !window.TravelMateCalendarExportUI;
   var free=btn('זמן פנוי',()=>openFreeTime(c,selectedDate,free));
   free.dataset.wavePlanFreeTime='';free.dataset.v121TargetScreen='55';
-  free.disabled=!selectedDate || typeof window.TravelMatePlaces40?.openFreeTimeFromPlan!=='function';
+  free.disabled=!window.TravelMatePlaces40?.canOpenFreeTimeFromPlan?.(c,selectedDate);
   var flexible=btn('מסלול גמיש',()=>{});
   flexible.dataset.v121Unavailable='true';flexible.dataset.v121TargetScreen='75';flexible.setAttribute('aria-disabled','true');
   var jumpToday=btn('מעבר להיום',()=>{
