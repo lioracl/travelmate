@@ -250,6 +250,10 @@
     }
     requestAnimationFrame(function () {
       if (closing !== dialogGeneration || document.querySelector('[data-security-dialog]:not([hidden])')) return;
+      var other = document.activeElement?.closest?.('[aria-modal="true"],dialog[open]');
+      if (other && other !== dialog && !dialog.contains(other) &&
+          !other.closest('[hidden],[inert],[aria-hidden="true"],.modal-backdrop:not(.open)') &&
+          other.getClientRects().length && getComputedStyle(other).visibility === 'visible') return;
       var mobile = document.querySelector('[data-mobile-menu]');
       var preferMenu = window.matchMedia('(max-width: 900px)').matches && !target?.closest('[data-chat58-tools]') &&
         !window.TravelMateAppShell?.ownsTripHeader?.(target);

@@ -572,6 +572,10 @@
     aboutReturnFocus = null;
     aboutFocusTimer = window.setTimeout(function () {
       if (!modal.isConnected || modal.classList.contains('open')) return;
+      var other = document.activeElement?.closest?.('[aria-modal="true"],dialog[open]');
+      if (other && other !== modal && !modal.contains(other) &&
+          !other.closest('[hidden],[inert],[aria-hidden="true"],.modal-backdrop:not(.open)') &&
+          other.getClientRects().length && getComputedStyle(other).visibility === 'visible') return;
       var mobileMenu = Array.from(document.querySelectorAll('[data-mobile-menu]')).find(visibleAboutControl);
       var mobileViewport = window.matchMedia('(max-width: 900px)').matches;
       var candidates = [mobileViewport && mobileMenu, returnTarget,
