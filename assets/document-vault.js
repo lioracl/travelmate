@@ -94,7 +94,9 @@
   }
 
   async function init() {
-    if (initialized) return;
+    // Screen 06 has its own admitted vault UI. Keep the synchronous picker/search
+    // facades exported below, but never mount or authenticate a second legacy UI.
+    if (initialized || (document.body?.dataset.screenId === '06' && window.TravelMateVault40)) return;
     var section = document.getElementById('documents');
     var tripId = new URLSearchParams(location.search).get('id') || document.body.dataset.tripId;
     var config = window.TRAVELMATE_SUPABASE;

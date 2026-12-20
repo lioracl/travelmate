@@ -84,16 +84,25 @@
     return match ? Number(match[1]) * 60 + Number(match[2]) : null;
   }
 
-  function currentOrNext(items, nowMinutes) {
+  function relativeStart(item, today) {
+    var start = minutes(item.time);
+    if (start === null) return null;
+    if (!today) return start;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(item.date || ''))) return null;
+    var offset = dayDistance(today, item.date);
+    return Number.isFinite(offset) ? start + offset * 1440 : null;
+  }
+
+  function currentOrNext(items, nowMinutes, today) {
     if (typeof nowMinutes === 'string') nowMinutes = minutes(nowMinutes);
     else if (nowMinutes instanceof Date) nowMinutes = nowMinutes.getHours() * 60 + nowMinutes.getMinutes();
     var remaining = (items || []).filter(function (item) { return !item.done && item.scheduleMode !== 'flexible' && item.scheduleMode !== 'window'; });
     var current = remaining.find(function (item) {
-      var start = minutes(item.time);
-      return start !== null && item.duration > 0 && start <= nowMinutes && nowMinutes < start + item.duration;
+      var start = relativeStart(item, today);
+      return start !== null && Number.isFinite(item.duration) && item.duration > 0 && start <= nowMinutes && nowMinutes < start + item.duration;
     });
     if (current) return Object.assign({ state: 'current', item: current }, current);
-    var next = remaining.find(function (item) { var start = minutes(item.time); return start !== null && start >= nowMinutes; });
+    var next = remaining.find(function (item) { var start = relativeStart(item, today); return start !== null && start >= nowMinutes; });
     return next ? Object.assign({ state: 'next', item: next }, next) : null;
   }
 
@@ -118,6 +127,15 @@
     var phaseState = phase(trip, date);
     var items = allItems(trip).sort(scheduleOrder);
     var todayItems = agenda(trip, phaseState.today);
+    var priorDates = [...new Set(items.filter(function (item) {
+      var start = relativeStart(item, phaseState.today), duration = Number(item.duration);
+      return item.date < phaseState.today && start !== null && Number.isFinite(duration) &&
+        start + duration > date.getHours() * 60 + date.getMinutes();
+    }).map(function (item) { return item.date; }))];
+    var carry = priorDates.flatMap(function (day) { return agenda(trip, day); }).filter(function (item) {
+      var start = relativeStart(item, phaseState.today);
+      return start !== null && Number.isFinite(item.duration) && start + item.duration > date.getHours() * 60 + date.getMinutes();
+    });
     return {
       phase: phaseState.name.toUpperCase(), today: phaseState.today,
       dayIndex: phaseState.name === 'active' ? phaseState.dayIndex : null,
@@ -126,7 +144,7 @@
       items: items, todayItems: todayItems,
       completedToday: todayItems.filter(function (item) { return item.done; }).length,
       remainingToday: todayItems.filter(function (item) { return !item.done; }).length,
-      currentOrNext: currentOrNext(todayItems, date),
+      currentOrNext: currentOrNext(carry.concat(todayItems), date, phaseState.today),
       firstScheduled: firstScheduled(trip),
       completedTotal: items.filter(function (item) { return item.done === true; }).length
     };
@@ -137,7 +155,7 @@
     dayDistance: dayDistance, daysBetween: dayDistance,
     phase: phase, tripPhase: function (trip, now) { return phase(trip, now).name.toUpperCase(); },
     normalizedTime: normalizedTime, admittedRows: admittedRows, agenda: agenda, agendaForDate: agenda,
-    currentOrNext: currentOrNext, summary: summary, firstScheduled: firstScheduled, model: model
+    relativeStart: relativeStart, currentOrNext: currentOrNext, summary: summary, firstScheduled: firstScheduled, model: model
   };
 });
 
@@ -492,17 +510,17 @@
     return String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
   }
 
-  function nextOverviewItem(trip) {
+  function nextOverviewItem(trip, now) {
     var items = overviewItems(trip).filter(function (item) {
       return item.time && item.scheduleMode !== 'flexible' && item.scheduleMode !== 'window';
     });
     if (!items.length) return null;
-    var now = new Date();
+    now = now || new Date();
     var today = localDateValue(now);
     var currentMinutes = now.getHours() * 60 + now.getMinutes();
     var current = items.find(function (item) {
-      var startMinutes = item.date === today ? overviewTimeMinutes(item.time) : null;
-      return startMinutes !== null && item.duration > 0 && startMinutes <= currentMinutes && currentMinutes < startMinutes + item.duration;
+      var startMinutes = window.TravelMateToday.relativeStart(item, today);
+      return startMinutes !== null && Number.isFinite(item.duration) && item.duration > 0 && startMinutes <= currentMinutes && currentMinutes < startMinutes + item.duration;
     });
     if (current) {
       var currentStart = overviewTimeMinutes(current.time);
@@ -713,8 +731,8 @@
     var now = new Date(), day = localDateValue(now);
     if (!next && end && end < day) return;
     var due = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-    if (next && next.date === day) {
-      var minute = overviewTimeMinutes(next.time);
+    if (next && (next.date === day || next.isNow)) {
+      var minute = window.TravelMateToday.relativeStart(next, day);
       if (next.isNow) minute += Math.ceil(next.duration);
       // Count from the observed occurrence of this hour, including after a fallback.
       var distance = Math.max(1, minute - (now.getHours() * 60 + now.getMinutes()));

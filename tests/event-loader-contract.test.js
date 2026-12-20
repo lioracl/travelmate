@@ -94,7 +94,13 @@ test('Nearby and Document Vault are feature-scoped on custom trips', () => {
   assert.match(app, /places:\{styles:\['nearby\.css','place-planner\.css'/);
   assert.match(app, /documents:\{styles:\['document-vault\.css'\],scripts:\['document-vault\.js'\]\}/);
   assert.doesNotMatch(custom, /<link[^>]+nearby\.css/);
-  assert.doesNotMatch(custom, /<script[^>]+document-vault\.js/);
+  // Screen06 preloads the synchronous, user-gesture-sensitive picker/search facade,
+  // but its native owner prevents the legacy UI/session initializer from running.
+  assert.match(custom, /<script[^>]+v121-vault-16-34-35\.js[\s\S]*?<script[^>]+document-vault\.js/);
+  const vault=read('assets/document-vault.js');
+  assert.match(vault, /if \(initialized \|\| \(document\.body\?\.dataset\.screenId === '06' && window\.TravelMateVault40\)\) return/);
+  assert.match(vault, /window\.TravelMateVaultLocal = Object\.freeze/);
+  assert.match(vault, /window\.TravelMateVaultSearch = Object\.freeze/);
   const beforeDestination = app.slice(0, app.indexOf('function ensureDestination'));
   assert.doesNotMatch(beforeDestination, /\n\s*ensureNearby\(\);\n/);
 });
