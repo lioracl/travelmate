@@ -176,8 +176,8 @@
  function editor(id,trigger,preferredDate,freeWindow){
   var c=context();
   if(!c)return;
-  var item=(c.trip.activities||[]).find(a=>String(a.id)===String(id));
-  if(id&&!item)return;
+  var item=id==null?null:uniquePlanRecord(c.trip.activities,id);
+  if(id!=null&&(!item||!belongsToPlan(item,c.trip)))return;
   var planner=window.TravelMatePlanner;
   var body=shell('27','הוספת פעילות / עריכה',c.trip,trigger);
   var form=el('form','v121-activity-form'),a=active;
@@ -387,8 +387,11 @@
   }
  }
  function uniquePlanRecord(records,id) {
-  const matches=(records||[]).filter(row=>row?.id!=null&&String(row.id)===String(id));
-  return matches.length===1?matches[0]:null;
+  const key=String(id??'');
+  if(!key || key!==key.trim() || !Array.isArray(records))return null;
+  const matches=records.filter(row=>row?.id!=null && String(row.id).trim()===key);
+  return matches.length===1 && ['string','number'].includes(typeof matches[0].id) &&
+    String(matches[0].id)===key ? matches[0] : null;
  }
  function planPhotoUrl(value) {
   if(typeof value!=='string' || !value) return '';
@@ -400,8 +403,9 @@
   } catch (error) {return '';}
  }
  function belongsToPlan(record,trip) {
-  return (record.ownerId==null || String(record.ownerId)===String(trip.ownerId)) &&
-    (record.tripId==null || String(record.tripId)===String(trip.id));
+  return !!record && !record.deleted && !record.deletedAt && !record.deleted_at && !record.deletePending &&
+    (record.ownerId==null || (['string','number'].includes(typeof record.ownerId) && String(record.ownerId)===String(trip.ownerId))) &&
+    (record.tripId==null || (['string','number'].includes(typeof record.tripId) && String(record.tripId)===String(trip.id)));
  }
  function linkedPlanPlace(trip,activity) {
   if(activity.id==null || activity.savedPlaceId==null || String(activity.savedPlaceId)==='' ||
@@ -568,7 +572,7 @@
   planContactStops.push(watchContactExpiry(scope,()=>{disclosure.remove();}));
  }
 
- function removeActivityControl(a,id,scope,busy){
+ function removeActivityControl(a,id,scope,busy,detailCurrent){
   const store=window.TravelMateTripStore, cloud=window.TravelMateCloud;
   if(document.body.dataset.tripView!=='plan' || !scope.userId || scope.trip.ownerId!==scope.userId ||
      !store?.removeOrdinaryActivity || !store.ordinaryActivity(scope.trip,id))return null;
@@ -586,7 +590,8 @@
    opening=true;
    try{
     const baseline=context()?.trip;
-    if(!admitted() || !await cloud.refreshOwnedItineraryProjection?.(baseline,admitted) || !admitted())return;
+    const currentTarget=()=>admitted() && detailCurrent(trigger);
+    if(!currentTarget() || !await cloud.refreshOwnedItineraryProjection?.(baseline,currentTarget) || !currentTarget())return;
     const verified=context().trip, editScope=store.captureEditScope(verified);
     const item=store.ordinaryActivity(verified,id);
     if(!item)return;
@@ -610,9 +615,14 @@
     function confirming(){return admitted() && box.isConnected && a.releaseDiscard!=null;}
     const confirm=btn('מחיקה',async ()=>{
      if(!confirming() || confirm.disabled)return;
+     const eligible=()=>confirming() && detailCurrent(confirm);
+     if(!eligible()){
+      status.textContent='הפעילות השתנתה. חזרו לתוכנית ופתחו את הפרטים מחדש.';
+      confirm.disabled=true;return;
+     }
      confirm.disabled=true;
      try{
-      const saved=await store.removeOrdinaryActivity(verified,id,editScope.options,confirming);
+      const saved=await store.removeOrdinaryActivity(verified,id,editScope.options,eligible);
       if(!confirming())return;
       if(!editScope.admitted(saved) || saved.activities?.some(item=>String(item.id)===String(id)))
        throw Error('ACTIVITY_REMOVE_UNCONFIRMED');
@@ -657,22 +667,23 @@
   const original=uniquePlanRecord(row.scope.trip.activities,id);
   if(!original || original.date!==row.day || !belongsToPlan(original,row.scope.trip))return null;
   const live=uniquePlanRecord(scope.trip.activities,id);
-  return live && live.date===row.day && belongsToPlan(live,scope.trip) ? live : null;
+  return live && live.date===row.day && planDates(scope.trip).includes(row.day) && belongsToPlan(live,scope.trip) ? live : null;
  }
  function details(id,trigger){
   var c=context();if(!c)return;
   var item=rowFocusScopes.get(trigger)?.open ? selectedPlanRecord(trigger,c,id) : uniquePlanRecord(c.trip.activities,id);
   if(!item||!belongsToPlan(item,c.trip))return;
+  const fromDay = rowFocusScopes.get(trigger)?.day, openedDate = item.date;
   var body=shell('26',item.title,c.trip,trigger),hero=photo(item.image),a=active;if(hero)active.root.querySelector('header').style.backgroundImage='linear-gradient(0deg,#17335bc9,#17335b19),'+hero;var meta=el('div','v121-activity-meta');[['calendar-days',item.date||'מועד לא הוזן'],['clock',item.time||'שעה לא הוזנה'],['location-dot',item.locationName||'מיקום לא הוזן']].forEach(pair=>{var n=el('span','',pair[1]);n.prepend(icon(pair[0]));meta.append(n);});body.append(meta);active.returnActivityId=id;var card=el('article','v121-activity-card');card.append(el('h2','','על הפעילות'),el('p','',item.description||'לא נוסף תיאור לפעילות זו'),el('small','',(item.category||'')+' · '+(item.date||'')));var tools=el('div','v121-activity-tools');var status=el('p');status.setAttribute('role','status');status.hidden=true;
   function destination() {
    var scope=context();
    if(!current(c)||!scope)return null;
-   var activity=(scope.trip.activities||[]).find(x=>String(x.id)===String(id));
-   if(!activity)return null;
+   var activity=uniquePlanRecord(scope.trip.activities,id);
+   if(!activity || !belongsToPlan(activity,scope.trip) || activity.date!==openedDate)return null;
    var name=String(activity.locationName||'').trim();
    var matchingPlaces=(scope.trip.savedPlaces||[]).filter(p=>p?.id!=null && String(p.id)!=='' &&
     (activity.savedPlaceId!=null ? String(p.id)===String(activity.savedPlaceId) : name && String(p.name||'').trim()===name));
-   return matchingPlaces.length===1?matchingPlaces[0]:null;
+   return matchingPlaces.length===1 && belongsToPlan(matchingPlaces[0],scope.trip)?matchingPlaces[0]:null;
   }
   var directions=btn('דרכי הגעה',function(){
    var placeId=destination()?.id;
@@ -764,6 +775,7 @@ function retireDetails(){
   forgetMap();
   note.value='';
   complete.disabled=note.disabled=retryNote.disabled=true;
+  if(remove)remove.disabled=true;
   retryNote.hidden=true;
   feedback.textContent='לא ניתן לאמת את פרטי הפעילות. יש לפתוח אותה מחדש לאחר החיבור.';
 }
@@ -771,11 +783,12 @@ function detailCurrent(control){
   if(retiredDetails)return false;
   const projection=mountedProjection(a,control,detailScope);
   if(!projection||window.TravelMatePlanner!==planner){
-    if(remoteOwner&&active===a&&note.isConnected)retireDetails();
+    if(active===a&&note.isConnected)retireDetails();
     return false;
   }
   const trip=projection.trip, row=uniquePlanRecord(trip?.activities,id);
-  if(!row||!belongsToPlan(row,trip)){
+  if(!row||!belongsToPlan(row,trip)||row.date!==openedDate||
+     (fromDay!=null&&(selectedDate!==fromDay||row.date!==fromDay||!planDates(trip).includes(fromDay)))){
     retireDetails();return false;
   }
   if(remoteOwner){
@@ -871,9 +884,33 @@ async function saveDetail(control) {
 listen(a,complete,'change',()=>saveDetail(complete));
 listen(a,note,'change',()=>saveDetail(note));
 personal.append(el('h2','','הפעילות שלך'),doneLabel,note,retryNote,feedback);
-body.append(tools,status,card,personal,btn('עריכת הפעילות',()=>editor(id,trigger),'v121-primary',a));
-const remove=removeActivityControl(a,id,c,()=>detailSaving);
+body.append(tools,status,card,personal,btn('עריכת הפעילות',()=>{if(detailCurrent(note))editor(id,trigger);},'v121-primary',a));
+var remove=removeActivityControl(a,id,c,()=>detailSaving,detailCurrent);
 if(remove)body.append(remove);
+// A local change can retire this row while the detail is still visible.
+function recheckDetail() {
+  if(!attached(a,note) || !detailCurrent(note) || detailSaving || note.disabled || remoteOwner)return;
+  // Local notifications may arrive mid-edit. Never acknowledge a draft or rebase an unseen edit.
+  const latest=mountedProjection(a,note,detailScope);
+  const row=uniquePlanRecord(latest?.trip.activities,id);
+  const before=uniquePlanRecord(detailScope.trip.activities,id);
+  if(!before || !row || !belongsToPlan(row,latest.trip) || row.date!==openedDate){
+    retireDetails();return;
+  }
+  const previousText=String(before.notes??''), incoming=String(row.notes??'');
+  if(!noteConflict && retryNote.hidden && note.value===previousText){
+    if(note.value!==incoming)note.value=incoming;
+  }else if(previousText!==incoming){
+    noteConflict=true;
+    feedback.textContent=conflictMessage;
+    retryNote.hidden=true;
+  }
+  complete.checked=!!row.done;
+  detailScope=latest;
+}
+window.addEventListener('travelmate:local-trips-updated',recheckDetail,{signal:a.controller.signal});
+window.addEventListener('storage',recheckDetail,{signal:a.controller.signal});
+document.addEventListener('travelmate:planner-rendered',recheckDetail,{signal:a.controller.signal});
 // A projected itinerary may omit the owner's existing note. Never edit a blank substitute.
 if(!remoteOwner)presentMap();
 else if(detailCurrent(note)){
@@ -1820,7 +1857,14 @@ else if(detailCurrent(note)){
   paintTodayFocus();
   next.append(copy,icon('chevron-left'));
   var addVisible=btn('+ פעילות',()=>editor(null,addVisible,selectedDate));addVisible.dataset.wavePlanAdd='';actions.append(next,addVisible);var list=el('section','v121-plan-list');list.setAttribute('aria-label','פעילויות ביום שנבחר');
-  var dayItems=(trip.activities||[]).filter(a=>a.date===selectedDate).sort((a,b)=>String(a.time).localeCompare(String(b.time))),completed=dayItems.filter(a=>a.done).length;
+  const activityRows=Array.isArray(trip.activities)?trip.activities:[],activityCounts=new Map();
+  for(const row of activityRows){
+   const key=String(row?.id??'').trim();
+   activityCounts.set(key,(activityCounts.get(key)||0)+1);
+  }
+  var dayItems=activityRows.filter(a=>a?.date===selectedDate && belongsToPlan(a,trip) &&
+    ['string','number'].includes(typeof a.id) && String(a.id)!=='' && String(a.id)===String(a.id).trim() &&
+    activityCounts.get(String(a.id))===1).sort((a,b)=>String(a.time).localeCompare(String(b.time))),completed=dayItems.filter(a=>a.done).length;
   var progress=el('div','v121-plan-progress'),fill=el('span','v121-plan-progress-fill');progress.setAttribute('role','progressbar');progress.setAttribute('aria-label','התקדמות הפעילויות ביום שנבחר');progress.setAttribute('aria-valuemin','0');progress.setAttribute('aria-valuemax',String(dayItems.length||1));progress.setAttribute('aria-valuenow',String(completed));progress.setAttribute('aria-valuetext',dayItems.length?completed+' מתוך '+dayItems.length+' פעילויות הושלמו':'אין פעילויות ביום שנבחר');fill.style.width=(dayItems.length?completed/dayItems.length*100:0)+'%';progress.append(fill);
   const photoTrip=contactTrip(c);
   dayItems.forEach(item=>{var row=el('article','v121-plan-row');row.dataset.waveActivityId=item.id;row.dataset.wavePlanTime=item.time||'';

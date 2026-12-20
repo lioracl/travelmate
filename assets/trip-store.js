@@ -818,17 +818,43 @@
     if (rows === undefined) return;
     var seen = new Set();
     if (!Array.isArray(rows) || rows.some(row=>{
-      if (!row || !['string','number'].includes(typeof row.id) || String(row.id)==='' || seen.has(String(row.id))) return true;
-      seen.add(String(row.id));
+      if (!row || !['string','number'].includes(typeof row.id)) return true;
+      var key = String(row.id).trim();
+      if (!key || seen.has(key)) return true;
+      seen.add(key);
       return false;
     })) throw new Error('ITINERARY_ACTIVITY_IDENTITY_AMBIGUOUS');
   }
 
+  function admittedActivity(row, trip) {
+    return !!row && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
+      (row.ownerId == null || (['string','number'].includes(typeof row.ownerId) && String(row.ownerId) === String(trip.ownerId))) &&
+      (row.tripId == null || (['string','number'].includes(typeof row.tripId) && String(row.tripId) === String(trip.id)));
+  }
+
+  // The UI may be waiting for the projection lock. Check each changed target again
+  // against the actual row, before merging independent, non-conflicting fields.
+  function assertActivityTargets(current, requested, baseline) {
+    function index(trip) {
+      assertActivityIdentity(trip.activities);
+      return new Map((trip.activities || []).map(row => [String(row.id), row]));
+    }
+    var latest = index(current), before = index(baseline), after = index(requested);
+    for (var id of new Set([...before.keys(), ...after.keys()])) {
+      var old = before.get(id), patch = after.get(id), live = latest.get(id);
+      if (equal(old, patch)) continue;
+      if (!id.trim() || id !== id.trim() ||
+          old && (!admittedActivity(old,baseline) || !admittedActivity(live,current) || live.date !== old.date) ||
+          patch && !admittedActivity(patch,requested) ||
+          !old && live && !equal(live,patch)) throw new Error('TRIP_FIELD_CONFLICT');
+    }
+  }
+
   function ordinaryActivity(trip, activityId) {
     if (activityId == null || !Array.isArray(trip?.activities)) return null;
-    var id = String(activityId), matches = trip.activities.filter(item=>String(item?.id)===id);
-    var item = matches.length === 1 && matches[0];
-    if (!item || [item.savedPlaceId,item.linkedHotelId,item.linkedRentACarId].some(link=>link!=null && link!=='') ||
+    var id = String(activityId), matches = trip.activities.filter(item=>String(item?.id ?? '').trim()===id);
+    var item = id && id===id.trim() && matches.length === 1 && ['string','number'].includes(typeof matches[0].id) && String(matches[0].id)===id && matches[0];
+    if (!admittedActivity(item,trip) || [item.savedPlaceId,item.linkedHotelId,item.linkedRentACarId].some(link=>link!=null && link!=='') ||
         (trip.savedPlaces || []).some(place=>place?.linkedActivityId!=null && String(place.linkedActivityId)===id))
       return null;
     return item;
@@ -951,6 +977,7 @@
     var next = copy(current), changed = false;
     fields.forEach(function (field) {
       if (equal(baseline[field], trip[field])) return;
+      if (field === 'activities') assertActivityTargets(current,trip,baseline);
       changed = true;
       if (!Object.prototype.hasOwnProperty.call(trip, field)) {
         if (Object.prototype.hasOwnProperty.call(current, field) && !equal(current[field], baseline[field]))
