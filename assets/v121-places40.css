@@ -679,6 +679,11 @@ html[data-theme="light"] .p40[data-wave-screen="09"] .p40-header h1 {font-size:3
 html[data-theme="light"] .p40[data-wave-screen="09"] .p40-header p {font-size:13px;max-width:100%}
 html[data-theme="light"] .p40[data-wave-screen="09"] .p40-benefits>div {padding-block:6px}
 
+.p40[data-wave-screen="08"] .p40-categories .p40-chip[aria-pressed="true"] {
+  text-decoration-line: underline;
+  text-decoration-thickness: .12em;
+  text-underline-offset: .2em;
+}
 /* Screen 08 places five primary categories in the initial light-mode strip. */
 html[data-theme="light"] .p40[data-wave-screen="08"] .p40-categories .p40-chip {
   flex: 0 0 calc((100% - 24px) / 5);

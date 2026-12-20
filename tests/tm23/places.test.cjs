@@ -403,3 +403,102 @@ test('E1 • retirement in the final microtask of a restored visit prevents an o
  assert.equal(matched,true);assert.equal(visible,false);
  assert.deepEqual(out,[]);assert.equal(x.disk().activities.length,1);
 });
+
+function filters08(){
+ const f=view(),s=f.s,source=read('assets/v121-places40.js'),made=[],scrolled=[];
+ const categories=source.slice(source.indexOf('var categories = [['),source.indexOf('var script = document.currentScript'));
+ vm.runInContext(categories+slice('categoryBar','reviewMap')+slice('closeSub','placementControl')+slice('open','openProviderDetails'),s);
+ const orig=s.document.createElement;
+ function chips(n){return [n,...n.children.flatMap(chips)].filter(x=>x.dataset.p40Category!==undefined||x===n);}
+ s.document.createElement=tag=>{
+  const n=orig(tag),append=n.append.bind(n);
+  Object.assign(n,{append(...items){for(const x of items)x.parentElement=n;append(...items);},
+   focus(){s.document.activeElement=n;},
+   querySelectorAll:k=>k.includes('category')?chips(n).filter(x=>x.dataset.p40Category):[],
+   getBoundingClientRect(){return n.dataset.p40Category===s.category?s.selectedBox:{left:0,right:300};},
+   scrollBy(delta){scrolled.push(delta.left);}
+  });
+  made.push(n);return n;
+ };
+ f.trip.savedPlaces=[{id:'a',name:'Café',category:'cafe'},{id:'b',name:'Museum',category:'museum'},
+  {id:'c',name:'Park',category:'park'},{id:'z',ownerId:'B',name:'Private',category:'park'}];
+ s.window.TravelMateHistory={pushOverlay(){},closeOverlay(){}};
+ Object.assign(s,{mapCategories:new Set(),mapResults:false,mapSelection:null,selectedBox:{left:10,right:100},
+  overlay:false,invoker:null,hubScrollTop:0,titles:{'10':'Map','11':'Detail','12':'Saved','64':'Filters','08':'Places'},
+  planFreeTime:null,cancelProviderSearch:null,sortOrder:'original',savedMode:'all',placementOrigin:'11',providerDetail:null,
+  placementOpenerKey:null,savedDetailOpener:null,renderResults(){s.names=Array.from(s.rowsFor(s.context()),p=>p.name);},
+  render(){s.renderVersion++;s.nav=s.screen==='10'?s.mapCategoryBar():s.categoryBar();s.renderResults();}});
+ const head=s.document.createElement('h1');
+ s.root.querySelectorAll=k=>s.nav.querySelectorAll(k);
+ s.root.querySelector=k=>k==='h1'?head:k.includes('aria-pressed')?s.nav.querySelectorAll(k).find(n=>n['aria-pressed']==='true'):null;
+ s.root.contains=()=>false;
+ s.render();
+ return {...f,s,scrolled,chip:k=>s.nav.querySelectorAll('category').find(n=>n.dataset.p40Category===k),
+  enter:()=>s.open('10',{dataset:{p40Key:'screen-10'}}),back:()=>s.closeSub(true)};
+}
+for(const next of ['cafes','all'])test('L3 • 08 → 10 uses the newly chosen category after an earlier map session: '+next,()=>{
+ const f=filters08();f.chip('parks').click();f.enter();assert.deepEqual(f.s.names,['Park']);
+ f.chip('attractions').click();assert.deepEqual(f.s.names,['Museum','Park']);
+ f.back();assert.deepEqual(f.s.names,['Park']);f.chip(next).click();
+ const selected=next==='all'?['Café','Museum','Park']:['Café'];
+ assert.deepEqual(f.s.names,selected);f.enter();
+ assert.deepEqual(f.s.names,selected);assert.equal(f.chip(next)['aria-pressed'],'true');
+});
+for(const [side,box,dx] of [['RTL',{left:-38,right:4},-38],['LTR',{left:288,right:332},32],['visible',{left:1,right:38},0]]){
+ test('L3 • 08 reveals selected category after leaving filters, keeping the opener vertical position: '+side,()=>{
+  const f=filters08();f.s.open('64',{dataset:{p40Key:'screen-64'}});
+  f.s.category='parks';f.s.selectedBox=box;f.back();assert.deepEqual(f.s.names,['Park']);
+  assert.deepEqual(f.scrolled,dx?[dx]:[]);
+ });
+}
+test('L3 • a detached category cannot change the live map or show a foreign row',()=>{
+ const f=filters08(),old=f.chip('parks');f.enter();old.click();assert.deepEqual(f.s.names,['Café','Museum','Park']);
+ f.rotate();f.chip('attractions').click();assert.equal(f.s.disposed,true);
+});
+
+test('L3 • choosing the same category explicitly resets extra map filters and updates the chip',()=>{
+ const f=filters08();f.chip('parks').click();f.enter();f.chip('cafes').click();f.back();
+ f.chip('parks').click();f.enter();
+ assert.deepEqual(f.s.names,['Park']);assert.equal(f.chip('cafes')['aria-pressed'],'false');
+ assert.equal(f.chip('parks')['aria-pressed'],'true');
+});
+test('L3 • returning from the map without changing selection preserves its multi-category results',()=>{
+ const f=filters08();f.chip('parks').click();f.enter();f.chip('attractions').click();f.back();f.enter();
+ assert.deepEqual(f.s.names,['Museum','Park']);
+});
+test('L3 • screen 08 exposes the local count for speech and a non-color selected state in both themes',()=>{
+ const {s}=filters08(),body=s.document.createElement('div');
+ Object.assign(s,{routeButton:()=>s.document.createElement('button'),header:()=>s.document.createElement('header'),
+  search:()=>s.document.createElement('input'),map:()=>s.document.createElement('div'),resultList:()=>{},providerShelf:()=>{}});
+ vm.runInContext(slice('hub','permission'),s);
+ s.hub(body,s.context());
+ const count=body.children.find(n=>n.dataset.p40Count!==undefined);
+ assert.equal(count['aria-live'],'polite');assert.equal(count['aria-atomic'],'true');
+ assert.match(read('assets/v121-places40.css'),/\.p40\[data-wave-screen="08"\] \.p40-categories \.p40-chip\[aria-pressed="true"\]\s*\{[^}]*text-decoration[^:]*:\s*underline/);
+});
+
+for(const key of ['all','parks'])test('L3 • explicit All (including final toggle off) survives map-list-map: '+key,()=>{
+ const f=filters08();f.chip('parks').click();f.enter();f.chip(key).click();
+ assert.equal(f.chip('all')['aria-pressed'],'true');
+ f.back();assert.deepEqual(f.s.names,['Park']);f.enter();
+ assert.deepEqual(f.s.names,['Café','Museum','Park']);assert.equal(f.chip('all')['aria-pressed'],'true');
+});
+test('L3 • 10 shows active extra categories when collapsed and clears the label with All',()=>{
+ const f=filters08();f.chip('cafes').click();f.enter();
+ const more=f.s.nav.children.find(n=>n['aria-controls']==='p40-map-category-options');
+ const visible=n=>[n.textContent,...(n.children||[]).map(visible)].join(' ');
+ assert.equal(more['aria-expanded'],'false');
+ assert.match(more['aria-label']||'',/בתי קפה/);assert.match(visible(more),/בתי קפה/);
+ more.click();f.chip('shopping').click();more.click();
+ assert.match(more['aria-label'],/קניות/);assert.match(more['aria-label'],/בתי קפה/);assert.match(visible(more),/2/);
+ more.click();f.chip('all').click();more.click();
+ assert.doesNotMatch(more['aria-label'],/קניות|בתי קפה/);
+ assert.equal(more['aria-expanded'],'false');
+});
+
+test('L3 • 10 the visible count remains part of the accessible command name',()=>{
+ const f=filters08();f.chip('cafes').click();f.enter();
+ const more=f.s.nav.children.find(n=>n['aria-controls']==='p40-map-category-options');
+ more.click();f.chip('shopping').click();more.click();
+ assert.ok(more['aria-label'].includes(more.children.at(-1).textContent));
+});
