@@ -24,9 +24,10 @@ test('Budget V2 remains the active budget workspace owner', () => {
 
 test('lodging persistence merges only its managed anchors into the latest trip', () => {
   const lodging = read('assets/lodging-manager.js');
-  assert.match(lodging, /function managedAnchor\(item\)/);
-  assert.match(lodging, /TravelMateTripStore\.updateTrip\(trip\.id/);
-  assert.match(lodging, /unmanaged=currentPlaces\.filter/);
-  assert.match(lodging, /currentTrip\.savedPlaces=unmanaged\.concat\(managed\)/);
+  assert.match(lodging, /function admittedAnchors\(trip,match\)/);
+  assert.match(lodging, /scope\.current\(current\(\)\)/);
+  assert.match(lodging, /saveTripFields\(trip,baseline,\['savedPlaces'\],scope\.options\)/);
+  assert.match(lodging, /scope\.admitted\(saved\)/);
+  assert.match(lodging, /Object\.assign\(existing,data,\{id:existing\.id\}\)/);
   assert.doesNotMatch(lodging, /TravelMateTripStore\.saveTrip\(trip\)/);
 });

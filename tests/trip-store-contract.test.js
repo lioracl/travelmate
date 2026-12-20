@@ -11,15 +11,17 @@ function read(relative) {
   return fs.readFileSync(path.join(root, relative), 'utf8');
 }
 
-test('Trip Store exposes one synchronous local persistence facade', () => {
+test('Trip Store exposes one canonical persistence facade with scoped admission', () => {
   const store = read('assets/trip-store.js');
   assert.match(store, /window\.TravelMateTripStore = Object\.freeze\(/);
   for (const method of ['getTrips', 'getTrip', 'saveTrip', 'updateTrip', 'removeTrip', 'getConflicts', 'resolveConflict']) {
     assert.match(store, new RegExp('\\b' + method + '\\b'));
   }
   assert.match(store, /service\.getLocalTrips\(\)/);
-  assert.match(store, /service\.upsertLocalTrip\(trip\)/);
-  assert.match(store, /service\.queueTripSave\(trip, options\.delay\)/);
+  assert.match(store, /localSave\.call\(service,value\)/);
+  assert.match(store, /service\.admitQueuedTrip\(copy\(trip\), options\.delay, context\.actor, context\.generation\)/);
+  assert.match(store, /saveContext\.service\.editTripFields\(originalTrip\.id/);
+  assert.match(store, /queueSave\.call\(service,value,options\.delay\)/);
   assert.match(store, /service\.removeLocalTrip\(id, ownerId\)/);
 });
 
@@ -55,18 +57,20 @@ test('high-risk feature writers no longer access travelmate-trips directly', () 
 
 test('migrated writers preserve feature ownership while delegating persistence', () => {
   const app = read('assets/app.js');
-  assert.match(app, /tripStore\.saveTripFields\(trip/);
-  assert.match(app, /store\.saveTripFields\(trip,baseline/);
+  assert.match(app, /function admitPlaces\(store,scope,draft,baseline,fields,accepted\)/);
+  assert.match(app, /store\.saveTripFields\(draft,baseline,fields,\{userId:scope\.userId\}\)/);
 
   const planner = read('assets/auto-planner.js');
-  assert.match(planner, /store\.saveTripFields\(trip,planBaseline/);
+  assert.match(planner, /store\.saveTripFields\(draft,baseline,fields,options\)/);
 
   const assistant = read('assets/ai-assistant.js');
-  assert.match(assistant, /store\.saveTrip\(trip\)/);
+  assert.match(assistant, /store\.updateTrip\(id, function \(row\)/);
+  assert.match(assistant, /scope\.current\(row\)/);
+  assert.match(assistant, /scope\.admitted\(saved\)/);
 
   const lodging = read('assets/lodging-manager.js');
-  assert.match(lodging, /TravelMateTripStore\.updateTrip\(trip\.id/);
-  assert.match(lodging, /managedAnchor/);
+  assert.match(lodging, /TravelMateTripStore\.saveTripFields\(trip,baseline,\['savedPlaces'\],scope\.options\)/);
+  assert.match(lodging, /admittedAnchors/);
 });
 
 test('travelmate-trips storage key is owned only by Cloud Sync and Trip Store', () => {
