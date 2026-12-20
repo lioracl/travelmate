@@ -1802,11 +1802,12 @@
       if (['14','62'].includes(ui.panel.dataset.waveScreen) && event.target.closest?.('[data-security-dialog],.trip-notification-panel')) return;
       if (event.key === 'Escape') { setOpen(false); return; }
       if (event.key !== 'Tab') return;
-      var focusable = [].slice.call(ui.panel.querySelectorAll('button:not([disabled]):not([hidden]),a[href],input:not([disabled]):not([hidden]),select:not([disabled]):not([hidden]),textarea:not([disabled]):not([hidden]),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node.offsetParent !== null; });
+      var focusable = [].slice.call(ui.panel.querySelectorAll('button:not([disabled]):not([hidden]),a[href],input:not([disabled]):not([hidden]),select:not([disabled]):not([hidden]),textarea:not([disabled]):not([hidden]),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node.isConnected && node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'; });
       if (!focusable.length) return;
       var first = focusable[0], last = focusable[focusable.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      else if (!ui.panel.contains(document.activeElement)) { event.preventDefault(); first.focus(); }
     });
     document.addEventListener('touchmove', function (event) {
       if (!state.open) return;

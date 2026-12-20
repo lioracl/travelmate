@@ -262,7 +262,7 @@
   function trapDialogFocus(event) {
     var dialog = document.querySelector('[data-security-dialog]');
     if (!dialog || dialog.hidden || event.key !== 'Tab') return;
-    var focusable = [].slice.call(dialog.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node.offsetParent !== null; });
+    var focusable = [].slice.call(dialog.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node.isConnected && node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'; });
     if (!focusable.length) return;
     var first = focusable[0], last = focusable[focusable.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
