@@ -52,7 +52,6 @@ function segment(previous,next){
   if(!context||typeof context.estimateTravelMinutes!=='function')return null;
   var estimate=context.estimateTravelMinutes(previous.record,next.record);
   if(!estimate)return null;
-  var explicit=number(next.record.travelMinutesBefore||next.record.transitionMinutes||next.record.travelMinutes);
   return Object.freeze({
     fromId:clean(previous.record.id),
     toId:clean(next.record.id),
@@ -61,7 +60,7 @@ function segment(previous,next){
     modeSource:estimate.modeSource||'inferred',
     distanceKm:number(estimate.distanceKm),
     travelMinutes:estimate.minutes,
-    source:explicit!==null&&explicit>0?'manual':'estimate'
+    source:estimate.source==='manual'?'manual':'estimate'
   })
 }
 function summarizeSegments(segments){
