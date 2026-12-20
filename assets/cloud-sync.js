@@ -1869,7 +1869,9 @@
     if (scope.lineage !== lineage) throw authContextError();
     if (typeof note?.id !== 'string' || !note.id || typeof note.question !== 'string' ||
         !note.question.trim() || typeof note.answer !== 'string' || !note.answer.trim() ||
-        (note.tripId != null && String(note.tripId) !== scope.id)) throw cloudError('INVALID_MATE_ANSWER');
+        note.deleted || note.deletedAt || note.deleted_at || note.deletePending ||
+        (note.tripId != null && note.tripId !== scope.id) ||
+        (note.ownerId != null && note.ownerId !== scope.owner)) throw cloudError('INVALID_MATE_ANSWER');
 
     var changed = false;
     var snapshot = await editTripFields(scope.id, scope.owner, actor, generation, undefined, function (current) {

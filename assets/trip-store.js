@@ -475,6 +475,29 @@
     return copy(matches[0]);
   }
 
+  // Documents and MATE must agree on which answer a control is allowed to address.
+  // Count before filtering. A malformed duplicate still makes a retained button ambiguous.
+  function mateNotesForTrip(trip, includeUnkeyed) {
+    if (!trip || !Array.isArray(trip.aiNotes) || trip.deleted || trip.deletedAt ||
+        trip.deleted_at || trip.deletePending) return [];
+    var counts = new Map();
+    for (var row of trip.aiNotes) {
+      if (typeof row?.id === 'string') {
+        var key = row.id.trim();
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+    return trip.aiNotes.filter(function (note) {
+      if (!note || note.deleted || note.deletedAt || note.deleted_at || note.deletePending ||
+          typeof note.question !== 'string' || !note.question.trim() ||
+          typeof note.answer !== 'string' || !note.answer.trim() ||
+          note.tripId != null && note.tripId !== String(trip.id) ||
+          note.ownerId != null && note.ownerId !== String(trip.ownerId || '')) return false;
+      if (note.id == null || note.id === '') return includeUnkeyed === true;
+      return typeof note.id === 'string' && !!note.id.trim() && note.id === note.id.trim() && counts.get(note.id) === 1;
+    });
+  }
+
   function fallbackUpsert(trip) {
     var list = fallbackTrips();
     var index = list.findIndex(function (item) {
@@ -987,6 +1010,7 @@
     captureEditScope: captureEditScope,
     getTrip: getTrip,
     getRouteTrip: getRouteTrip,
+    mateNotesForTrip: mateNotesForTrip,
     saveTrip: saveTrip,
     updateTrip: updateTrip,
     saveTripFields: saveTripFields,

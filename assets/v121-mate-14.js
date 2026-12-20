@@ -1,9 +1,8 @@
 (function () {
   'use strict';
   function savedNote(row, id) {
-    if (!id || !Array.isArray(row?.aiNotes)) return null;
-    var matches = row.aiNotes.filter(note => note?.id === id);
-    return matches.length === 1 ? matches[0] : null;
+    if (!id) return null;
+    return window.TravelMateTripStore?.mateNotesForTrip?.(row).find(note => note.id === id) || null;
   }
 
   function createArchiveAccess(scope, isCurrent, signal, clearOnLogout) {
@@ -214,7 +213,8 @@
           awaitingSync={mutationId:receipt.syncMutationId,grant:granted};
         if (!await access.admit()) return;
         var latest=access.read();
-        if (edited && edit.admitted(receipt) && !savedNote(latest,id)) {
+        if (edited && edit.admitted(receipt) && Array.isArray(latest?.aiNotes) &&
+            !latest.aiNotes.some(row => row?.id === id)) {
           pendingDelete=null;refreshNotes(latest);
           feedback.textContent='התשובה נמחקה מהטיול.';
         } else {
@@ -247,7 +247,7 @@
     },{once:true});
     function refreshNotes(trip, force, focus) {
       if(signedOut || !access.visible())return;
-      var notes = Array.isArray(trip.aiNotes) ? trip.aiNotes : [];
+      var notes = window.TravelMateTripStore?.mateNotesForTrip?.(trip, true) || [];
       var signature = Array.isArray(trip.aiNotes) ? JSON.stringify(notes) : 'unavailable';
       if (!force && signature === renderedNotes) return;
       renderedNotes = signature;
@@ -261,8 +261,7 @@
       entries.replaceChildren();
       var target;
       notes.forEach(function(note) {
-        if (!note || typeof note.question!=='string' || typeof note.answer!=='string') return;
-        var id=typeof note.id==='string' && note.id && savedNote(trip,note.id)===note ? note.id : null;
+        var id=note.id || null;
         var item = add('details','',entries);
         if(id){item.dataset.m62Note=id;item.open=preserved.get(id)===true;}
         var summary = add('summary','',item);
@@ -352,7 +351,8 @@
     var owner = window.TravelMateVault40;
     if (!owner?.same(scope,owner.context())) return null;
     var trip = window.TravelMateTripStore?.getTrip(scope.tripId,scope.ownerId);
-    return trip && String(trip.id)===scope.tripId && String(trip.ownerId)===scope.userId ? trip : null;
+    return trip && !trip.deleted && !trip.deletedAt && !trip.deleted_at && !trip.deletePending &&
+      String(trip.id)===scope.tripId && String(trip.ownerId)===scope.userId ? trip : null;
   }
 
   if (document.body.dataset.screenId === '06') {

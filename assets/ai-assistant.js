@@ -374,7 +374,7 @@
     var store = window.TravelMateTripStore;
     function lookup() {
       var row = store?.getRouteTrip?.(id, owner);
-      return row && !row.deletedAt && !row.deleted_at && !row.deletePending ? row : null;
+      return row && String(row.id) === String(id) && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending ? row : null;
     }
     var trip = lookup();
     if (!trip) return null;
@@ -552,10 +552,10 @@
       archive.onclick = null;
       archive.innerHTML = '';
     }
-    var notes = trip && Array.isArray(trip.aiNotes) ? trip.aiNotes.filter(function (note) {
-      return note && typeof note.id === 'string' && note.id &&
-        typeof note.question === 'string' && typeof note.answer === 'string';
-    }) : [];
+    function safeNotes(row) {
+      return window.TravelMateTripStore?.mateNotesForTrip?.(row) || [];
+    }
+    var notes = safeNotes(trip);
     var view=notesArchiveView = { archive: archive, identity: identity, readiness: readiness, shared:shared };
     if (notes.length && !shared && trip.ownerId) {
       watchOwnedNotes(view);
@@ -588,13 +588,20 @@
       var live = currentArchive();
       if (!row || row.isConnected === false || !live) return;
       var note = notes.find(function (item) { return item.id === row.dataset.aiNoteId; });
-      if (!note || !(live.aiNotes || []).some(function (item) { return JSON.stringify(item) === JSON.stringify(note); })) return;
+      function stillSelected(parent) {
+        return safeNotes(parent).find(function (item) {
+          return item.id === note.id && JSON.stringify(item) === JSON.stringify(note);
+        });
+      }
+      if (!note || !stillSelected(live)) return;
       if (event.target.closest('[data-copy-ai-note]')) navigator.clipboard && navigator.clipboard.writeText(note.question + '\n\n' + note.answer);
       if (event.target.closest('[data-delete-ai-note]')) {
         try {
           await persistTripWithNote(tripId, function (latest) {
             var currentNotes = latest.aiNotes || [];
-            var index = currentNotes.findIndex(function (item) { return JSON.stringify(item) === JSON.stringify(note); });
+            var selected = stillSelected(latest);
+            if (!selected) return false;
+            var index = currentNotes.indexOf(selected);
             if (index === -1) return false;
             latest.aiNotes = currentNotes.slice(0, index).concat(currentNotes.slice(index + 1));
             return true;
@@ -1230,12 +1237,25 @@
   }
 
   function appendAiNote(trip, question, answer, metadata) {
-    if (!trip) return false;
-    trip.aiNotes = Array.isArray(trip.aiNotes) ? trip.aiNotes : [];
+    if (!trip || trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending ||
+        trip.aiNotes != null && !Array.isArray(trip.aiNotes) ||
+        typeof question !== 'string' || !question.trim() || typeof answer !== 'string' || !answer.trim() ||
+        metadata?.tripId != null && metadata.tripId !== String(trip.id) ||
+        metadata?.ownerId != null && metadata.ownerId !== String(trip.ownerId || '') ||
+        metadata?.deleted || metadata?.deletedAt || metadata?.deleted_at || metadata?.deletePending) return false;
+    if (!trip.aiNotes) trip.aiNotes = [];
     var responseId = metadata && metadata.responseId ? String(metadata.responseId) : '';
     if (responseId && trip.aiNotes.some(function (note) { return note && String(note.responseId || '') === responseId; })) return false;
     if (!responseId && trip.aiNotes.some(function (note) { return note && note.question === question && note.answer === answer; })) return false;
-    trip.aiNotes.unshift(Object.assign({ id: 'navo-note-' + Date.now(), question: question, answer: answer, createdAt: new Date().toISOString() }, metadata || {}));
+    var prefix = 'navo-note-' + Date.now(), id = prefix, serial = 0;
+    var taken = new Set(trip.aiNotes.map(note => typeof note?.id === 'string' ? note.id.trim() : null));
+    while (taken.has(id)) id = prefix + '-' + (++serial);
+    var note = { id: id, question: question, answer: answer, createdAt: new Date().toISOString() };
+    for (var field of ['title','subtitle','type','destination','country','tripId','tripType','startDate','endDate',
+                       'source','generatedAt','responseId','ownerId']) {
+      if (metadata && Object.prototype.hasOwnProperty.call(metadata,field)) note[field] = metadata[field];
+    }
+    trip.aiNotes.unshift(note);
     return true;
   }
 
@@ -1249,8 +1269,8 @@
     }
     if (String(trip.ownerId || '') !== identity.actor || !service?.appendOwnedMateAnswer)
       throw new Error('TRIP_AUTHORITY_UNAVAILABLE');
-    var note = { aiNotes: [] };
-    appendAiNote(note, question, answer, metadata);
+    var note = { id:trip.id, ownerId:trip.ownerId, aiNotes: [] };
+    if (!appendAiNote(note, question, answer, metadata)) throw new Error('INVALID_MATE_ANSWER');
     return service.appendOwnedMateAnswer(trip, note.aiNotes[0], identity.actor, identity.generation,
       identity.lineage, function () { return current() && Boolean(identity.current()); }).then(function (saved) {
       if (!current() || !identity.current() || typeof saved !== 'boolean') throw new Error('TRIP_SAVE_UNCONFIRMED');
@@ -1268,7 +1288,7 @@
     var scope = store.captureEditScope(trip), changed = false;
     var admission = store.updateTrip(id, function (row) {
       if (!current() || !identity.current() || !scope.current(row)) throw new Error('AUTH_CONTEXT_CHANGED');
-      var draft = { aiNotes: row.aiNotes };
+      var draft = { id:row.id, ownerId:row.ownerId, aiNotes:row.aiNotes };
       changed = update(draft);
       if (!changed) return false;
       row.aiNotes = draft.aiNotes;
