@@ -1,3 +1,4 @@
+const {runtime, ledger, trip} = require('./tm22/runtime.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -121,38 +122,27 @@ test('migration defines atomic revision, idempotency, tombstone, MFA and safe di
   assert.match(sql, /revoke all on function public\.add_trip_owner_member\(\) from public, anon, authenticated/);
 });
 
-test('client timeout releases the queue and retries with the same mutation id', async () => {
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', '[]']]);
-  const mutations = [];
-  let calls = 0;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc(name, params) {
-      assert.equal(name, 'save_travel_trip');
-      calls += 1;
-      mutations.push(params.p_mutation_id);
-      if (calls === 1) return new Promise(() => {});
-      return Promise.resolve({ error: null, data: [{ result_status: 'saved', result_revision: 1, result_updated_at: '2026-09-13T12:00:00.000Z', result_deleted_at: null }] });
-    }
+test('client timeout releases the queue and retries with the same mutation id', async t => {
+  const c = await runtime(t,ledger([]),{writeTimeoutMs:30});
+  const doc = trip('timeout-trip','A',{city:'Timeout',budget:0});
+  const rpc = c.sdk.rpc;
+  const ids = [];
+  c.sdk.rpc = (name, params) => {
+    if (name !== 'wp_a_save_trip') return rpc(name,params);
+    ids.push(params.p_mutation_id);
+    if (ids.length === 1) return new Promise(() => {});
+    return rpc(name,params);
   };
-  const context = {
-    console, setTimeout, clearTimeout,
-    CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; },
-    localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
-    window: { TRAVELMATE_CLOUD_WRITE_TIMEOUT_MS: 5, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' }, __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} },
-    document: {}
-  };
-  const source = fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8').replace('  window.TravelMateCloud = {', '  window.__phase16SaveChains = saveChains;\n  window.TravelMateCloud = {');
-  vm.runInNewContext(source, context);
-  await assert.rejects(context.window.TravelMateCloud.saveTrip({ id: 'timeout-trip', ownerId: 'user-1', country: 'Test', city: 'Timeout', start: '2026-01-01', end: '2026-01-02', days: 1 }), (error) => error && error.code === 'TRIP_WRITE_TIMEOUT');
-  await new Promise(setImmediate);
-  assert.equal(context.window.__phase16SaveChains.size, 0);
-  const failed = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(failed.syncStatus, 'unknown');
-  await context.window.TravelMateCloud.saveTrip(failed, 'user-1', true);
-  assert.equal(mutations[1], mutations[0]);
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].syncStatus, 'synced');
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].cloudRevision, 1);
+  await assert.rejects(c.cloud.saveTrip(doc,'A'), e => e.code === 'TRIP_WRITE_TIMEOUT');
+  const pending = c.disk(doc.id);
+  assert.equal(pending.syncStatus,'unknown');
+  assert.deepEqual(pending,c.backup(doc.id));
+  assert.ok(ids[0]);
+  await c.cloud.saveTrip(pending,'A',true);
+  assert.deepEqual(ids,[ids[0],ids[0]]);
+  assert.equal(c.disk(doc.id).syncStatus,'synced');
+  assert.equal(c.disk(doc.id).cloudRevision,1);
+  assert.equal(c.server.writes.length,1);
 });
 
 test('client sends the legacy cloud timestamp when a hydrated trip lacks a revision', async () => {
@@ -171,59 +161,51 @@ test('client sends the legacy cloud timestamp when a hydrated trip lacks a revis
   assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].cloudRevision, 2);
 });
 
-test('client records a server revision conflict without marking the stale payload synced', async () => {
-  const trip = { id: 'conflict-trip', ownerId: 'user-1', country: 'Test', city: 'Stale', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 10 };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([trip])]]);
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc: async () => ({ error: null, data: [{ result_status: 'conflict', result_revision: 11, result_updated_at: '2026-09-13T12:00:00.000Z' }] })
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { crypto: { randomUUID: () => '33333333-3333-4333-8333-333333333333' }, __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  await assert.rejects(context.window.TravelMateCloud.saveTrip(trip), (error) => error && error.code === 'TRIP_CONFLICT');
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(stored.syncStatus, 'conflict');
-  assert.equal(stored.cloudRevision, 10, 'the local payload must keep the revision it was actually based on');
-  assert.equal(stored.syncConflict.serverRevision, 11);
-  assert.equal(stored.syncConflict.serverUpdatedAt, '2026-09-13T12:00:00.000Z');
-  assert.notEqual(stored.syncStatus, 'synced');
+test('client records a server revision conflict without marking the stale payload synced', async t => {
+  const doc = trip('conflict-trip','A');
+  const server = ledger([]);
+  server.set(doc,10);
+  const c = await runtime(t,server);
+  const base = await c.cloud.getTrip(doc.id,'A');
+  const remote = server.set({...doc,city:'Remote'},11);
+  await assert.rejects(c.cloud.saveTrip({...base,city:'Stale'},'A'), e => e.code === 'TRIP_CONFLICT');
+  const stored = c.disk(doc.id);
+  assert.equal(stored.syncStatus,'conflict');
+  assert.equal(stored.cloudRevision,10,'the local payload must keep its original base revision');
+  assert.equal(stored.syncConflict.serverRevision,11);
+  assert.equal(stored.syncConflict.serverUpdatedAt,remote.ts);
+  assert.deepEqual(stored,c.backup(doc.id));
+  assert.equal(server.get(doc.id).doc.city,'Remote');
 });
 
-test('an ambiguous delete survives restart and retries with the same mutation id', async () => {
-  const trip = { id: 'delete-retry', ownerId: 'user-1', country: 'Test', city: 'Delete', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 5 };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([trip])]]);
-  const firstMutations = [];
-  const firstClient = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc(name, params) { assert.equal(name, 'delete_travel_trip'); firstMutations.push(params.p_mutation_id); return new Promise(() => {}); }
+test('an ambiguous delete survives restart and retries with the same mutation id', async t => {
+  const doc = trip('retry-delete','A');
+  const server = ledger([]);
+  server.set(doc,5);
+  const c = await runtime(t,server,{writeTimeoutMs:30});
+  const before = await c.cloud.getTrip(doc.id,'A');
+  const rpc = c.sdk.rpc;
+  let mutation;
+  c.sdk.rpc = (name,params) => {
+    if (name !== 'delete_travel_trip') return rpc(name,params);
+    mutation = params.p_mutation_id;
+    return new Promise(() => {});
   };
-  const localStorageMock = () => ({ getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) });
-  const firstContext = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: localStorageMock(), window: { TRAVELMATE_CLOUD_WRITE_TIMEOUT_MS: 5, crypto: { randomUUID: () => '44444444-4444-4444-8444-444444444444' }, __travelMateSupabaseClient: firstClient, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), firstContext);
-  await assert.rejects(firstContext.window.TravelMateCloud.deleteTrip(trip), (error) => error && error.code === 'TRIP_WRITE_TIMEOUT');
-  await new Promise(setImmediate);
-  const persisted = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(persisted.deletePending, true);
-  assert.equal(persisted.syncStatus, 'unknown');
+  await assert.rejects(c.cloud.deleteTrip(before,'A'),e => e.code === 'TRIP_WRITE_TIMEOUT');
+  const pending = c.disk(doc.id);
+  assert.equal(pending.deletePending,true);
+  assert.equal(pending.syncStatus,'unknown');
+  assert.ok(mutation);
+  assert.equal(pending.deleteMutationId,mutation);
+  assert.deepEqual(pending,c.backup(doc.id));
+  c.dispose();
 
-  let onlineHandler;
-  const secondMutations = [];
-  const secondClient = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from() { const query = { select() { return query; }, order: async () => ({ error: null, data: [] }) }; return query; },
-    rpc(name, params) {
-      if (name === 'list_travel_trip_tombstones') return Promise.resolve({ error: null, data: [] });
-      assert.equal(name, 'delete_travel_trip');
-      secondMutations.push(params.p_mutation_id);
-      return Promise.resolve({ error: null, data: [{ result_status: 'deleted', result_revision: 6, result_updated_at: '2026-09-13T12:00:00.000Z', result_deleted_at: '2026-09-13T12:00:00.000Z' }] });
-    }
-  };
-  const secondContext = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: localStorageMock(), window: { crypto: { randomUUID: () => '55555555-5555-4555-8555-555555555555' }, __travelMateSupabaseClient: secondClient, dispatchEvent() {}, addEventListener(type, handler) { if (type === 'online') onlineHandler = handler; } }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), secondContext);
-  onlineHandler();
-  for (let index = 0; index < 5; index += 1) await new Promise(setImmediate);
-  assert.equal(secondMutations[0], firstMutations[0]);
-  assert.equal(JSON.parse(storage.get('travelmate-trips')).length, 0);
+  const restored = await runtime(t,server,{storage:c.storage});
+  await restored.cloud.syncLocalTrips();
+  assert.deepEqual(server.writes.map(row=>row.mutation),[mutation]);
+  assert.equal(server.get(doc.id).deleted,true);
+  assert.equal(restored.disk(doc.id),undefined);
+  assert.equal(restored.backup(doc.id),undefined);
 });
 
 test('full sync removes a stale local trip when the server reports a persistent tombstone', async () => {
@@ -253,35 +235,45 @@ function clientContext(client, trips) {
   return { context, storage };
 }
 
-test('a missing save RPC fails closed and never falls back to direct table writes', async () => {
-  let directWrites = 0;
-  const trip = { id: 'fallback-trip', ownerId: 'user-1', country: 'Test', city: 'Fallback', start: '2026-01-01', end: '2026-01-02', days: 1 };
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc: async () => ({ error: { code: 'PGRST202', message: 'Could not find the function public.save_travel_trip(p_owner_id, p_trip_id) in the schema cache' } }),
-    from() { directWrites += 1; throw new Error('direct writes must not run'); }
+test('a missing save RPC fails closed and never falls back to direct table writes', async t => {
+  const c = await runtime(t, ledger([]));
+  const doc = trip('fallback-trip', 'A', {budget:0});
+  let directWrites = 0, attempts = 0;
+  const rpc = c.sdk.rpc;
+  c.sdk.from = () => { directWrites++; throw Error('direct writes must not run'); };
+  c.sdk.rpc = (name, params) => {
+    if (name !== 'wp_a_save_trip') return rpc(name, params);
+    attempts++;
+    return Promise.resolve({error:{code:'PGRST202',message:'Could not find the function public.wp_a_save_trip'}});
   };
-  const { context, storage } = clientContext(client, []);
-  await assert.rejects(context.window.TravelMateCloud.saveTrip(trip), (error) => error && error.code === 'TRIP_SYNC_RPC_UNAVAILABLE');
+  await assert.rejects(c.cloud.saveTrip(doc, 'A'), e => e.code === 'TRIP_SYNC_RPC_UNAVAILABLE');
+  assert.equal(attempts, 1);
   assert.equal(directWrites, 0);
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].syncStatus, 'failed');
+  assert.equal(c.disk(doc.id).syncStatus, 'failed');
+  assert.deepEqual(c.disk(doc.id), c.backup(doc.id));
+  assert.equal(c.server.writes.length, 0);
 });
 
-test('a missing delete RPC fails closed and keeps the local trip retryable', async () => {
-  let directWrites = 0;
-  const trip = { id: 'missing-delete-rpc', ownerId: 'user-1', country: 'Test', city: 'Delete', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 3 };
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc: async () => ({ error: { code: 'PGRST202', message: 'Could not find the function public.delete_travel_trip(p_owner_id, p_trip_id) in the schema cache' } }),
-    from() { directWrites += 1; throw new Error('direct deletes must not run'); }
+test('a missing delete RPC fails closed and keeps the local trip retryable', async t => {
+  const c = await runtime(t, ledger([trip('missing-delete-rpc', 'A')]));
+  const doc = await c.cloud.getTrip('missing-delete-rpc', 'A');
+  let directWrites = 0, mutation;
+  const rpc = c.sdk.rpc;
+  c.sdk.from = () => { directWrites++; throw Error('direct deletes must not run'); };
+  c.sdk.rpc = (name, params) => {
+    if (name !== 'delete_travel_trip') return rpc(name, params);
+    mutation = params.p_mutation_id;
+    return Promise.resolve({error:{code:'PGRST202',message:'Could not find the function public.delete_travel_trip'}});
   };
-  const { context, storage } = clientContext(client, [trip]);
-  await assert.rejects(context.window.TravelMateCloud.deleteTrip(trip), (error) => error && error.code === 'TRIP_SYNC_RPC_UNAVAILABLE');
+  await assert.rejects(c.cloud.deleteTrip(doc, 'A'), e => e.code === 'TRIP_SYNC_RPC_UNAVAILABLE');
   assert.equal(directWrites, 0);
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(stored.id, trip.id);
-  assert.equal(stored.syncStatus, 'failed');
-  assert.equal(stored.deletePending, true);
+  assert.equal(c.disk(doc.id).id, doc.id);
+  assert.equal(c.disk(doc.id).syncStatus, 'failed');
+  assert.equal(c.disk(doc.id).deletePending, true);
+  assert.ok(mutation);
+  assert.equal(c.disk(doc.id).deleteMutationId, mutation);
+  assert.deepEqual(c.disk(doc.id), c.backup(doc.id));
+  assert.equal(c.server.writes.length, 0);
 });
 
 test('RPC permission, network, malformed, server and unrelated PGRST202 errors never use legacy writes', async () => {
@@ -307,26 +299,20 @@ test('RPC permission, network, malformed, server and unrelated PGRST202 errors n
   }
 });
 
-test('full sync discovers a tombstone and removes stale local data without attempting a save', async () => {
-  const stale = { id: 'deleted-without-write', ownerId: 'user-1', country: 'Test', city: 'Stale', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 4, syncStatus: 'synced' };
-  let mutationCalls = 0;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from(table) {
-      assert.equal(table, 'travel_trips');
-      const query = { select() { return query; }, order: async () => ({ error: null, data: [] }) };
-      return query;
-    },
-    rpc: async (name) => {
-      if (name === 'list_travel_trip_tombstones') return { error: null, data: [{ owner_id: 'user-1', trip_id: stale.id, revision: 5, deleted_at: '2026-09-13T12:00:00.000Z' }] };
-      mutationCalls += 1;
-      return { error: null, data: [] };
-    }
-  };
-  const { context, storage } = clientContext(client, [stale]);
-  assert.equal((await context.window.TravelMateCloud.syncLocalTrips()).length, 0);
-  assert.equal(JSON.parse(storage.get('travelmate-trips')).length, 0);
-  assert.equal(mutationCalls, 0);
+test('full sync discovers a tombstone and removes stale local data without attempting a save', async t => {
+  const doc = trip('deleted-without-write', 'A', {city:'Stale'});
+  const c = await runtime(t, ledger([doc]));
+  await c.cloud.syncLocalTrips();
+  assert.equal(c.disk(doc.id).cloudRevision, 4);
+  assert.ok(c.backup(doc.id));
+  c.server.set(doc, 5, true);
+  const start = c.server.calls.length;
+  assert.equal((await c.cloud.syncLocalTrips()).length, 0);
+  assert.equal(c.disk(doc.id), undefined);
+  assert.equal(c.backup(doc.id), undefined);
+  const calls = c.server.calls.slice(start).map(x => x.name);
+  assert.ok(calls.includes('list_travel_trip_tombstones'));
+  assert.ok(!calls.includes('wp_a_save_trip') && !calls.includes('delete_travel_trip'));
 });
 
 test('legacy transition sends the exact hydrated PostgreSQL timestamp without JavaScript normalization', async () => {
@@ -367,80 +353,72 @@ test('historical direct-write client retains its local edit when migration revok
   assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].city, 'Local edit');
 });
 
-test('a conflict cannot be silently rebased into a later overwrite', async () => {
-  const trip = { id: 'conflict-retry', ownerId: 'user-1', country: 'Test', city: 'Local v1', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 10 };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([trip])]]);
-  const revisions = [];
-  const payloads = [];
-  const events = [];
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    rpc: async (name, params) => {
-      assert.equal(name, 'save_travel_trip');
-      revisions.push(params.p_expected_revision);
-      payloads.push(params.p_trip);
-      return { error: null, data: [{ result_status: 'conflict', result_revision: 11, result_updated_at: '2026-09-13T12:00:00.000Z' }] };
-    }
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { crypto: { randomUUID: () => '44444444-4444-4444-8444-444444444444' }, __travelMateSupabaseClient: client, dispatchEvent(event) { events.push(event); }, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  await assert.rejects(context.window.TravelMateCloud.saveTrip(trip), (error) => error && error.code === 'TRIP_CONFLICT');
-  const edited = JSON.parse(storage.get('travelmate-trips'))[0];
-  edited.city = 'Local v2';
-  await assert.rejects(context.window.TravelMateCloud.saveTrip(edited), (error) => error && error.code === 'TRIP_CONFLICT');
-  assert.deepEqual(revisions, [10, 10]);
-  assert.equal(payloads[1].syncConflict, undefined);
-  assert.equal(events.filter((event) => event.type === 'travelmate:sync-conflict').length, 2);
+test('a conflict cannot be silently rebased into a later overwrite', async t => {
+  const doc = trip('conflict-retry','A');
+  const server = ledger([]);
+  server.set(doc,10);
+  const c = await runtime(t,server);
+  const base = await c.cloud.getTrip(doc.id,'A');
+  server.set({...doc,city:'Cloud'},11);
+
+  await assert.rejects(c.cloud.saveTrip({...base,city:'Local v1'},'A'), e => e.code === 'TRIP_CONFLICT');
+  const conflicted = c.disk(doc.id);
+  const before = server.calls.filter(x => x.name === 'wp_a_save_trip');
+  assert.equal(before.length,1);
+  assert.equal(before[0].args.p_expected_revision,10);
+  assert.equal(before[0].args.p_trip.syncConflict,undefined);
+  await assert.rejects(c.cloud.saveTrip({...conflicted,city:'Local v2'},'A'), e => e.code === 'REBASE_REQUIRED');
+  assert.deepEqual(server.calls.filter(x => x.name === 'wp_a_save_trip'),before);
+  assert.equal(server.get(doc.id).doc.city,'Cloud');
+  assert.deepEqual(c.disk(doc.id),conflicted);
+  assert.equal(c.events.filter(e => e.type === 'travelmate:sync-conflict').length,1);
 });
 
-test('explicit cloud conflict resolution replaces the local conflicted payload', async () => {
-  const local = { id: 'resolve-cloud', ownerId: 'user-1', country: 'Test', city: 'Local', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 10, syncStatus: 'conflict', syncConflict: { serverRevision: 11 } };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([local])]]);
-  const cloudRow = { user_id: 'user-1', id: local.id, country: 'Test', city: 'Cloud', start_date: '2026-01-01', end_date: '2026-01-02', budget: 0, trip_type: 'solo', days: 1, revision: 11, payload: { city: 'Cloud' }, updated_at: '2026-09-13T12:00:00.000Z' };
-  const events = [];
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from() { const query = { select() { return query; }, eq() { return query; }, maybeSingle: async () => ({ error: null, data: cloudRow }) }; return query; }
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { __travelMateSupabaseClient: client, dispatchEvent(event) { events.push(event); }, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const result = await context.window.TravelMateCloud.resolveTripConflict(local.id, local.ownerId, 'cloud');
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(result.strategy, 'cloud');
-  assert.equal(stored.city, 'Cloud');
-  assert.equal(stored.cloudRevision, 11);
-  assert.equal(stored.syncStatus, 'synced');
-  assert.equal(stored.syncConflict, undefined);
-  assert.equal(events.filter((event) => event.type === 'travelmate:trip-conflict-resolved').length, 1);
+test('explicit cloud conflict resolution replaces the local conflicted payload', async t => {
+  const doc = trip('resolve-cloud','A');
+  const server = ledger([]);
+  server.set(doc,10);
+  const c = await runtime(t,server);
+  const base = await c.cloud.getTrip(doc.id,'A');
+  server.set({...doc,city:'Cloud'},11);
+  await assert.rejects(c.cloud.saveTrip({...base,city:'Local'},'A'), e => e.code === 'TRIP_CONFLICT');
+  assert.equal(c.disk(doc.id).syncStatus,'conflict');
+  const result = await c.cloud.resolveTripConflict(doc.id,'A','cloud');
+  const stored = c.disk(doc.id);
+  assert.equal(result.strategy,'cloud');
+  assert.equal(stored.city,'Cloud');
+  assert.equal(stored.cloudRevision,11);
+  assert.equal(stored.syncStatus,'synced');
+  assert.equal(stored.syncConflict,undefined);
+  assert.equal(c.events.filter(event=>event.type==='travelmate:trip-conflict-resolved').length,1);
+  assert.deepEqual(stored,c.backup(doc.id));
+  assert.equal(server.writes.length,0);
 });
 
-test('explicit local conflict resolution rebases only after reading the current cloud revision', async () => {
-  const local = { id: 'resolve-local', ownerId: 'user-1', country: 'Test', city: 'Keep local', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 10, syncStatus: 'conflict', syncConflict: { serverRevision: 11 } };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([local])]]);
-  const cloudRow = { user_id: 'user-1', id: local.id, country: 'Test', city: 'Cloud', start_date: '2026-01-01', end_date: '2026-01-02', budget: 0, trip_type: 'solo', days: 1, revision: 11, payload: { city: 'Cloud' }, updated_at: '2026-09-13T12:00:00.000Z' };
-  let expectedRevision;
-  let sentPayload;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from() { const query = { select() { return query; }, eq() { return query; }, maybeSingle: async () => ({ error: null, data: cloudRow }) }; return query; },
-    rpc: async (name, params) => {
-      assert.equal(name, 'save_travel_trip');
-      expectedRevision = params.p_expected_revision;
-      sentPayload = params.p_trip;
-      return { error: null, data: [{ result_status: 'saved', result_revision: 12, result_updated_at: '2026-09-13T12:01:00.000Z' }] };
-    }
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { crypto: { randomUUID: () => '55555555-5555-4555-8555-555555555555' }, __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const result = await context.window.TravelMateCloud.resolveTripConflict(local.id, local.ownerId, 'local');
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(expectedRevision, 11);
-  assert.equal(sentPayload.syncConflict, undefined);
-  assert.equal(stored.city, 'Keep local');
-  assert.equal(stored.cloudRevision, 12);
-  assert.equal(stored.syncStatus, 'synced');
-  assert.equal(stored.syncConflict, undefined);
-  assert.equal(result.strategy, 'local');
+test('explicit local conflict resolution rebases only after reading the current cloud revision', async t => {
+  const doc = trip('resolve-local','A');
+  const server = ledger([]);
+  server.set(doc,10);
+  const c = await runtime(t,server);
+  const base = await c.cloud.getTrip(doc.id,'A');
+  server.set({...doc,city:'Cloud'},11);
+  await assert.rejects(c.cloud.saveTrip({...base,city:'Keep local'},'A'), e => e.code === 'TRIP_CONFLICT');
+
+  const start = server.calls.length;
+  const result = await c.cloud.resolveTripConflict(doc.id,'A','local');
+  const calls = server.calls.slice(start);
+  const writer = calls.findIndex(x => x.name === 'wp_a_save_trip');
+  assert.ok(writer > 0 && calls.slice(0,writer).some(x => x.name === 'wp_a_owner_projection' || x.name === 'wp_a_trip_rows'));
+  assert.equal(calls[writer].args.p_expected_revision,11);
+  assert.equal(calls[writer].args.p_trip.syncConflict,undefined);
+  assert.equal(server.get(doc.id).doc.city,'Keep local');
+  const stored = c.disk(doc.id);
+  assert.equal(stored.city,'Keep local');
+  assert.equal(stored.cloudRevision,12);
+  assert.equal(stored.syncStatus,'synced');
+  assert.equal(stored.syncConflict,undefined);
+  assert.equal(result.strategy,'local');
+  assert.deepEqual(stored,c.backup(doc.id));
 });
 
 test('viewer write rejection restores the authoritative cloud trip locally', async () => {

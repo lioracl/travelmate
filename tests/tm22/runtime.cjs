@@ -125,6 +125,7 @@ async function runtime(t,server=ledger(),options={}) {
     removeEventListener(name,fn){listeners.get(name)?.delete(fn);},
     dispatchEvent(ev){events.push(ev); for(const fn of listeners.get(ev.type)||[])fn(ev);}
   };
+  if (options.writeTimeoutMs !== undefined) win.TRAVELMATE_CLOUD_WRITE_TIMEOUT_MS = options.writeTimeoutMs;
   win.window=win;
   const ctx=vm.createContext(win);
   function load(rel){vm.runInContext(read(rel),ctx,{filename:rel});}

@@ -48,7 +48,7 @@
     return trip;
   }
 
-  async function readFinancialTripRows(client, actor, current, owner, id, observe) {
+  async function readFinancialTripRows(client, actor, current, owner, id, observe, retired) {
     var result = [], after = null, seen = new Set();
     function check() { if (!actor || !current()) throw new Error('AUTH_CONTEXT_CHANGED'); }
     do {
@@ -66,10 +66,13 @@
             typeof row.payload !== 'object' || owner && owner !== row.user_id || id != null && String(id) !== row.id ||
             seen.has(JSON.stringify([row.user_id,row.id]))) throw new Error('TRIP_PROJECTION_INVALID');
         seen.add(JSON.stringify([row.user_id,row.id]));
+        after = row;
+        if (retired?.(row)) continue;
         var personal = null;
         if (row.user_id === actor) {
           var money = await client.rpc('wp_a_owner_projection',{p_owner_id:actor,p_trip_id:row.id});
           check();
+          if (retired?.(row)) continue;
           if (money.error) throw money.error;
           if (money.data?.revision !== row.revision) throw new Error('FINANCIAL_REVISION_CHANGED');
           var proof = money.data;
@@ -85,7 +88,6 @@
           if (observe) observe(row,proof.state,personal);
         } else if (observe) observe(row,'member');
         result.push(decodeFinancialRow(row,personal));
-        after = row;
       }
     } while (id == null);
     return result;
@@ -1396,6 +1398,12 @@
           (!expected || expected.lineage === openingLease.lineage));
     }
     if (!authorized()) throw authContextError();
+    // A full-sync page can predate a confirmed deletion in the same account.
+    // Pending deletions still have a recovery copy and must retain projection errors.
+    function retired(row) {
+      return row.user_id === actor && isTripDeleted(row.id,actor) && !storedTrip(row.id,actor) &&
+        !readTripListStrict(USER_STORAGE_PREFIX + actor).some(trip => trip.ownerId === actor && String(trip.id) === row.id);
+    }
     return readFinancialTripRows(client,actor,authorized,owner,id,function (row,state,personal) {
       if (expected && (row.revision !== expected.cloudRevision ||
           Date.parse(row.updated_at) !== Date.parse(expected.cloudUpdatedAt)))
@@ -1404,7 +1412,7 @@
         throw cloudError('REBASE_REQUIRED');
       observe(row,state,projectionLeaseCheck(openingLease?.lineage, expected?.ownsLease));
       onProof?.(row,state);
-    });
+    },owner == null && id == null ? retired : undefined);
   }
 
   // Read the canonical account snapshot without activating another account or Auth.
