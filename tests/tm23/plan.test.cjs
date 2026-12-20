@@ -459,3 +459,124 @@ test('E1 • Smart Trip plan control Apply/Undo preserve the proposed id until t
   await step('undo');assert.equal(row.activities[0].time,'15:00');assert.equal(writes,2);
   assert.deepEqual(events,['updated','undo'].map(action=>({tripId:'T',activityId:'a',action,source:'smart-trip'})));
 });
+
+async function viaMate(t) {
+  const b=await smart(t);
+  const panel=b.doc.createElement('aside'),button=b.doc.createElement('button');
+  panel.id='travelmate-ai-panel';panel.dataset.waveScreen='14';panel.append(button);b.doc.body.append(panel);
+  let backs=0;
+  b.win.navigation={currentEntry:{key:'start-14'}};
+  b.win.history={state:{travelMateOverlay:'ai'},back:()=>{backs++;}};
+  b.win.TravelMateMateHandoff={pushExistingProposalDetail(parent,key){
+    assert.equal(parent,panel);
+    if(b.win.history.state?.travelMateOverlay!=='ai'||b.win.history.state.travelMateMateProposalDetail)return false;
+    b.win.navigation.currentEntry.key='detail-30';
+    b.win.history.state={...b.win.history.state,travelMateMateProposalDetail:key};return true;
+  }};
+  const read=b.cloud.getSession, gate=pause();let pauseRead=false;
+  b.win.TravelMateCloud={...b.cloud,getSession:async()=>{if(pauseRead)await gate.wait();return read();}};
+  assert.ok(await b.ui.openMateProposal(button,panel),'explicit MATE 14 → existing selected proposal');
+  b.cmd('confirm').click();
+  await until(()=>!b.cmd('apply').hidden,'confirmed separately');
+  function completeBack(){
+    b.win.navigation.currentEntry.key='start-14';b.win.history.state={travelMateOverlay:'ai'};
+    b.win.dispatchEvent({type:'popstate',isTrusted:true,stopImmediatePropagation(){}});
+    assert.equal(b.at('.m30-product'),null);
+    assert.equal(b.doc.activeElement,button);
+  }
+  return {...b,gate,delay(){pauseRead=true;},backs:()=>backs,completeBack};
+}
+for(const exit of ['back','cancel','Escape'])test('D6 pending MATE 30 approval then '+exit+' cannot commit before history catches up',async t=>{
+  const b=await viaMate(t),before=b.disk();
+  b.delay();const apply=b.cmd('apply');apply.click();
+  await b.gate.started;
+  if(exit==='Escape')b.at('.m30-product').emit('keydown',{key:'Escape',preventDefault(){},stopPropagation(){}});
+  else b.cmd(exit).click();
+  assert.equal(b.backs(),1);
+  b.gate.resume();
+  await until(()=>!apply.disabled||!apply.isConnected,'late authorization settled');
+  for(let i=0;i<8;i++)await tick();
+  assert.deepEqual(b.disk(),before);assert.equal(b.loads.length,0);assert.equal(b.server.writes.length,0);
+  b.completeBack();
+});
+test('D6 rapid MATE Back is one return, never skips the opener',async t=>{
+  const b=await viaMate(t),back=b.cmd('back');
+  back.click();back.click();
+  assert.equal(b.backs(),1);
+  b.completeBack();assert.equal(b.loads.length,0);
+});
+test('D6 MATE 30 cancellation while awaiting the itinerary lock retires the pending change',async t=>{
+  const b=await viaMate(t),before=b.disk(), gate=pause(), request=b.nav.locks.request;
+  b.nav.locks.request=(name,opts,fn)=>request(name,opts,async lock=>{await gate.wait();return fn(lock);});
+  const apply=b.cmd('apply');apply.click();
+  await gate.started;
+  b.cmd('cancel').click();gate.resume();
+  await until(()=>!apply.disabled && !apply.getAttribute('aria-disabled'),'write settled');
+  for(let i=0;i<10;i++)await tick();
+  assert.deepEqual(b.disk(),before);assert.equal(b.server.writes.length,0);assert.equal(b.backs(),1);
+  b.completeBack();
+});
+test('D6 valid explicit MATE 30 move commits once and remains after returning to the conversation',async t=>{
+  const b=await viaMate(t);
+  b.cmd('apply').click();b.cmd('apply').click();
+  await until(()=>!b.cmd('undo')?.hidden,'move accepted');
+  assert.equal(b.loads.length,1);assert.equal(b.disk().activities[1].time,'13:30');
+  b.cmd('cancel').click();assert.equal(b.backs(),1);
+  b.completeBack();
+  assert.equal(b.disk().activities[1].time,'13:30');assert.equal(b.server.writes.length,0);
+});
+
+test('D6 native history refusal still retires a pending proposal and restores the MATE opener',async t=>{
+  const b=await viaMate(t),before=b.disk(),apply=b.cmd('apply'),parent=b.at('.m30-product').parentNode;
+  b.delay();apply.click();await b.gate.started;
+  b.win.history.back=()=>{throw Error('unavailable');};
+  b.cmd('cancel').click();b.gate.resume();await tick();await tick();
+  assert.equal(b.at('.m30-product'),null);
+  assert.equal(b.doc.activeElement,parent.children[0]);assert.equal(b.loads.length,0);
+  assert.deepEqual(b.disk(),before);
+});
+test('D6 cancelling pending Undo before popstate preserves the previously accepted move',async t=>{
+  const b=await viaMate(t);
+  b.cmd('apply').click();await until(()=>!b.cmd('undo').hidden,'applied');
+  const after=b.disk();assert.equal(after.activities[1].time,'13:30');
+  b.delay();const undo=b.cmd('undo');undo.click();await b.gate.started;
+  b.cmd('back').click();
+  assert.equal(b.at('.m30-product').hidden,true);
+  b.gate.resume();await until(()=>!undo.disabled,'obsolete admission settled');
+  await tick();await tick();
+  assert.equal(b.loads.length,1);assert.deepEqual(b.disk(),after);
+  b.completeBack();
+});
+
+for(const turn of ['ignored','foreign entry','late callback after trusted return'])test('D6 no inert MATE when history return is '+turn,async t=>{
+  const b=await viaMate(t),panel=b.at('.m30-product').parentNode,button=panel.children[0],other=b.doc.createElement('button');
+  b.doc.body.append(other);
+  let deadline,delay,changed=0;
+  b.win.setTimeout=(fn,ms)=>{deadline=fn;delay=ms;return 1;};
+  b.win.history.state.saved='keep';
+  b.win.history.replaceState=function(value){changed++;this.state=value;};
+  b.cmd('back').click();assert.equal(b.backs(),1);
+  if(turn==='foreign entry'){b.win.navigation.currentEntry.key='elsewhere';other.focus();}
+  if(turn.startsWith('late'))b.completeBack();
+  if(deadline && delay>0 && delay<=3000)deadline();
+  assert.equal(!!b.at('.m30-product'),false);assert.ok(!button.inert);
+  assert.equal(changed,turn==='ignored'?1:0);
+  if(turn==='ignored'){
+    assert.deepEqual({...b.win.history.state},{travelMateOverlay:'ai',saved:'keep'});
+    assert.ok(await b.ui.openMateProposal(button,panel));
+  }else if(turn==='foreign entry')assert.equal(b.doc.activeElement,other);
+  assert.equal(b.loads.length,0);
+});
+
+test('D6 ignored Back after expiry releases only its retired marker without restoring stale focus',async t=>{
+  const b=await viaMate(t),panel=b.at('.m30-product').parentNode,button=panel.children[0];
+  let deadline;
+  b.win.setTimeout=fn=>{deadline=fn;return 1;};
+  b.win.history.replaceState=function(value){this.state=value;};
+  b.win.Date.now=()=>Number.MAX_SAFE_INTEGER;
+  b.cmd('back').click();assert.equal(b.backs(),1);
+  deadline();assert.equal(b.at('.m30-product'),null);assert.notEqual(b.doc.activeElement,button);
+  delete b.win.Date.now;
+  assert.ok(await b.ui.openMateProposal(button,panel));
+  assert.equal(b.loads.length,0);assert.equal(b.server.writes.length,0);
+});

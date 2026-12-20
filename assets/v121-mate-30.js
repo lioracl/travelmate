@@ -91,14 +91,14 @@
       var n=el('button',cls || 'm30-secondary',label);n.type='button';n.dataset.m30Command=key;
       if(glyph)n.prepend(icon(glyph));
       n.addEventListener('click',async function(){
-        if(proposal!==session)return;
+        if(proposal!==session || session.returning)return;
         if(!scope.current()){closeProposal();return;}
         if(scope.authorize && ['confirm','apply','undo','retry-sync'].includes(key)){
           if(session.admitting)return;
           session.admitting=true;n.disabled=true;
           var allowed=await scope.authorize();
           session.admitting=false;n.disabled=false;
-          if(proposal!==session)return;
+          if(proposal!==session || session.returning)return;
           if(!allowed || !scope.current()){closeProposal();return;}
         }
         fn();
@@ -139,7 +139,7 @@
     });
     function hide(control,hidden){control.hidden=hidden;if(detailKey)control.style.display=hidden?'none':'';}
     hide(retry,true);
-    function live(){return proposal===session && !controller.signal.aborted && root.isConnected && scope.current();}
+    function live(){return proposal===session && !session.returning && !controller.signal.aborted && root.isConnected && scope.current();}
     function localMessage(result){
       return (result.state==='undone'?'השעה המקורית שוחזרה':'שעת הפעילות עודכנה')+
         (result.remote==='CONFIRMED'?' וסונכרנה.':' בתוכנית המקומית. ממתין לסנכרון.');
@@ -213,10 +213,33 @@
     if(detailKey){
       if(!global.TravelMateMateHandoff?.pushExistingProposalDetail(parent,detailKey)){closeProposal(false);return false;}
       session.detailSourceKey=sourceKey;
+      var detailEntry=global.navigation.currentEntry?.key;
+      function recoverReturn(){
+        if(proposal!==session || !session.returning)return;
+        var entry=global.navigation?.currentEntry?.key, state=historyState();
+        var ownDetail=detailEntry && entry===detailEntry && state?.travelMateOverlay==='ai' &&
+          state.travelMateMateProposalDetail===detailKey;
+        if(ownDetail){
+          // A silently ignored Back leaves our marker on this entry. Preserve every other field.
+          var next={...state};delete next.travelMateMateProposalDetail;
+          try{global.history.replaceState(next,'');}catch(error){/* Still unlock the conversation. */}
+        }
+        closeProposal(false);
+        if(ownDetail || entry===sourceKey)session.restoreFromDetail();
+      }
       session.restoreFromDetail=function(){if(scope.current() && trigger.isConnected)trigger.focus({preventScroll:true});};
       session.returnFromDetail=function(){
-        if(historyState()?.travelMateMateProposalDetail===detailKey){global.history.back();return true;}
-        return false;
+        if(session.returning)return true;
+        if(historyState()?.travelMateMateProposalDetail!==detailKey)return false;
+        // Back is asynchronous. Revoke this proposal before any queued approval or trip lock can resume.
+        session.returning=true;
+        session.flow.reset();
+        root.inert=true;root.hidden=true;
+        clearTimeout(expireTimer);
+        expireTimer=setTimeout(recoverReturn,1500);
+        try {global.history.back();}
+        catch(error){recoverReturn();}
+        return true;
       };
 
       expireTimer=setTimeout(function(){if(proposal===session)closeProposal();},Math.max(0,Math.min(scope.expiresAt-Date.now(),2147483647)));
@@ -248,7 +271,7 @@
     if(restore!==false && session.returnFromDetail?.())return;
     proposal=null;
     var applied=session.flow.state()==='undoable';
-    session.controller.abort();session.flow.reset();session.releaseHeader?.();
+    session.controller.abort();if(!session.returning)session.flow.reset();session.releaseHeader?.();
     if(session.dock)session.parent.append(session.dock);
     session.root.replaceChildren();session.root.remove();
     if(session.returnFromDetail || session.parent.id==='travelmate-ai-panel')delete session.parent.dataset.m30;
