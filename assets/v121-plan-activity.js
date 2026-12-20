@@ -10,7 +10,16 @@
  function routeInfo(trip,item){
   var owner=window.TravelMateTripContext,mode=owner?.normalizeTravelMode(item.travelMode||item.transportMode),label=mode?owner.travelModeLabel(mode):'אופן הגעה לא נבחר';
   var entries=owner?.recordsForDate(trip,item.date)||[],ordered=entries.filter(e=>/^([01]\d|2[0-3]):[0-5]\d$/.test(e.record.time||'')).sort((a,b)=>a.record.time.localeCompare(b.record.time)),index=ordered.findIndex(e=>e.kind==='activity'&&String(e.record.id)===String(item.id));
-  var previous=index>0?ordered[index-1].record:null,estimate=previous&&owner?.estimateTravelMinutes(previous,item);
+  // Do not bridge over a malformed or contested route endpoint or disclose its label.
+  function admitted(entry){
+   if(!entry || (typeof entry.record.id!=='string' && !Number.isSafeInteger(entry.record.id)))return false;
+   var rows=entry.kind==='activity'?trip.activities:trip.savedPlaces;
+   var record=uniquePlanRecord(rows,entry.record.id);
+   return record===entry.record && belongsToPlan(record,trip);
+  }
+  var preceding=index>0?ordered[index-1]:null;
+  var previous=admitted(ordered[index])&&admitted(preceding)?preceding.record:null,
+   estimate=previous&&owner?.estimateTravelMinutes(previous,item);
   return {mode:label,from:previous&&(previous.title||previous.name),duration:estimate?estimate.minutes+' דק׳ · '+(estimate.source==='manual'?'זמן דרך שהוזן':'אומדן דרך, לא מסלול חי'):'זמן הדרך לא זמין'};
  }
  function photo(value){try{var u=new URL(value,location.href);return u.protocol==='https:'?'url('+JSON.stringify(u.href)+')':'';}catch(error){return '';}}

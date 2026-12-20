@@ -104,24 +104,27 @@ test('auth storage switches synchronously and stale deferred callbacks are skipp
   h.emit('A'); await tick();
   assert.deepEqual(delivered, ['A']);
 });
-test('an A to B to A switch invalidates an earlier A trip read', async () => {
-  const h = cloudHarness(); await h.api.onAuthChange(() => {});
-  let resolve;
-  h.client.from = () => ({ select() { return this; }, eq() { return this; }, order() { return this; }, limit() { return new Promise(r => { resolve = r; }); } });
-  const pending = h.api.getTrip('same', 'A'); await tick();
-  h.emit('B'); await tick(); h.emit('A'); await tick();
-  resolve({ data: [{ user_id: 'A', id: 'same', city: 'stale answer', payload: {}, updated_at: '2026-10-01', start_date: '2026-01-01', end_date: '2026-01-02' }] });
-  await assert.rejects(pending, /AUTH_CONTEXT_CHANGED/);
-  assert.equal(h.api.getLocalTrips()[0].city, 'A');
+// The modern owner projection and write lock require an authenticated synthetic
+// session. Reuse the existing offline ledger/SDK fixture, not a production API.
+const {runtime,ledger,trip,pause,copy}=require('./tm22/runtime.cjs');
+test('an A to B to A switch invalidates an earlier A trip read', async t => {
+  const c=await runtime(t,ledger([trip('same','A',{city:'A'}),trip('same','B',{city:'B'})]));
+  const before=await c.cloud.getTrip('same','A'), gate=pause();
+  c.server.set(trip('same','A',{city:'stale answer'}),5);
+  c.state.intercept=async (op,result)=>{if(op==='wp_a_owner_projection'){c.state.intercept=null;await gate.wait();}return result;};
+  const pending=c.cloud.getTrip('same','A'), rejection=assert.rejects(pending,/AUTH_CONTEXT_CHANGED/);
+  await gate.started;await c.switchTo('B');await c.switchTo('A');gate.resume();await rejection;
+  assert.equal(c.disk('same','A').city,before.city);
 });
-test('an A to B to A switch invalidates save acknowledgements', async () => {
-  const h = cloudHarness(); await h.api.onAuthChange(() => {}); let resolve;
-  h.client.rpc = () => new Promise(r => { resolve = r; });
-  const pending = h.api.saveTrip({ id: 'same', ownerId: 'A', city: 'A edit' }); await tick();
-  h.emit('B'); await tick(); h.emit('A'); await tick();
-  resolve({ data: [{ result_status: 'saved', result_revision: 5, result_updated_at: '2026-10-01' }] });
-  await assert.rejects(pending, /AUTH_CONTEXT_CHANGED/);
-  assert.notEqual(h.api.getLocalTrips()[0].cloudRevision, 5);
+test('an A to B to A switch invalidates save acknowledgements', async t => {
+  const c=await runtime(t,ledger([trip('same','A',{city:'A'}),trip('same','B',{city:'B'})]));
+  const before=await c.cloud.getTrip('same','A'), gate=pause();
+  c.state.intercept=async (op,result)=>{if(op==='wp_a_save_trip'){c.state.intercept=null;await gate.wait();}return result;};
+  const pending=c.cloud.saveTrip({...before,city:'A edit'},'A'), rejection=assert.rejects(pending,/AUTH_CONTEXT_CHANGED/);
+  await gate.started;await c.switchTo('B');await c.switchTo('A');gate.resume();await rejection;
+  assert.notEqual(c.disk('same','A')?.cloudRevision,5);
+  assert.equal(c.events.filter(x=>x.type==='travelmate:trip-synced').length,0);
+  assert.equal(c.server.writes.length,1);
 });
 test('a private-storage MFA completion cannot reactivate a previous session', async () => {
   const h = cloudHarness(); await h.api.onAuthChange(() => {}); let resolve;
@@ -140,14 +143,16 @@ test('a late Mate token refresh cannot overwrite the newer account', async () =>
   resolveRefresh({ data: { session: { user: { id: 'A' } } } }); await pending;
   assert.equal(h.sandbox.state.session.user.id, 'B');
 });
-test('Realtime callbacks from the earlier A session stay stale after A to B to A', async () => {
-  const h = cloudHarness(); await h.api.onAuthChange(() => {});
-  const handlers = [];
-  h.client.channel = () => ({ on(kind, filter, fn) { handlers.push(fn); return this; }, subscribe: async () => {} });
-  h.client.removeChannel = () => {};
-  let received = 0; await h.api.subscribeToSharedTrip('A', 'same', { onTripUpdate: () => received++ });
-  h.emit('B'); await tick(); h.emit('A'); await tick();
-  handlers[0]({ new: { user_id: 'A', id: 'same', city: 'old Realtime', payload: {}, updated_at: '2026-10-01' } });
-  assert.equal(received, 0);
-  assert.equal(h.api.getLocalTrips()[0].city, 'A');
+test('Realtime callbacks from the earlier A session stay stale after A to B to A', async t => {
+  const c=await runtime(t,ledger([trip('same','A',{city:'A'}),trip('same','B',{city:'B'})]));
+  await c.cloud.getTrip('same','A');const handlers=[];let removed=0,received=0;
+  c.sdk.channel=()=>{const ch={on(kind,filter,fn){handlers.push({filter,fn});return ch;},subscribe(fn){queueMicrotask(()=>fn('SUBSCRIBED'));return ch;}};return ch;};
+  c.sdk.removeChannel=async()=>removed++;
+  const close=await c.cloud.subscribeToSharedTrip('A','same',{onTripUpdate:()=>received++});
+  await c.switchTo('B');await c.switchTo('A');
+  c.server.set(trip('same','A',{city:'old Realtime'}),5);
+  const reads=c.server.calls.length;
+  await handlers.find(x=>x.filter.table==='wp_a_itinerary_signals').fn({new:{owner_id:'A',trip_id:'same'}});
+  assert.equal(received,0);assert.equal(c.server.calls.length,reads);assert.equal(removed,1);
+  assert.equal(c.disk('same','A').city,'A');close();
 });
