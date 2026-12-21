@@ -216,18 +216,27 @@ test('an ambiguous delete survives restart and retries with the same mutation id
   assert.equal(restored.backup(doc.id),undefined);
 });
 
-test('full sync removes a stale local trip when the server reports a persistent tombstone', async () => {
-  const stale = { id: 'server-deleted', ownerId: 'user-1', country: 'Test', city: 'Stale', start: '2026-01-01', end: '2026-01-02', days: 1, cloudRevision: 8, syncStatus: 'failed', syncMutationId: '66666666-6666-4666-8666-666666666666' };
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', JSON.stringify([stale])]]);
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from() { const query = { select() { return query; }, order: async () => ({ error: null, data: [] }) }; return query; },
-    rpc: async () => ({ error: null, data: [{ result_status: 'deleted', result_revision: 9, result_updated_at: '2026-09-13T12:00:00.000Z', result_deleted_at: '2026-09-13T12:00:00.000Z' }] })
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  assert.equal((await context.window.TravelMateCloud.syncLocalTrips()).length, 0);
-  assert.equal(JSON.parse(storage.get('travelmate-trips')).length, 0);
+test('verified tombstones remove stale projections but preserve pending recovery', async t => {
+  const clean = trip('server-deleted', 'A', {city:'Stale'});
+  const edited = trip('edited-deleted', 'A', {city:'Original'});
+  const server = ledger([clean, edited]);
+  const c = await runtime(t, server);
+  await c.cloud.syncLocalTrips();
+  assert.equal(c.disk(clean.id).city, 'Stale');
+  assert.deepEqual(c.disk(clean.id), c.backup(clean.id));
+
+  server.set(clean, 9, true);
+  await c.cloud.syncLocalTrips();
+  assert.equal(c.disk(clean.id), undefined);
+  assert.equal(c.backup(clean.id), undefined);
+
+  const draft = await c.cloud.queueTripSave({...c.disk(edited.id), city:'Local pending change'}, 60000);
+  server.set(edited, 9, true);
+  await assert.rejects(c.cloud.syncLocalTrips(), {code:'UPGRADE_REQUIRED_PENDING_EDIT_RETAINED'});
+  assert.equal(c.disk(edited.id).city, 'Local pending change');
+  assert.equal(c.disk(edited.id).syncMutationId, draft.syncMutationId);
+  assert.deepEqual(c.disk(edited.id), c.backup(edited.id));
+  assert.equal(server.writes.length, 0);
 });
 
 function clientContext(client, trips) {
@@ -420,82 +429,19 @@ test('explicit local conflict resolution rebases only after reading the current 
   assert.deepEqual(stored,c.backup(doc.id));
 });
 
-test('viewer write rejection restores the authoritative cloud trip locally', async () => {
-  const local = {
-    id: 'viewer-restore',
-    ownerId: 'owner-1',
-    country: 'Test',
-    city: 'Local forbidden edit',
-    start: '2026-01-01',
-    end: '2026-01-02',
-    days: 1,
-    cloudRevision: 7,
-    syncStatus: 'synced'
-  };
-  const cloudRow = {
-    user_id: 'owner-1',
-    id: local.id,
-    country: 'Test',
-    city: 'Cloud authoritative',
-    start_date: '2026-01-01',
-    end_date: '2026-01-02',
-    budget: 0,
-    trip_type: 'solo',
-    days: 1,
-    revision: 7,
-    payload: { city: 'Cloud authoritative' },
-    updated_at: '2026-09-27T22:00:00.000Z',
-    deleted_at: null
-  };
-  const storage = new Map([
-    ['travelmate-active-user', 'viewer-1'],
-    ['travelmate-trips', JSON.stringify([local])]
-  ]);
-  const events = [];
-  const client = {
-    auth: {
-      getSession: async () => ({ data: { session: { user: { id: 'viewer-1' } } } })
-    },
-    rpc: async (name) => {
-      assert.equal(name, 'save_travel_trip');
-      return { error: { code: '42501', message: 'Trip edit forbidden' } };
-    },
-    from(table) {
-      assert.equal(table, 'travel_trips');
-      const query = {
-        select() { return query; },
-        eq() { return query; },
-        maybeSingle: async () => ({ error: null, data: cloudRow })
-      };
-      return query;
-    }
-  };
-  const context = {
-    console, setTimeout, clearTimeout,
-    CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; },
-    localStorage: {
-      getItem: (key) => storage.has(key) ? storage.get(key) : null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: (key) => storage.delete(key)
-    },
-    window: {
-      crypto: { randomUUID: () => '88888888-8888-4888-8888-888888888888' },
-      __travelMateSupabaseClient: client,
-      dispatchEvent(event) { events.push(event); },
-      addEventListener() {}
-    },
-    document: {}
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
+test('viewer can read the authoritative shared trip and cannot commit an edit', async t => {
+  const row = trip('viewer-restore', 'B', {city:'Cloud authoritative'});
+  const server = ledger([row]);
+  server.share(row.id, 'B', 'A', 'viewer');
+  const c = await runtime(t, server);
+  const first = await c.cloud.getTrip(row.id, 'B');
+  assert.equal(first.city, 'Cloud authoritative');
+  assert.equal(first.cloudRevision, server.get(row.id, 'B').rev);
 
-  await assert.rejects(
-    context.window.TravelMateCloud.saveTrip(local, 'viewer-1'),
-    (error) => error && error.code === '42501'
-  );
-
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(stored.city, 'Cloud authoritative');
-  assert.equal(stored.cloudRevision, 7);
-  assert.equal(stored.syncStatus, 'synced');
-  assert.equal(events.filter((event) => event.type === 'travelmate:trip-write-forbidden').length, 1);
+  await assert.rejects(c.cloud.saveTrip({...first, city:'Local forbidden edit'}, 'A'), {code:'TRIP_EDIT_FORBIDDEN'});
+  const current = await c.cloud.getTrip(row.id, 'B');
+  assert.equal(current.ownerId, 'B');
+  assert.equal(current.city, 'Cloud authoritative');
+  assert.equal(current.cloudRevision, first.cloudRevision);
+  assert.equal(server.writes.length, 0);
 });

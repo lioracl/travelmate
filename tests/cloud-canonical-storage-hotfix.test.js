@@ -15,15 +15,18 @@ function boot(entries,client={}){
   vm.runInNewContext(source,context);
   return {storage,window};
 }
-test('stale per-user conflict snapshot cannot override the active synced trip',()=>{
-  const cloud={id:'trip-1',ownerId:'user-1',city:'Cloud',country:'Test',cloudRevision:7,syncStatus:'synced'};
-  const stale={...cloud,city:'Stale local',cloudRevision:6,syncStatus:'conflict',syncMutationId:'old',syncConflict:{serverRevision:7}};
-  const {storage,window}=boot([['travelmate-active-user','user-1'],['travelmate-trips',JSON.stringify([cloud])],['travelmate-trips-user:user-1',JSON.stringify([stale])]]);
-  window.__canonicalSyncTest.activateUserStorage('user-1');
-  const active=JSON.parse(storage.get('travelmate-trips'))[0];
-  const backup=JSON.parse(storage.get('travelmate-trips-user:user-1'))[0];
-  assert.equal(active.city,'Cloud'); assert.equal(active.syncStatus,'synced');
-  assert.equal(backup.city,'Cloud'); assert.equal(backup.syncStatus,'synced');
+test('unacknowledged conflict recovery preserves both same-account copies', () => {
+  const activeKey = 'travelmate-trips';
+  const backupKey = 'travelmate-trips-user:user-1';
+  const cloud = {id:'trip-1', ownerId:'user-1', city:'Cloud', country:'Test', cloudRevision:7, syncStatus:'synced'};
+  const pending = {...cloud, city:'Stale local', cloudRevision:6, syncStatus:'conflict',
+    syncMutationId:'11111111-1111-4111-8111-111111111111', syncConflict:{serverRevision:7}};
+  const activeBytes = JSON.stringify([cloud]);
+  const backupBytes = JSON.stringify([pending]);
+  const {storage, window} = boot([['travelmate-active-user', 'user-1'], [activeKey, activeBytes], [backupKey, backupBytes]]);
+  assert.throws(() => window.__canonicalSyncTest.activateUserStorage('user-1'), {code:'LEGACY_RECONCILIATION_REQUIRED'});
+  assert.equal(storage.get(activeKey), activeBytes);
+  assert.equal(storage.get(backupKey), backupBytes);
 });
 
 test('active-user snapshot remains a recovery backup for trips missing from active storage',()=>{
@@ -32,13 +35,23 @@ test('active-user snapshot remains a recovery backup for trips missing from acti
   window.__canonicalSyncTest.activateUserStorage('user-1');
   assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].city,'Recovered');
 });
-test('upserting authoritative cloud state mirrors it to the active-user snapshot',()=>{
-  const stale={id:'trip-1',ownerId:'user-1',city:'Stale',country:'Test',cloudRevision:6,syncStatus:'conflict'};
-  const {storage,window}=boot([['travelmate-active-user','user-1'],['travelmate-trips',JSON.stringify([stale])],['travelmate-trips-user:user-1',JSON.stringify([stale])]]);
-  const cloud={id:'trip-1',ownerId:'user-1',city:'Cloud',country:'Test',cloudRevision:7,syncStatus:'synced'};
-  window.TravelMateCloud.upsertLocalTrip(cloud);
-  const active=JSON.parse(storage.get('travelmate-trips'))[0];
-  const backup=JSON.parse(storage.get('travelmate-trips-user:user-1'))[0];
-  assert.equal(active.city,'Cloud'); assert.equal(active.syncStatus,'synced');
-  assert.equal(backup.city,'Cloud'); assert.equal(backup.syncStatus,'synced');
+test('authenticated authoritative refresh mirrors both copies from a consistent head', async t => {
+  const {runtime, ledger, trip} = require('./tm22/runtime.cjs');
+  const old = trip('canonical', 'A', {city:'Before'});
+  const server = ledger([old]);
+  const c = await runtime(t, server);
+  await c.cloud.getTrip(old.id, 'A');
+  assert.equal(c.disk(old.id).city, 'Before');
+  assert.deepEqual(c.disk(old.id), c.backup(old.id));
+
+  const revision = server.get(old.id).rev + 1;
+  server.set({...old, city:'Cloud'}, revision);
+  await c.cloud.syncLocalTrips();
+  const active = c.disk(old.id);
+  assert.equal(active.city, 'Cloud');
+  assert.equal(active.ownerId, 'A');
+  assert.equal(active.cloudRevision, revision);
+  assert.equal(active.syncStatus, 'synced');
+  assert.deepEqual(c.backup(old.id), active);
+  assert.equal(server.writes.length, 0);
 });

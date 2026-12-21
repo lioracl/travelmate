@@ -1,4 +1,4 @@
-const {openBudget,settle}=require('./tm22/budget-runtime.cjs');
+const {openBudget,quote,settle}=require('./tm22/budget-runtime.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -122,19 +122,28 @@ for (const [name, override] of Object.entries({
   assert.equal(h.state.budgetUnlimited, true);
   assert.equal(h.queued.length, 0);
 });
-test('actual submit records input through canonical store and cloud queue stub', () => {
-  const h = editorHarness();
-  Object.assign(h.state, { rates: { CZK: 25 }, rateSource: 'Controlled FX mock', rateDate: '2026-10-12', rateStale: true });
-  h.submit('limited', '250.5');
-  const saved = h.roundtrip();
-  assert.equal(saved.budget, 10.02);
+test('stale FX leaves the budget unchanged and a fresh quote preserves fractional input', async t => {
+  const stale = await openBudget(t, {quote:{...quote, date:'2026-12-01'}});
+  const before = stale.disk();
+  stale.configure(250.5);
+  await stale.submit();
+  await settle();
+  assert.deepEqual(stale.disk(), before);
+  assert.deepEqual(stale.backup(), before);
+  assert.equal(stale.server.writes.length, 0);
+
+  const fresh = await openBudget(t);
+  fresh.configure(250.5);
+  await fresh.submit();
+  await settle();
+  const saved = fresh.disk();
+  assert.equal(saved.budget, 10.02, fresh.status());
   assert.equal(saved.budgetFx.enteredAmount, 250.5);
-  assert.equal(saved.budgetFx.stale, true);
+  assert.equal(saved.budgetFx.stale, false);
   assert.equal(saved.budgetUnlimited, false);
-  assert.match(saved.budgetFx.rounding, /numeric local amount; stored EUR unrounded/);
-  assert.deepEqual(h.queued[0].budgetFx, saved.budgetFx);
-  h.window.harness.refresh({ userId: 'A', trip: saved });
-  assert.deepEqual(JSON.parse(JSON.stringify(h.state.trip.budgetFx)), saved.budgetFx);
+  assert.deepEqual(fresh.backup().budgetFx, saved.budgetFx);
+  await fresh.cloud.syncLocalTrips();
+  assert.deepEqual(fresh.server.get('one').doc.budgetFx, saved.budgetFx);
 });
 test('actual EUR submit persists identity offline via canonical fallback', async t => {
   const h=await openBudget(t,{row:{budgetCurrency:'EUR'},quote:null,offline:true});
@@ -186,14 +195,22 @@ test('actual Cloud Sync RPC stub preserves budgetFx through save and remote cano
   assert.equal(remote.budgetUnlimited,false);
 });
 
-test('authorized collaborator can save a shared-owner budget in the loaded account context', () => {
-  const h = editorHarness('EUR', true, 'B', 'A');
-  h.submit('limited', '125');
-  assert.equal(h.state.trip.ownerId, 'A');
-  assert.equal(h.roundtrip().budget, 125);
-  assert.equal(h.roundtrip().budgetFx.source, 'identity');
-  assert.equal(h.queued.length, 1);
-  assert.equal(h.queued[0].ownerId, 'A');
+test('shared itinerary edit permission does not confer financial authority', async t => {
+  const {runtime, ledger, trip} = require('./tm22/runtime.cjs');
+  const doc = trip('shared-budget', 'A');
+  const server = ledger([doc]);
+  server.share(doc.id, 'A', 'B', 'editor');
+  const c = await runtime(t, server, {actor:'B', storage:new Map([['travelmate-active-user', 'B']])});
+  const role = await c.sdk.rpc('can_edit_trip', {p_owner:'A', p_trip_id:doc.id});
+  assert.equal(role.data, true);
+  const view = await c.cloud.getTrip(doc.id, 'A');
+  assert.equal(view.ownerId, 'A');
+  assert.equal('budget' in view, false);
+  await assert.rejects(c.cloud.assertSharedBudgetAuthority('B', 'A', doc.id, c.cloud.currentIdentityGeneration()), {
+    code:'BUDGET_ACCESS_FORBIDDEN'
+  });
+  assert.equal(server.writes.length, 0);
+  assert.equal(server.get(doc.id).doc.budget, doc.budget);
 });
 
 test('canonical replacement does not resurrect removed feature data from local mirrors',()=>{

@@ -58,31 +58,52 @@ test('Navo save metadata binds response identity to its trip and survives JSON h
   assert.equal(hydrated.title, 'Recommendation');
 });
 
-test('a delayed Trip Intelligence response stays with its originating state', async () => {
+test('a delayed Trip Intelligence response cannot publish after switching trips', async () => {
   const pending = deferred();
-  const first = { key: 'EXISTING_TRIP:first', context: { tripId: 'first' }, requestId: 0, busy: false };
-  const second = { key: 'EXISTING_TRIP:second', context: { tripId: 'second' }, requestId: 0, busy: false };
+  const requested = [];
+  let activeTrip = 'first';
+  const mode = 'EXISTING_TRIP';
   const context = {
-    state: first,
-    ui: { stale: {}, content: {}, save: {} },
-    window: { TravelMateNavo: { request: () => pending.promise, friendlyError: String } },
-    fingerprint: (value) => JSON.stringify(value),
-    promptFor: (value) => `prompt:${value.tripId}`,
-    recommendationFor: (value, answer) => ({ title: value.tripId, body: answer }),
-    newResponseId: () => 'response-first',
-    renderState() { context.rendered = true; },
-    updateBannerState() {},
-    escapeHtml: String
+    state:null, states:Object.create(null), MODE:{NEW_TRIP:'NEW_TRIP'}, legacyContexts:new WeakMap(),
+    ui:{stale:{}, content:{}, save:{}},
+    window:{TravelMateNavo:{
+      request(_messages, submitted) {
+        requested.push(submitted.tripId);
+        return submitted.tripId === 'first' ? pending.promise : Promise.resolve({answer:'Second only', data:{}});
+      },
+      friendlyError:String
+    }},
+    intelligenceAuthorityCurrent:submitted => submitted.tripId === activeTrip,
+    fingerprint:JSON.stringify, promptFor:submitted => submitted.tripId,
+    recommendationFor:(submitted, answer) => ({title:submitted.tripId, body:answer}),
+    newResponseId:() => 'response-' + activeTrip,
+    renderState() {}, updateBannerState() {}
   };
-  vm.runInNewContext(sourceSlice('assets/trip-intelligence.js', '  async function generate()', '\n  async function continueAnswer'), context);
+  const file = 'assets/trip-intelligence.js';
+  for (const [start, end] of [
+    ['  function emptyState(', '  var state = emptyState('],
+    ['  function contextKey(', '  function wizardDraftSnapshot('],
+    ['  function wizardDraftCurrent(', '  function newResponseId('],
+    ['  function invalidateInFlightContext(', '  function clean('],
+    ['  async function generate()', '  async function continueAnswer('],
+    ['  function liveContextCurrent(', '  function syncNewTrip(']
+  ]) vm.runInNewContext(sourceSlice(file, start, end), context);
+  const first = context.bindContext({contextMode:mode, tripId:'first'});
   const request = context.generate();
-  context.state = second;
-  pending.resolve({ answer: 'first response', data: {} });
+  assert.deepEqual(requested, ['first']);
+  activeTrip = 'second';
+  const second = context.bindContext({contextMode:mode, tripId:'second'});
+  pending.resolve({answer:'Retired first trip data', data:{}});
   await request;
-  assert.equal(first.recommendation.body, 'first response');
-  assert.equal(first.recommendation.title, 'first');
-  assert.equal(second.recommendation, undefined);
-  assert.equal(context.rendered, undefined);
+  assert.equal(first.recommendation, null);
+  assert.equal(first.busy, false);
+  assert.equal(first.pendingSave, false);
+  assert.equal(first.stale, true);
+  assert.equal(second.recommendation, null);
+  await context.generate();
+  assert.deepEqual(requested, ['first', 'second']);
+  assert.equal(second.recommendation.body, 'Second only');
+  assert.equal(context.ui.save.disabled, false);
 });
 
 test('a delayed Trip Intelligence response is discarded when its own trip context changes', {timeout:3000}, async () => {
@@ -145,46 +166,48 @@ test('a delayed Trip Intelligence response is discarded when its own trip contex
   assert.equal(ui.save.disabled,false);
 });
 
-test('trip cloud writes are serialized and an older completion cannot replace newer local data', async () => {
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', '[]']]);
-  const writes = [];
-  const events = [];
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from(table) {
-      assert.equal(table, 'travel_trips');
-      return { upsert(row) { const gate = deferred(); writes.push({ row, gate }); return gate.promise; } };
-    }
-  };
-  const context = {
-    console,
-    setTimeout,
-    clearTimeout,
-    CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init.detail; },
-    localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
-    window: { __travelMateSupabaseClient: client, dispatchEvent: (event) => events.push(event), addEventListener() {} },
-    document: {}
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const firstTrip = { id: 'synthetic-trip', ownerId: 'user-1', country: 'Test', city: 'old', start: '2026-01-01', end: '2026-01-02', days: 1 };
-  const firstSave = context.window.TravelMateCloud.saveTrip(firstTrip);
-  const secondTrip = Object.assign({}, firstTrip, { city: 'new' });
-  const secondSave = context.window.TravelMateCloud.saveTrip(secondTrip);
-  await new Promise(setImmediate);
-  assert.equal(writes.length, 1);
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].city, 'new');
-  writes[0].gate.resolve({ error: null });
-  await new Promise(setImmediate);
-  assert.equal(writes.length, 2);
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].city, 'new');
-  writes[1].gate.resolve({ error: null });
-  await Promise.all([firstSave, secondSave]);
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(stored.city, 'new');
-  assert.equal(stored.syncStatus, 'synced');
-  assert.ok(events.some((event) => event.type === 'travelmate:trip-sync-state' && event.detail.status === 'pending'));
-  assert.ok(events.some((event) => event.type === 'travelmate:trip-sync-state' && event.detail.status === 'synced'));
+test('same-trip writes preserve the pending head and require a fresh base for a successor', async t => {
+  await assertSuccessorRequiresFreshBase(t, false);
 });
+
+async function assertSuccessorRequiresFreshBase(t, ownerless) {
+  const id = ownerless ? 'ownerless' : 'same-base';
+  const initial = trip(id, 'A', {city:'Before'});
+  const server = ledger(ownerless ? [] : [initial]);
+  const c = await runtime(t, server);
+  const base = ownerless ? initial : await c.cloud.getTrip(id, 'A');
+  const first = {...base, city:'First edit'};
+  if (ownerless) delete first.ownerId;
+
+  const gate = pause();
+  const rpc = c.sdk.rpc;
+  c.sdk.rpc = async (name, args) => {
+    if (name === 'wp_a_save_trip' && args.p_trip.city === 'First edit') await gate.wait();
+    return rpc(name, args);
+  };
+  t.after(gate.resume);
+  const firstSave = c.cloud.saveTrip(first);
+  firstSave.catch(() => {});
+  await gate.started;
+  const pending = c.disk(id);
+  assert.equal(pending.ownerId, 'A');
+  assert.equal(pending.city, 'First edit');
+  assert.ok(pending.syncMutationId);
+  await assert.rejects(c.cloud.saveTrip({...base, city:'Second edit'}), {code:'REBASE_REQUIRED'});
+  assert.deepEqual(c.disk(id), pending);
+  assert.deepEqual(c.backup(id), pending);
+  assert.equal(server.writes.length, 0);
+
+  gate.resume();
+  await firstSave;
+  const fresh = await c.cloud.getTrip(id, 'A');
+  await c.cloud.saveTrip({...fresh, city:'Second edit'}, 'A');
+  assert.equal(server.writes.length, 2);
+  assert.ok(server.writes[1].rev > server.writes[0].rev);
+  assert.equal(c.disk(id).city, 'Second edit');
+  assert.equal(c.disk(id).syncStatus, 'synced');
+  assert.deepEqual(c.disk(id), c.backup(id));
+}
 
 test('a failed cloud write keeps the synthetic local trip and marks it retryable', async t => {
   const c = await runtime(t, ledger([]));
@@ -450,52 +473,43 @@ test('getTrip rechecks local state after a delayed cloud read', {timeout:3500}, 
   }
 });
 
-test('deleting a trip cancels its pending save so it cannot be recreated', async () => {
-  const storage = new Map([['travelmate-active-user', 'user-1'], ['travelmate-trips', '[]']]);
-  let upserts = 0;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from() {
-      const query = {
-        upsert: async () => { upserts += 1; return { error: null }; },
-        delete() { return query; }, eq() { return query; }, select() { return query; }, maybeSingle: async () => ({ error: null, data: { id: 'delete-trip' } })
-      };
-      return query;
-    }
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const trip = { id: 'delete-trip', ownerId: 'user-1', country: 'Test', city: 'Delete', start: '2026-01-01', end: '2026-01-02', days: 1 };
-  context.window.TravelMateCloud.queueTripSave(trip, 20);
-  await context.window.TravelMateCloud.deleteTrip(trip);
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  assert.equal(upserts, 0);
-  assert.equal(context.window.TravelMateCloud.getLocalTrips().some((item) => item.id === trip.id), false);
+test('delete prevents resurrection of a confirmed trip and retains any independent queued edit', async t => {
+  const clean = trip('deletable', 'A');
+  const edited = trip('pending-edit', 'A');
+  const server = ledger([clean, edited]);
+  const c = await runtime(t, server);
+  await c.cloud.syncLocalTrips();
+  const saved = c.disk(clean.id);
+  const pending = await c.cloud.queueTripSave({...c.disk(edited.id), city:'Local pending change'}, 60000);
+
+  await assert.rejects(c.cloud.deleteTrip(c.disk(edited.id), 'A'), {code:'UPGRADE_REQUIRED_PENDING_EDIT_RETAINED'});
+  assert.equal(c.disk(edited.id).syncMutationId, pending.syncMutationId);
+  assert.equal(c.disk(edited.id).city, 'Local pending change');
+  assert.deepEqual(c.disk(edited.id), c.backup(edited.id));
+  assert.equal(server.writes.length, 0);
+
+  assert.equal((await c.cloud.deleteTrip(saved, 'A')).deleted, true);
+  const attemptedReplay = await c.cloud.saveTrip({...saved, city:'Late stale draft'}, 'A');
+  assert.equal(attemptedReplay.saved, false);
+  assert.equal(attemptedReplay.reason, 'DELETED');
+  assert.equal(c.disk(clean.id), undefined);
+  assert.equal(c.backup(clean.id), undefined);
+  assert.equal(server.get(clean.id).deleted, true);
+  assert.deepEqual(server.writes.map(row => row.name), ['delete_travel_trip']);
 });
 
-test('an ownerless first save and its post-session successor share one serialization chain', async () => {
-  const storage = new Map([['travelmate-trips', '[]']]);
-  const writes = [];
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from() { return { upsert(row) { const gate = deferred(); writes.push({ row, gate }); return gate.promise; } }; }
-  };
-  const context = { console, setTimeout, clearTimeout, CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; }, localStorage: { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, window: { __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} }, document: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const first = context.window.TravelMateCloud.saveTrip({ id: 'ownerless', country: 'Test', city: 'First', start: '2026-01-01', end: '2026-01-02', days: 1 });
-  await new Promise(setImmediate);
-  const second = context.window.TravelMateCloud.saveTrip({ id: 'ownerless', ownerId: 'user-1', country: 'Test', city: 'Second', start: '2026-01-01', end: '2026-01-02', days: 1 });
-  await new Promise(setImmediate);
-  assert.equal(writes.length, 1);
-  writes[0].gate.resolve({ error: null });
-  await new Promise(setImmediate);
-  assert.equal(writes.length, 2);
-  writes[1].gate.resolve({ error: null });
-  await Promise.all([first, second]);
-  const stored = JSON.parse(storage.get('travelmate-trips'))[0];
-  assert.equal(stored.ownerId, 'user-1');
-  assert.equal(stored.city, 'Second');
-  assert.equal(stored.syncStatus, 'synced');
+test('an unowned draft cannot write before authentication and must rebase its authenticated successor', async t => {
+  const local = new Map([['travelmate-trips', '[]']]);
+  const client = {auth:{getSession:async () => ({data:{session:null}})}};
+  const window = {__travelMateSupabaseClient:client, dispatchEvent(){}, addEventListener(){}};
+  const localStorage = {getItem:key => local.get(key) ?? null, setItem(key, value) {local.set(key, value);}};
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), {
+    window, localStorage, navigator:{onLine:false}, document:{}, setTimeout, clearTimeout, console
+  });
+  await assert.rejects(window.TravelMateCloud.saveTrip({id:'ownerless', city:'Unbound'}), {code:'AUTH_CONTEXT_CHANGED'});
+  assert.equal(local.get('travelmate-trips'), '[]');
+
+  await assertSuccessorRequiresFreshBase(t, true);
 });
 
 test('a single ownerless save adopts the authenticated owner and reaches synced state', async t => {
@@ -833,41 +847,45 @@ test('sign out preserves unsynced trips in the signed-in user snapshot before cl
   assert.equal(c.server.writes.length,0);
 });
 
-test('clear device data removes TravelMate local state and TravelMate caches but preserves unrelated cache entries', async () => {
+test('ordinary cache cleanup removes only versioned shells and retains personal and recovery state', async () => {
   const storage = new Map([
-    ['travelmate-active-user', 'user-1'],
-    ['travelmate-trips', '[]'],
+    ['travelmate-active-user', 'A'],
+    ['travelmate-trips', '[{"id":"draft","ownerId":"A","syncStatus":"pending"}]'],
+    ['travelmate-trips-user:A', '[{"id":"draft","ownerId":"A","syncStatus":"pending"}]'],
     ['travelmate-theme', 'dark'],
     ['unrelated-key', 'keep']
   ]);
-  const removedSessionKeys = [];
-  const deletedCaches = [];
-  const localStorageMock = {
-    get length() { return storage.size; },
-    key(index) { return Array.from(storage.keys())[index] || null; },
-    getItem(key) { return storage.has(key) ? storage.get(key) : null; },
-    setItem(key, value) { storage.set(key, value); },
-    removeItem(key) { storage.delete(key); }
-  };
-  const context = {
-    console, setTimeout, clearTimeout,
-    CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; },
-    localStorage: localStorageMock,
-    sessionStorage: { removeItem(key) { removedSessionKeys.push(key); } },
-    caches: {
-      keys: async () => ['travelmate-smart-v145', 'travelmate-smart-v266-20260929-47', 'travelmate-smart-v266-20260929-46', 'other-app-cache'],
-      delete: async (name) => { deletedCaches.push(name); return true; }
+  const before = [...storage];
+  const invite = 'synthetic-invite';
+  const names = new Set(['travelmate-smart-v145', 'travelmate-smart-v266-20260929-47', 'travelmate-documents', 'other-app-cache']);
+  const window = {dispatchEvent(){}, addEventListener(){}};
+  let inspectable = false;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), {
+    window, document:{}, console,
+    localStorage:{
+      get length() {return storage.size;},
+      key:index => [...storage.keys()][index],
+      getItem:key => storage.get(key) ?? null,
+      removeItem() {assert.fail('cleanup must not remove local rows');}
     },
-    window: { dispatchEvent() {}, addEventListener() {} },
-    document: {}
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const removed = await context.window.TravelMateCloud.clearDeviceData();
-  assert.equal(removed, 3);
-  assert.equal(storage.get('unrelated-key'), 'keep');
-  assert.equal(Array.from(storage.keys()).some((key) => key.startsWith('travelmate-')), false);
-  assert.deepEqual(removedSessionKeys, ['travelmate-pending-invite']);
-  assert.deepEqual(deletedCaches.sort(), ['travelmate-smart-v145', 'travelmate-smart-v266-20260929-46', 'travelmate-smart-v266-20260929-47']);
+    sessionStorage:{
+      getItem:key => key === 'travelmate-pending-invite' ? invite : null,
+      removeItem() {assert.fail('cleanup must not remove session recovery data');}
+    },
+    indexedDB:{databases:async () => {if (!inspectable) throw Error('unavailable'); return [];}},
+    caches:{keys:async () => [...names], delete:async key => names.delete(key)}
+  });
+  const blocked = await window.TravelMateCloud.clearDeviceData();
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.removedCaches, 0);
+  assert.equal(names.size, 4);
+  inspectable = true;
+  const safe = await window.TravelMateCloud.clearDeviceData();
+  assert.equal(safe.status, 'retained');
+  assert.equal(safe.retainedKeys, 4);
+  assert.equal(safe.removedCaches, 2);
+  assert.deepEqual([...storage], before);
+  assert.deepEqual([...names], ['travelmate-documents', 'other-app-cache']);
 });
 
 
@@ -886,45 +904,26 @@ test('full sync removes a shared trip after membership access is revoked', async
   assert.equal(server.writes.length,0);
 });
 
-test('viewer downgrade discards a newer unauthorized local edit and restores the cloud trip', async () => {
-  const local = { id: 'viewer-trip', ownerId: 'owner-2', country: 'Test', city: 'Unauthorized local edit', start: '2026-01-01', end: '2026-01-02', days: 1, updatedAt: '2026-09-21T14:00:00.000Z', cloudUpdatedAt: '2026-09-21T12:00:00.000Z', cloudRevision: 4, syncStatus: 'failed' };
-  const cloudRow = { user_id: 'owner-2', id: 'viewer-trip', country: 'Test', city: 'Authoritative cloud', start_date: '2026-01-01', end_date: '2026-01-02', budget: 0, trip_type: 'solo', days: 1, payload: { city: 'Authoritative cloud', updatedAt: '2026-09-21T13:00:00.000Z' }, updated_at: '2026-09-21T13:00:00.000Z', revision: 5 };
-  const storage = new Map([
-    ['travelmate-active-user', 'user-1'],
-    ['travelmate-trips', JSON.stringify([local])]
-  ]);
-  let saveCalls = 0;
-  const client = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }) },
-    from(table) {
-      assert.equal(table, 'travel_trips');
-      const query = { select() { return query; }, order: async () => ({ error: null, data: [cloudRow] }) };
-      return query;
-    },
-    rpc: async (name) => {
-      if (name === 'list_travel_trip_tombstones') return { error: null, data: [] };
-      if (name === 'can_edit_trip') return { error: null, data: false };
-      if (name === 'save_travel_trip') { saveCalls += 1; return { error: null, data: [] }; }
-      throw new Error('Unexpected RPC: ' + name);
-    }
-  };
-  const context = {
-    console, setTimeout, clearTimeout,
-    CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; },
-    localStorage: {
-      getItem: (key) => storage.has(key) ? storage.get(key) : null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: (key) => storage.delete(key)
-    },
-    window: { __travelMateSupabaseClient: client, dispatchEvent() {}, addEventListener() {} },
-    document: {}
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets/cloud-sync.js'), 'utf8'), context);
-  const synced = await context.window.TravelMateCloud.syncLocalTrips();
-  assert.equal(saveCalls, 0);
-  assert.equal(synced.length, 1);
-  assert.equal(synced[0].city, 'Authoritative cloud');
-  assert.equal(JSON.parse(storage.get('travelmate-trips'))[0].city, 'Authoritative cloud');
+test('viewer downgrade blocks save while preserving both copies of a pending draft', async t => {
+  const row = trip('viewer-trip', 'B', {city:'Authoritative cloud'});
+  const server = ledger([row]);
+  server.share(row.id, 'B', 'A', 'editor');
+  const c = await runtime(t, server);
+  const before = await c.cloud.getTrip(row.id, 'B');
+  const grant = await c.sdk.rpc('can_edit_trip', {p_owner:'B', p_trip_id:row.id});
+  assert.equal(grant.data, true);
+  const draft = {...before, city:'Local pending edit', syncStatus:'failed',
+    syncMutationId:'11111111-1111-4111-8111-111111111111'};
+  const draftBytes = JSON.stringify([draft]);
+  c.storage.set('travelmate-trips', draftBytes);
+  c.storage.set('travelmate-trips-user:A', draftBytes);
+
+  server.share(row.id, 'B', 'A', 'viewer');
+  await assert.rejects(c.cloud.saveTrip(draft, 'A'), {code:'TRIP_EDIT_FORBIDDEN'});
+  assert.equal(c.storage.get('travelmate-trips'), draftBytes);
+  assert.equal(c.storage.get('travelmate-trips-user:A'), draftBytes);
+  assert.equal(server.get(row.id, 'B').doc.city, 'Authoritative cloud');
+  assert.equal(server.writes.length, 0);
 });
 
 test('pending MFA blocks full sync before a missing cloud row can be mistaken for revoked access', async () => {
