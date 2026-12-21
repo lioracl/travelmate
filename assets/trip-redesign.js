@@ -81,6 +81,7 @@
 
   function sectionView(section) {
     if (section.id) return section.id;
+    if (section.hasAttribute('data-screen06-today-brief')) return 'overview';
     for (var index = 0; index < overviewClasses.length; index += 1) {
       if (section.classList.contains(overviewClasses[index])) return 'overview';
     }

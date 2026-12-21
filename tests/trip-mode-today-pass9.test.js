@@ -88,6 +88,13 @@ test('Screen 06 puts one compact Today Brief below the overview summary', () => 
   const brief = html.indexOf('data-screen06-today-brief');
   assert.ok(summary && brief > summary.index + summary[0].length);
   assert.ok(brief < html.indexOf('aria-label="פעולות מהירות"'));
+  const navigation = read('assets/trip-redesign.js');
+  const sectionView = navigation.match(/  function sectionView\(section\) \{[\s\S]*?\n  \}/)?.[0];
+  assert.ok(sectionView, 'trip route must classify the static Today Brief');
+  const identify = require('node:vm').runInNewContext(sectionView + '\nsectionView', {overviewClasses: []});
+  assert.equal(identify({id: '', hasAttribute: key => key === 'data-screen06-today-brief', classList: {contains: () => false}}), 'overview');
+  assert.equal(identify({id: '', hasAttribute: () => false, classList: {contains: () => false}}), '');
+  assert.equal(identify({id: 'plan'}), 'plan');
   assert.equal((html.match(/data-screen06-today-brief/g) || []).length, 1);
   assert.match(html, /<section class="today-brief" data-today-brief data-screen06-today-brief aria-labelledby="today-brief-title"><\/section>/);
   assert.match(read('assets/today-brief.css'), /body\[data-screen-id="06"\]:not\(\[data-trip-view="overview"\]\) \[data-screen06-today-brief\],\s*\[data-screen06-today-brief\]:empty\{display:none\}/);
