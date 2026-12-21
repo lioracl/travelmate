@@ -4,8 +4,8 @@
   var MAX_FILE_SIZE = 25 * 1024 * 1024;
   var PBKDF2_ITERATIONS = 310000;
   var PDF_JS_VERSION = '5.7.284';
-  var PDF_LIBRARY_SHA256 = 'c847a79b85b8aaa2a7906758992d8614b8c3c1e53bae59b5ca27a077615ff873';
-  var PDF_WORKER_SHA256 = 'ad3cbdb9acfb9fa91977510711433d08cd131c5ab268bae1131b530742ef6621';
+  var PDF_LIBRARY_SHA256 = 'b0fc97331dc1fc03c4a381ebdd88f751a4d12de4ec97fa1faf18bb37721a4b5b';
+  var PDF_WORKER_SHA256 = '52fadd5b81b6abd1eb665bab0c3749a8ad6a293fcb6ee9d9e0309f29d4f82619';
   var initialized = false;
 
   function vaultAssetUrl(relativePath) {

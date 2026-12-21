@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
@@ -26,4 +27,17 @@ test('PDF.js stays local but is cached on demand instead of bloating the install
   assert.doesNotMatch(core[0], /vendor\/pdfjs/);
   assert.match(sw, /const versionedAsset=freshAsset&&url\.searchParams\.has\('v'\)/);
   assert.match(sw, /cacheFirstVersioned\(event\.request,event\)/);
+});
+
+test('packaged PDF.js bytes match the same-origin integrity pins', () => {
+  const files = [
+    ['PDF_LIBRARY_SHA256', 'pdf.min.js'],
+    ['PDF_WORKER_SHA256', 'pdf.worker.min.js']
+  ];
+  for (const [constant, file] of files) {
+    const pin = vault.match(new RegExp(`\\b${constant} = '([a-f0-9]{64})'`))?.[1];
+    assert.match(pin ?? '', /^[a-f0-9]{64}$/, constant);
+    const bytes = fs.readFileSync(path.join(root, 'assets', 'vendor', 'pdfjs', file));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), pin, file);
+  }
 });
