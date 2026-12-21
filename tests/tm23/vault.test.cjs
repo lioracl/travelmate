@@ -124,6 +124,48 @@ test('V23 companion 378: A→B→A during DELETE preserves only A intent and def
   assert.equal(disk.objects.size,0);
 });
 
+test('V23 companion 378: a queued sign-in cleanup leaves an interrupted DELETE for reconnect', async () => {
+  const gate = deferred();
+  const disk = vaultDisk();
+  const f = await vault(disk, {
+    delete: async () => {
+      await gate.promise;
+      disk.metadata = [];
+      return { data: null };
+    }
+  });
+  await f.erase(record());
+  await until(() => f.actions('delete').length === 1);
+
+  const schedule = f.ctx.setTimeout;
+  const authCallbacks = [];
+  f.ctx.setTimeout = (callback, delay) => {
+    if (delay !== 0) return schedule(callback, delay);
+    authCallbacks.push(callback);
+    return 0;
+  };
+  try {
+    f.q.switch('B');
+    f.q.switch('A');
+  } finally {
+    f.ctx.setTimeout = schedule;
+  }
+  assert.equal(authCallbacks.length, 2);
+
+  gate.resolve();
+  await pause();
+  for (const callback of authCallbacks) await callback();
+  assert.deepEqual(f.pending('A'), [samplePath]);
+  assert.deepEqual(f.pending('B'), []);
+  assert.equal(f.actions('remove').length, 0);
+
+  await f.online();
+  await until(() => !f.pending('A').length);
+  assert.deepEqual(f.actions('remove').map(row => row.actor), ['A']);
+  assert.equal(f.actions('delete').length, 1);
+  assert.equal(disk.objects.size, 0);
+});
+
 test('V23 retained draft cannot be submitted after the identity generation changes',async()=>{
   const f=await create();
   let generation=1;

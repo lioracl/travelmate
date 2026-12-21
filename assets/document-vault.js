@@ -582,7 +582,7 @@
       };
     }
 
-    async function flushPendingCleanup() {
+    async function flushPendingCleanup(interruptedDeletes) {
       if (!currentUser) return;
       var cleanupUserId = String(currentUser.id);
       var cleanupEpoch = documentSessionEpoch;
@@ -597,7 +597,7 @@
         var path = pending[index];
         if (!current()) return;
         if (Array.from(pendingUploadAttempts.values()).some(function (attempt) { return attempt.record.storage_path === path; })) continue;
-        if (activeCleanup.has(path) || documentDeletes.get(path)?.verifying) continue;
+        if (interruptedDeletes?.has(path) || activeCleanup.has(path) || documentDeletes.get(path)?.verifying) continue;
         activeCleanup.add(path);
         try {
           if (uploadIntent(cleanupUserId, path)?.state === 'pending' || !readPendingCleanup(cleanupUserId, true).includes(path)) continue;
@@ -685,11 +685,13 @@
       }
       setStatus('הכספת מחוברת. הזן את סיסמת ההצפנה כדי להעלות או לפתוח מסמך.');
       var sessionUserId = currentUser.id;
+      // An auth transition must leave in-flight deletes for a later reconnect.
+      var interruptedDeletes = new Set(documentDeletes.keys());
       // Supabase auth callbacks must not await another auth call under its lock.
       setTimeout(async function () {
         if (!isDocumentSession(sessionUserId, sessionEpoch)) return;
         try {
-          await flushPendingCleanup();
+          await flushPendingCleanup(interruptedDeletes);
           if (isDocumentSession(sessionUserId, sessionEpoch)) await renderDocuments(sessionEpoch, sessionUserId);
         } catch (error) {
           if (isDocumentSession(sessionUserId, sessionEpoch)) setStatus(storageErrorMessage(error), true);
