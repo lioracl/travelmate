@@ -33,8 +33,14 @@ test('Overview critical materials and stable dynamic slots exist before first pa
     assert.match(html,new RegExp('data-travelmate-style="'+css.replace('.','\\.')+'"'));
   }
   assert.match(html,/data-weather-top-widget/);
-  assert.match(html,/data-navo-trip-banner/);
-  assert.match(html,/<body class="tm-new-design" data-trip-kind="custom">/);
+  const launchers = html.match(/<button\b[^>]*\bdata-ai-shell\b[^>]*>/g) || [];
+  assert.equal(launchers.length,1);
+  assert.match(launchers[0],/\btype="button"/);
+  assert.match(launchers[0],/\baria-labelledby="screen06-mate-label"/);
+  assert.match(launchers[0],/\baria-haspopup="dialog"/);
+  assert.match(launchers[0],/\baria-expanded="false"/);
+  assert.match(html,/<div data-v121-orb-host>[\s\S]*?<\/button><span id="screen06-mate-label">MATE<\/span><\/div>/);
+  assert.match(html,/<body\b(?=[^>]*\bclass="tm-new-design")(?=[^>]*\bdata-trip-kind="custom")(?=[^>]*\bdata-screen-id="06")[^>]*>/);
   assert.match(html,/document\.body\.dataset\.tripView=v/);
   assert.doesNotMatch(html,/security-center\.css[^\n]*admin-center\.css/);
   assert.doesNotMatch(html,/security-center\.js[^\n]*admin-center\.js/);
