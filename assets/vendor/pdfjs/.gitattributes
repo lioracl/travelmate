@@ -1,0 +1,3 @@
+# PDF.js integrity pins cover the exact vendored bytes.
+/pdf.min.js text eol=lf
+/pdf.worker.min.js text eol=lf
