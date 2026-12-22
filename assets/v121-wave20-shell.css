@@ -51,3 +51,11 @@ html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan
     overscroll-behavior: contain;
   }
 }
+
+/* Apply the existing native inset variables to the active Home shell. */
+html[data-native-shell] body.home-page .v121-home {
+  padding-block: var(--tm-safe-top, 0px) calc(100px + var(--tm-safe-bottom, 0px));
+}
+html[data-native-shell] body.home-page .v121-home .v121-home-dock {
+  bottom: var(--tm-safe-bottom, 0px);
+}

@@ -13,7 +13,11 @@ async function seedLocalSdk(page, configuration) {
       const account = JSON.parse(localStorage.getItem('pwa-account-proof') || 'null');
       if (account !== null && !['account-A', 'account-B'].includes(account.user)) throw Error('PWA_FIXTURE_ACTOR');
       actor = account?.user || 'account-A';
-    } else if (location.pathname !== pathname || id !== tripId || params.get('owner') !== routeOwner) return;
+    } else if (location.pathname !== pathname || id !== tripId || params.get('owner') !== routeOwner) {
+      const foreign = ownedTrip?.allowForeignRoute && location.origin === ownedTrip.origin && ownedTrip.foreign.ownerId;
+      if (!foreign || location.pathname !== pathname || id !== tripId || params.get('owner') !== foreign ||
+          sessionStorage.getItem('tm98-owned-fixture:'+tripId) !== foreign) return;
+    }
 
     let current = actor;
     let ownedActorKey;
@@ -93,6 +97,32 @@ async function seedLocalSdk(page, configuration) {
         return {data: {answer: 'תשובה מדומה מבוקרת'}, error: null};
       }}
     };
+    if (ownedTrip?.notificationMemberId) {
+      const expectedChannel='travelmate-trip-change-events:'+actor+':'+tripId+':'+actor;
+      client.from=table=>{
+        if(!['trip_members','trip_change_events','trip_change_read_state'].includes(table))return query;
+        const filters=new Map();
+        function result(){
+          if(current!==actor || filters.get('trip_owner_id')!==actor || filters.get('trip_id')!==tripId)
+            return {data:null,error:Error('FIXTURE_NOTIFICATION_SCOPE')};
+          if(table==='trip_members')return {data:[{user_id:actor,role:'owner'},
+            {user_id:ownedTrip.notificationMemberId,role:'editor'}]};
+          return {data:table==='trip_change_read_state'?{last_read_event_id:0}:[]};
+        }
+        const scoped={
+          select:()=>scoped,eq:(key,value)=>{filters.set(key,value);return scoped;},order:()=>scoped,
+          limit:()=>scoped,gt:()=>scoped,maybeSingle:()=>scoped,
+          then:(resolve,reject)=>Promise.resolve(result()).then(resolve,reject)
+        };
+        return scoped;
+      };
+      client.channel=name=>{
+        if(name!==expectedChannel || current!==actor)throw Error('FIXTURE_NOTIFICATION_SCOPE');
+        const channel={on:()=>channel,subscribe:callback=>{queueMicrotask(()=>callback('SUBSCRIBED'));return channel;}};
+        return channel;
+      };
+      client.removeChannel=async()=>{};
+    }
     if (ownedTrip) {
       client.rpc = async (name, args = {}) => {
         const doc = fixtureTrips.get(current);
@@ -143,7 +173,7 @@ function seedPwaSdk(context, origin) {
   return seedLocalSdk(context, {pwaOrigin: origin, voice: false});
 }
 
-async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant}) {
+async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId}) {
   const location = new URL(origin);
   if (location.origin !== origin || location.protocol !== 'http:' || location.hostname !== '127.0.0.1' ||
       !trip.id || !trip.ownerId || foreign.id !== trip.id || !foreign.ownerId || trip.ownerId === foreign.ownerId ||
@@ -153,7 +183,7 @@ async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant}) {
   }
   await page.clock.setFixedTime(new Date(instant));
   await seedLocalSdk(page, {actor:trip.ownerId, pathname:'/trip/custom/index.html', tripId:trip.id,
-    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote}});
+    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId}});
 }
 
 module.exports = {seedVoiceSdk, seedWeatherSdk, seedPwaSdk, seedOwnedTrip};

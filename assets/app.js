@@ -668,11 +668,39 @@ document.addEventListener('submit',function(event){var form=event.target.closest
 document.addEventListener('dragstart',function(event){var item=event.target.closest('.day-item');if(!item)return;item.classList.add('dragging');event.dataTransfer.effectAllowed='move'});
 document.addEventListener('dragend',function(event){var item=event.target.closest('.day-item');if(!item)return;item.classList.remove('dragging');checkDayConflicts(item.closest('.day-panel'))});
 document.addEventListener('dragover',function(event){var list=event.target.closest('[data-sortable-day]');if(!list)return;event.preventDefault();var dragging=list.querySelector('.dragging');if(!dragging)return;var siblings=[].slice.call(list.querySelectorAll('.day-item:not(.dragging)'));var next=siblings.find(function(item){return event.clientY<item.getBoundingClientRect().top+item.getBoundingClientRect().height/2});list.insertBefore(dragging,next||null)});
-document.addEventListener('keydown',function(event){trapGenericModalFocus(event);if(event.key==='Escape'){var weatherModal=document.getElementById('modal-weather-live');if(!(weatherModal&&weatherModal.classList.contains('open')))closeModal();closeMobileMenu()}});
+document.addEventListener('keydown',function(event){trapGenericModalFocus(event);if(event.key==='Escape'){var weatherModal=document.getElementById('modal-weather-live');if(!(weatherModal&&weatherModal.classList.contains('open')))closeModal();closeMobileMenu(true)}});
 
-function closeMobileMenu(){document.body.classList.remove('mobile-menu-open');if(document.body.dataset.screenId==='06')document.querySelectorAll('[data-mobile-menu]').forEach(function(b){b.setAttribute('aria-expanded','false');var i=b.querySelector('i');if(i)i.className='fa-solid fa-ellipsis'});var button=document.querySelector('[data-mobile-menu]');if(button){button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','פתיחת תפריט');var icon=button.querySelector('i');if(icon)icon.className=document.body.dataset.screenId==='06'?'fa-solid fa-ellipsis':'fa-solid fa-bars'}}
+var mobileMenuOpener = null;
+function setMobileMenuButton(button, expanded) {
+  button.setAttribute('aria-expanded',String(expanded));
+  button.setAttribute('aria-label',expanded?'סגירת תפריט':'פתיחת תפריט');
+  var icon=button.querySelector('i');
+  if(icon)icon.className=document.body.dataset.screenId==='06'?'fa-solid fa-ellipsis':expanded?'fa-solid fa-xmark':'fa-solid fa-bars';
+}
+function closeMobileMenu(restoreFocus) {
+  var opener=mobileMenuOpener;
+  mobileMenuOpener=null;
+  if(!document.body.classList.contains('mobile-menu-open'))return;
+  document.body.classList.remove('mobile-menu-open');
+  if(opener?.isConnected)setMobileMenuButton(opener,false);
+  if(restoreFocus===true && opener?.isConnected && opener.getClientRects().length)opener.focus({preventScroll:true});
+}
 document.addEventListener('travelmate:request-close-mobile-menu',closeMobileMenu);
-document.addEventListener('click',function(event){var menuButton=event.target.closest('[data-mobile-menu]');if(menuButton){var opening=!document.body.classList.contains('mobile-menu-open');document.body.classList.toggle('mobile-menu-open',opening);menuButton.setAttribute('aria-expanded',String(opening));menuButton.setAttribute('aria-label',opening?'סגירת תפריט':'פתיחת תפריט');var icon=menuButton.querySelector('i');if(icon)icon.className=document.body.dataset.screenId==='06'?'fa-solid fa-ellipsis':opening?'fa-solid fa-xmark':'fa-solid fa-bars';return}if(event.target.closest('.sidebar nav a,.trip-sidebar-more-menu a,.trip-sidebar-more-menu button,.trip-sidebar-profile')||event.target.matches('.mobile-menu-shade'))closeMobileMenu()});
+document.addEventListener('click',function(event){
+  var menuButton=event.target.closest('[data-mobile-menu]');
+  if(menuButton){
+    if(document.body.classList.contains('mobile-menu-open')){closeMobileMenu(true);return;}
+    mobileMenuOpener=menuButton;
+    document.body.classList.add('mobile-menu-open');
+    setMobileMenuButton(menuButton,true);
+    if(document.body.dataset.tripView==='plan'){
+      document.querySelector('.workspace > .sidebar nav a[href]')?.focus({preventScroll:true});
+    }
+    return;
+  }
+  if(event.target.matches('.mobile-menu-shade')){closeMobileMenu(true);return;}
+  if(event.target.closest('.sidebar nav a,.trip-sidebar-more-menu a,.trip-sidebar-more-menu button,.trip-sidebar-profile'))closeMobileMenu();
+});
 // document-vault.js owns picker activation and its authentication checks.
 window.addEventListener('resize',function(){if(window.innerWidth>1000)closeMobileMenu()});
 document.addEventListener('click',function(event){
