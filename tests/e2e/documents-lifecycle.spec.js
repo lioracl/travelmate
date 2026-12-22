@@ -5,11 +5,35 @@ async function boot(page) {
   await page.goto('/documents-fixture');
   await page.evaluate(() => {
     const qa = window.documentsQA = { user: { id: 'A', email: 'a@example.invalid' }, rows: [], uploaded: [], removed: [], holdUpload: false, holdMetadata: false, offline: false, quota: false };
+    const objects = new Map();
+    const owns = path => Boolean(qa.user && path.startsWith(qa.user.id + '/'));
     const client = {
       auth: { getSession: async () => ({ data: { session: { user: qa.user } } }), onAuthStateChange: fn => { qa.auth = fn; } },
-      storage: { from: () => ({
-        upload: async (path, blob) => { qa.uploaded.push({ path, size: blob.size }); if (qa.holdUpload) await new Promise(resolve => { qa.releaseUpload = resolve; }); return qa.quota ? { error: { code: 'EntityTooLarge', message: 'exceeded maximum allowed size' } } : {}; },
-        remove: async paths => { if (qa.offline) throw new Error('network offline'); qa.removed.push(...paths); return {}; }
+      storage: { from: bucket => ({
+        upload: async (path, blob) => {
+          if (!owns(path)) return { error: { status: 403 } };
+          qa.uploaded.push({ path, size: blob.size });
+          if (qa.holdUpload) await new Promise(resolve => { qa.releaseUpload = resolve; });
+          if (qa.quota) return { error: { code: 'EntityTooLarge', message: 'exceeded maximum allowed size' } };
+          if (objects.has(path)) return { error: { status: 409 } };
+          objects.set(path, blob);
+          return { data: { path } };
+        },
+        download: async path => {
+          if (!owns(path)) return { error: { status: 403 } };
+          return objects.has(path) ? { data: objects.get(path) } : { error: { status: 404 } };
+        },
+        remove: async paths => {
+          if (qa.offline) throw new Error('network offline');
+          if (paths.some(path => !owns(path))) return { error: { status: 403 } };
+          const data = [];
+          for (const path of paths) {
+            if (!objects.delete(path)) continue;
+            qa.removed.push(path);
+            data.push({ name: path, bucket_id: bucket });
+          }
+          return { data };
+        }
       }) },
       from: () => {
         let operation = 'select'; const filters = [];
@@ -26,7 +50,7 @@ async function boot(page) {
       }
     };
     window.TRAVELMATE_SUPABASE = { url: 'https://example.invalid', publishableKey: 'synthetic', documentBucket: 'travel-documents' };
-    window.TravelMateCloud = { getClient: async () => client, getPrivateStorageSession: async () => ({ session: { user: qa.user } }) };
+    window.TravelMateCloud = { getClient: async () => client, getPrivateStorageSession: async () => { const user = qa.user; if (!user) throw new Error('STORAGE_SIGN_IN_REQUIRED'); return { client, session: { user } }; } };
     qa.switch = user => { qa.user = user; qa.auth(user ? 'SIGNED_IN' : 'SIGNED_OUT', user ? { user } : null); };
   });
   await page.addScriptTag({ url: '/assets/document-vault.js' });
