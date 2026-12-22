@@ -8,9 +8,21 @@ async function notifications(page,shared=true){
  await page.evaluate(shared=>{
   document.body.classList.add('tm-new-design');document.body.dataset.tripKind='custom';document.body.dataset.tripView='overview';
   document.documentElement.dataset.nativeShell='android';document.documentElement.style.setProperty('--safe-area-inset-top','32px');document.documentElement.style.setProperty('--safe-area-inset-bottom','48px');
-  window.qa={members:shared?[{user_id:'A'},{user_id:'B'}]:[{user_id:'A'}],events:[],reads:0,auth:null,realtime:null};
+  window.qa={members:shared?[{user_id:'A',role:'owner'},{user_id:'B',role:'editor'}]:[{user_id:'A',role:'owner'}],events:[],reads:0,auth:null,realtime:null};
   window.travelMateTripReady=Promise.resolve({id:'qa',ownerId:'A'});
-  window.TravelMateCloud={getSession:async()=>({user:{id:'A'}}),onAuthChange:cb=>{qa.auth=cb;},listTripMembers:async()=>qa.members,listTripChangeEvents:async()=>{qa.reads++;return qa.events;},getTripChangeReadState:async()=>({last_read_event_id:0}),subscribeToTripChangeEvents:async(o,t,cb)=>{qa.realtime=cb;return()=>{};}};
+  let actor='A',generation=1,signIn={user:{id:actor}};
+  const createLease=()=>actor?Object.freeze({lineage:'qa-notification-'+generation,actor,generation,expiresAt:Date.now()+60000}):null;
+  let lease=createLease();
+  const scope=(owner,trip)=>{if(owner!=='A'||trip!=='qa')throw Error('NOTIFICATION_FIXTURE_SCOPE');};
+  window.TravelMateCloud={
+   getSession:async()=>signIn,
+   onAuthChange:cb=>{qa.auth=(event,session)=>{signIn=session;actor=session?.user.id;generation++;lease=createLease();cb(event,session);};},
+   currentUserId:()=>actor,currentIdentityGeneration:()=>generation,currentSessionLease:()=>lease,
+   listTripMembers:async(owner,trip)=>{scope(owner,trip);return qa.members;},
+   listTripChangeEvents:async(owner,trip)=>{scope(owner,trip);qa.reads++;return qa.events;},
+   getTripChangeReadState:async(owner,trip)=>{scope(owner,trip);return {last_read_event_id:0};},
+   subscribeToTripChangeEvents:async(owner,trip,cb)=>{scope(owner,trip);qa.realtime=cb;return ()=>{};}
+  };
  },shared);await page.addScriptTag({url:'/assets/trip-change-notifications.js'});await expect.poll(()=>page.evaluate(()=>typeof qa.auth)).toBe('function');
 }
 for(const width of [360,390,430])for(const height of [844,568])test(`notification real chrome toggle and close ${width}x${height}`,async({page})=>{

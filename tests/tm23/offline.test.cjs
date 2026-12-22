@@ -1,9 +1,9 @@
 'use strict';
-// The sibling reference folder travels with the TM23 handoff, outside the 204-file product.
+// These byte-pinned historical references are test fixtures, not discovered suites.
 // Fail on absent or changed fixtures rather than accepting a reduced Plan suite.
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),{createHash}=require('node:crypto');
-const qa=path.resolve(__dirname,'../../../reference/13-W19-Plan/qa');
+const qa=path.resolve(__dirname,'../../tools/qa/.fixtures/tm23-w19-plan');
 for(const [file,hash] of Object.entries({
  'p05-context.cjs':'b1a97420c035dc5c1aa72bdc1a11032eaa97a6fdd9de0d28d91be9b6b8edf209',
  'v121-p05-plan-places.test.js':'7702eeea08f96f83e19d5c0ec8ce220976070d91cf6a4bee315e630b14d3953a',

@@ -1,5 +1,6 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');
+const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
 const trip={
   id:'calendar-qa',city:'Prague QA',country:'Czechia',start:'2026-10-13',end:'2026-10-13',days:1,
   type:'סולו',budget:1000,planInitialized:true,dayNotes:{},savedPlaces:[
@@ -112,11 +113,55 @@ test('browser Back dismisses export and restores activity focus',async({page})=>
   await expect(page.locator('dialog [data-calendar-ics]')).toBeEnabled();
   await page.goBack();await expect(page.locator('dialog')).not.toBeVisible();await expect(trigger).toBeFocused();
 });
-test('bulk export uses same eligible minimal events and truthful confirmation',async({page})=>{
-  await seed(page,'light');
-  page.once('dialog',dialog=>{expect(dialog.message()).toContain('אזור הזמן של הטיול אינו ידוע');dialog.accept()});
-  await page.locator('.planner-more summary').click();
-  const downloadPromise=page.waitForEvent('download');await page.locator('[data-export-calendar]').click();
-  const result=await downloadPromise,ics=fs.readFileSync(await result.path(),'utf8');
-  expect(ics.match(/BEGIN:VEVENT/g)).toHaveLength(2);expect(ics).not.toMatch(/PRIVATE|TZID|SUMMARY:גמיש|SUMMARY:חלון/);
+test('bulk export uses same eligible minimal events and truthful confirmation',async({page,baseURL})=>{
+  const ownerId='calendar-QA-A';
+  const owned={...trip,ownerId};
+  const other={...trip,ownerId:'calendar-QA-B',activities:[],savedPlaces:[]};
+  const route='/trip/custom/index.html?'+new URLSearchParams({id:trip.id,owner:ownerId,view:'plan'});
+  await page.route('**/*',request=>new URL(request.request().url()).origin===baseURL?request.continue():request.abort());
+  const requests=[];
+  page.on('request',request=>{if(/^https:\/\/(?:calendar\.google\.com|www\.googleapis\.com|accounts\.google\.com)\//i.test(request.url()))requests.push(request.url());});
+  await seedOwnedTrip(page,{origin:baseURL,trip:owned,foreign:other,instant:'2026-10-13T09:00:00Z'});
+  await page.addInitScript(()=>{window.qaCalendarOpen=[];window.open=(...args)=>{window.qaCalendarOpen.push(args);return null;};});
+  await page.goto(route,{waitUntil:'domcontentloaded'});
+  await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentUserId())).toBe(ownerId);
+  const snapshot=()=>page.evaluate(owner=>localStorage.getItem('travelmate-trips-user:'+owner),ownerId);
+  await expect.poll(snapshot).toContain('PRIVATE_NOTES');
+  const before=await snapshot();
+  await page.getByLabel('כלי תוכנית',{exact:true}).click();
+  await page.locator('#plan [data-wave-plan-export]').click();
+  const screen=page.locator('[data-wave-screen="45"]');
+  await expect(screen).toBeVisible();
+  await expect(screen).toContainText('אזור הזמן של הטיול אינו ידוע');
+  await expect(screen).toContainText('הערות וקבצים מצורפים לא נכללים');
+  const download=screen.getByRole('button',{name:'הורדת קובץ ICS',exact:true});
+  await expect(download).toBeEnabled();
+  const downloadPromise=page.waitForEvent('download');
+  await download.click();
+  const result=await downloadPromise;
+  expect(result.suggestedFilename()).toBe('travelmate-calendar.ics');
+  const ics=fs.readFileSync(await result.path(),'utf8');
+  expect(ics.match(/BEGIN:VEVENT/g)).toHaveLength(2);
+  expect(ics).toContain('SUMMARY:מקום שמור');
+  expect(ics).toContain('SUMMARY:סיור שלום 🌍 &?');
+  expect(ics).not.toMatch(/PRIVATE|TZID|SUMMARY:גמיש|SUMMARY:חלון/);
+  const captured=()=>page.evaluate(()=>window.qaCalendarOpen);
+  expect(await captured()).toEqual([]);
+  const google=screen.getByRole('button',{name:'Google Calendar',exact:true});
+  const launch=screen.getByRole('button',{name:'פתיחה מפורשת ב-Google Calendar',exact:true});
+  await expect(google).toBeDisabled();
+  await screen.locator('[data-wave-google-event]').selectOption({label:'23:30 · סיור שלום 🌍 &?'});
+  await google.click();
+  expect(await captured()).toEqual([]);
+  await launch.click();
+  const calls=await captured();
+  expect(calls).toHaveLength(1);
+  const url=new URL(calls[0][0]);
+  expect(url.origin).toBe('https://calendar.google.com');
+  expect(url.searchParams.get('text')).toBe(trip.activities[0].title);
+  expect(url.searchParams.get('dates')).toBe('20261013T233000/20261014T010000');
+  expect(url.href).not.toContain('PRIVATE');
+  expect(calls[0].slice(1)).toEqual(['_blank','noopener,noreferrer']);
+  expect(requests).toEqual([]);
+  expect(await snapshot()).toBe(before);
 });

@@ -1319,7 +1319,18 @@ else if(detailCurrent(note)){
    choiceLabel.append(choice);
    const url=el('input'), urlLabel=el('label','v121-calendar-template-field','כתובת תבנית לדוגמה');
    url.type='text';url.readOnly=true;url.dir='ltr';url.dataset.waveGooglePreview='';urlLabel.hidden=true;urlLabel.append(url);
-   function clearTemplate(){url.value='';urlLabel.hidden=true;}
+   var openGoogle = btn('פתיחה מפורשת ב-Google Calendar', () => {
+    if(!stillCurrent() || navigator.onLine===false || !openGoogle.isConnected || choice.disabled || choice.value==='')return;
+    const event=events[Number(choice.value)];
+    if(!event)return;
+    const target=api.googleUrl(event);
+    if(url.value===target)window.open(target,'_blank','noopener,noreferrer');
+   },'',a);
+   function clearTemplate(){
+    url.value='';
+    urlLabel.hidden=true;
+    openGoogle.remove();
+   }
    var google = btn('Google Calendar', () => {
     if(!stillCurrent() || choice.disabled || choice.value==='')return;
     if(navigator.onLine===false){syncGoogle();return;}
@@ -1327,7 +1338,8 @@ else if(detailCurrent(note)){
     if(!event)return;
     url.value=api.googleUrl(event);
     urlLabel.hidden=false;
-    status.textContent='התבנית מוצגת במכשיר בלבד. הפרטים לא נשלחו.';
+    urlLabel.after(openGoogle);
+    status.textContent='התבנית מוצגת במכשיר בלבד. פתיחה ב-Google תעביר את פרטי האירוע המוצגים.';
    },'',a);
    google.disabled=true;
    function syncGoogle(){

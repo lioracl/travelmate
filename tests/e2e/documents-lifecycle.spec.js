@@ -73,13 +73,37 @@ test('encrypted upload persists metadata, refresh keeps passphrase, switch clear
   await expect(page.locator('[data-vault-passphrase]')).toHaveValue(''); await expect(page.locator('[data-document-id]')).toHaveCount(0);
 });
 test('sign-out during upload leaves A cleanup intent and cannot create metadata', async ({ page }) => {
-  await boot(page); await page.evaluate(() => { documentsQA.holdUpload = true; }); await upload(page);
+  await boot(page);
+  await page.evaluate(() => { documentsQA.holdUpload = true; });
+  await upload(page);
   await expect.poll(() => page.evaluate(() => typeof documentsQA.releaseUpload)).toBe('function');
+  const key = await page.evaluate(() => 'travelmate-document-upload:v1:' + documentsQA.uploaded[0].path);
+  const pending = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+  const started = await pending();
+  expect(started).toMatchObject({owner:'A', trip:'synthetic-trip', state:'pending'});
+  expect(started.path).toMatch(/^A\/synthetic-trip\/.+\.vault$/);
+  expect(Buffer.from(started.cipherDigest, 'base64')).toHaveLength(32);
   await page.evaluate(() => { documentsQA.switch(null); documentsQA.releaseUpload(); });
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('travelmate-document-cleanup:A') || '[]').length)).toBe(1);
-  expect(await page.evaluate(() => documentsQA.rows.length)).toBe(0); expect(await page.evaluate(() => documentsQA.removed.length)).toBe(0);
   await expect(page.locator('[data-vault-status]')).toContainText('יש להתחבר');
+  await page.evaluate(() => documentsQA.switch({id:'B',email:'b@example.invalid'}));
+  await expect(page.locator('[data-vault-email]')).toHaveText('b@example.invalid');
+  await expect(page.locator('[data-vault-passphrase]')).toHaveValue('');
+  await expect(page.locator('[data-document-id]')).toHaveCount(0);
+  expect(await pending()).toEqual(started);
+  expect(await page.evaluate(() => [documentsQA.rows.length, documentsQA.removed.length])).toEqual([0,0]);
+  await page.evaluate(() => {
+    documentsQA.holdUpload = false;
+    documentsQA.switch({id:'A',email:'a@example.invalid'});
+  });
+  await expect(page.locator('[data-vault-email]')).toHaveText('a@example.invalid');
+  await page.locator('[data-vault-passphrase]').fill('synthetic-vault-password');
+  await upload(page);
+  await expect(page.locator('[data-vault-status]')).toContainText('נשמרו בהצלחה');
+  await expect(page.locator('[data-document-id]')).toHaveCount(1);
+  expect(await pending()).toMatchObject({owner:'A', path:started.path, cipherDigest:started.cipherDigest, state:'committed'});
+  expect(await page.evaluate(() => [documentsQA.uploaded.length, documentsQA.rows[0].user_id, documentsQA.removed.length])).toEqual([1,'A',0]);
 });
+
 test('late metadata success belongs to A and cannot restore its passphrase in B', async ({ page }) => {
   await boot(page); await page.evaluate(() => { documentsQA.holdMetadata = true; }); await upload(page);
   await expect.poll(() => page.evaluate(() => typeof documentsQA.releaseMetadata)).toBe('function');

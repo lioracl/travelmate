@@ -28,14 +28,29 @@ for(const width of [390,430,768,1440]) for(const theme of ['light','dark']) {
   await page.screenshot({path:test.info().outputPath(`weather-${width}-${theme}.png`)});
   await weather.click();
   const forecast=page.locator('#modal-weather-live');await expect(forecast).toBeVisible();await expect(forecast).toHaveAttribute('role','dialog');
-  await expect(forecast.locator('.modal-close')).toBeFocused();await expect(weather).toHaveAttribute('aria-expanded','true');
-  await expect(forecast.locator('.weather-live-day')).toHaveCount(2);await expect(forecast.locator('[data-weather-close]')).toHaveText('×');
-  const expanded=await forecast.locator('.weather-live-modal').evaluate(el=>({background:getComputedStyle(el).backgroundColor,header:getComputedStyle(el.querySelector('header')).backgroundColor,overflow:document.documentElement.scrollWidth>innerWidth+2,close:el.querySelector('.modal-close').getBoundingClientRect().width}));
-  // An opaque surface defeats the approved glass treatment even when it is off-white.
-  const alpha=expanded.background.startsWith('rgba')?Number(expanded.background.split(',').pop().replace(')','')):expanded.background.startsWith('color(')?Number(expanded.background.split('/').pop().replace(')','')):1;
-  expect(alpha).toBeGreaterThan(.5);expect(alpha).toBeLessThan(.9);expect(expanded.header).toBe('rgba(0, 0, 0, 0)');expect(expanded.overflow).toBe(false);expect(expanded.close).toBeGreaterThanOrEqual(44);
-  await page.screenshot({path:test.info().outputPath(`weather-expanded-${width}-${theme}.png`)});
-  await page.keyboard.press('Escape');await expect(forecast).toBeHidden();await expect(weather).toBeFocused();await expect(weather).toHaveAttribute('aria-expanded','false');
+  const back=forecast.getByRole('button',{name:'חזרה לסקירה',exact:true});
+  await expect(back).toBeFocused();
+  await expect(weather).toHaveAttribute('aria-expanded','true');
+  await expect(forecast.locator('[data-v121-weather29-day]')).toHaveCount(2);
+  await page.keyboard.press('Shift+Tab');
+  expect(await forecast.evaluate(dialog=>dialog.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(back).toBeFocused();
+  const usingDark=theme==='dark';
+  const surface=forecast.locator('.v121-weather29-card').first();
+  const hero=forecast.locator('.v121-weather29-hero');
+  await expect(surface).toHaveCSS('background-color',usingDark?'rgb(27, 45, 69)':'rgb(234, 245, 255)');
+  await expect(surface).toHaveCSS('color',usingDark?'rgb(231, 241, 255)':'rgb(24, 55, 94)');
+  await expect(hero).toHaveCSS('background-color',usingDark?'rgb(231, 241, 255)':'rgb(80, 117, 161)');
+  const size=await back.boundingBox();
+  expect(size.width).toBeGreaterThanOrEqual(44);
+  expect(size.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2)).toBe(true);
+  await page.screenshot({path:test.info().outputPath('weather-expanded-'+width+'-'+theme+'.png')});
+  await page.keyboard.press('Escape');
+  await expect(forecast).toBeHidden();
+  await expect(weather).toBeFocused();
+  await expect(weather).toHaveAttribute('aria-expanded','false');
   // Component fixture: no provider access. Exercise the production notification UI with an explicit Cloud API stub.
   await page.route('**/release-notifications.html',route=>route.fulfill({contentType:'text/html',body:html}));
   await page.goto('/release-notifications.html');
@@ -44,7 +59,17 @@ for(const width of [390,430,768,1440]) for(const theme of ['light','dark']) {
    const events=[{id:1,actor_user_id:'qa-B',entity_type:'activity',action:'added',created_at:new Date().toISOString()}];
    let lastRead=0;window.releaseQA={events,reads:0};
    window.travelMateTripReady=Promise.resolve({id:'release-ui',ownerId:'qa-A'});
-   window.TravelMateCloud={getSession:async()=>({user:{id:'qa-A'}}),onAuthChange:()=>{},listTripChangeEvents:async()=>{releaseQA.reads++;return events.slice();},getTripChangeReadState:async()=>({last_read_event_id:lastRead}),listTripMembers:async()=>[{user_id:'qa-A'},{user_id:'qa-B',display_name:'משתמש בדיקה'}],subscribeToTripChangeEvents:async()=>()=>{},markTripChangesRead:async(_owner,_trip,id)=>{lastRead=id;return id;}};
+   const lease=Object.freeze({lineage:'qa-notification-A',actor:'qa-A',generation:1,expiresAt:Date.now()+60000});
+   const scope=(owner,trip)=>{if(owner!=='qa-A'||trip!=='release-ui')throw Error('NOTIFICATION_FIXTURE_SCOPE');};
+   window.TravelMateCloud={
+    getSession:async()=>({user:{id:'qa-A'}}),onAuthChange:()=>{},
+    currentUserId:()=>lease.actor,currentIdentityGeneration:()=>lease.generation,currentSessionLease:()=>lease,
+    listTripChangeEvents:async(owner,trip)=>{scope(owner,trip);releaseQA.reads++;return events.slice();},
+    getTripChangeReadState:async(owner,trip)=>{scope(owner,trip);return {last_read_event_id:lastRead};},
+    listTripMembers:async(owner,trip)=>{scope(owner,trip);return [{user_id:'qa-A',role:'owner'},{user_id:'qa-B',role:'editor',display_name:'משתמש בדיקה'}];},
+    subscribeToTripChangeEvents:async(owner,trip)=>{scope(owner,trip);return ()=>{};},
+    markTripChangesRead:async(owner,trip,id)=>{scope(owner,trip);lastRead=id;return id;}
+   };
   },theme);
   await page.addScriptTag({url:'/assets/trip-change-notifications.js'});
   const launcher=page.locator('.trip-notification-launcher:visible').first();await expect(launcher).toBeVisible();await launcher.click();

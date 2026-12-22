@@ -89,7 +89,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
     needs: protected-smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 23
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -137,7 +137,7 @@ jobs:
           curl -fsS "$PLAYWRIGHT_BASE_URL/" >/dev/null
           mapfile -t filters < qa-evidence/files.txt
           set +e
-          timeout --kill-after=20s 18m node node_modules/playwright/cli.js test --workers=1 --retries=0 --forbid-only --global-timeout=1020000 --reporter=./tools/qa/tm98-ci-reporter.cjs,json,line "${filters[@]}" |& tee qa-evidence/browser.log
+          timeout --kill-after=20s 22m node node_modules/playwright/cli.js test --workers=1 --retries=0 --forbid-only --global-timeout=1260000 --reporter=./tools/qa/tm98-ci-reporter.cjs,json,line "${filters[@]}" |& tee qa-evidence/browser.log
           result=${PIPESTATUS[0]}
           printf '%s\n' "$result" > qa-evidence/browser-exit.txt
           exit "$result"
