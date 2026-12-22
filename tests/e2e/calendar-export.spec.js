@@ -160,23 +160,44 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
     });
   });
 }
-test('saved-place calendar action reused; missing times, flexible and windows cannot export',async({page})=>{
-  await seed(page,'light');
+test('saved-place calendar action reused; missing times, flexible and windows cannot export',async({page,baseURL})=>{
+  await seedNative(page,baseURL,'light');
+  await expect.poll(()=>storedTrip(page)).toContain('saved-no-time');
+  const canonicalBefore=await storedTrip(page);
+  const visits=[];
+  page.on('request',request=>{if(/^https:\/\/(?:calendar\.google\.com|www\.googleapis\.com|accounts\.google\.com)\//i.test(request.url()))visits.push(request.url());});
   for(const id of ['flex','window','missing']){
-    await openDetails(page,id);
-    await expect(page.locator('[data-calendar-status]')).toContainText('נדרשים תאריך תקין');
-    await expect(page.locator('dialog [data-calendar-google]')).toBeDisabled();
-    await expect(page.locator('dialog [data-calendar-ics]')).toBeDisabled();
+    const trigger=page.locator('#plan [data-wave-activity-id="'+id+'"] [data-wave-activity-open]');
+    await expect(trigger).toBeVisible();
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const details=page.locator('[data-wave-screen="26"]');
+    await expect(details.getByRole('status').filter({hasText:'נדרשים תאריך תקין'})).toBeVisible();
+    await expect(details.locator('[data-wave-single-google]')).toBeDisabled();
+    await expect(details.locator('[data-wave-single-ics]')).toBeDisabled();
     await page.keyboard.press('Escape');
+    await expect(details).toBeHidden();
+    await expect(trigger).toBeFocused();
   }
-  for(const id of ['saved-fixed','saved-no-time']){
-    const row=page.locator('[data-saved-place-id="'+id+'"]');await row.locator('[data-plan-details-toggle]').click();
-    await expect(row.locator('.saved-calendar-link')).toHaveCount(1);
-    await row.locator('.saved-calendar-link').click();
-    if(id==='saved-fixed'){await expect(page.locator('dialog [data-calendar-ics]')).toBeEnabled();expect(await downloadIcs(page)).toContain('SUMMARY:מקום שמור')}
-    else {await expect(page.locator('dialog [data-calendar-ics]')).toBeDisabled();expect(await page.evaluate(()=>window.TravelMateTripStore.getTrip('calendar-qa').savedPlaces[1].time)).toBeUndefined()}
-    await page.keyboard.press('Escape');
-  }
+  await page.locator('[data-v121-dock]').getByRole('button',{name:'מקומות',exact:true}).click();
+  await page.locator('#places .p40 [data-p40-key="screen-12"]:visible').first().click();
+  const list=page.locator('.p40[data-wave-screen="12"]');
+  const fixed=list.locator('[data-p40-place-id="saved-fixed"]');
+  const noTime=list.locator('[data-p40-place-id="saved-no-time"]');
+  await expect(fixed.locator('[data-wave-single-ics]')).toHaveCount(1);
+  await expect(noTime.locator('[data-wave-single-ics]')).toHaveCount(1);
+  await expect(fixed.locator('[data-wave-single-ics]')).toBeEnabled();
+  await expect(fixed.locator('[data-wave-single-google]')).toBeEnabled();
+  const ics=await downloadNativeIcs(page,fixed.locator('[data-wave-single-ics]'));
+  expect(ics).toContain('SUMMARY:מקום שמור');
+  expect(ics).not.toContain('מקום ללא שעה');
+  await expect(noTime.locator('[data-wave-single-ics]')).toBeDisabled();
+  await expect(noTime.locator('[data-wave-single-google]')).toBeDisabled();
+  await expect(noTime.getByRole('status').filter({hasText:'נדרשים תאריך תקין'})).toBeVisible();
+  expect(await page.evaluate(()=>window.TravelMateTripStore.getTrip('calendar-qa').savedPlaces.find(item=>item.id==='saved-no-time').time)).toBeUndefined();
+  expect(await storedTrip(page)).toBe(canonicalBefore);
+  expect(await page.evaluate(()=>window.__calendarOpened)).toEqual([]);
+  expect(visits).toEqual([]);
 });
 test('browser Back dismisses export and restores activity focus',async({page,baseURL})=>{
   await seedNative(page,baseURL,'light');

@@ -1060,7 +1060,9 @@ else if(detailCurrent(note)){
   function syncGoogleAvailability(){
    resetGoogle();
    google.disabled=control.disabled || !googleOnline();
-   if(google.disabled && !control.disabled)feedback.textContent='Google Calendar אינו זמין ללא רשת.';
+   if(control.disabled)feedback.textContent='נדרשים תאריך תקין ושעת התחלה מדויקת.';
+   else if(google.disabled)feedback.textContent='Google Calendar אינו זמין ללא רשת.';
+   else feedback.textContent='';
   }
   if(signal){
    for(const name of ['offline','online'])window.addEventListener(name,syncGoogleAvailability,{signal});
