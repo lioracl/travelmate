@@ -129,6 +129,21 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
     return {places,point:{lat:point.lat,lon:point.lon},loadGuidance:()=>
       loadSequence(['trip-context.js','opening-hours.js'])};
   }
+  async function nearbyInteractive(signal,current,action,usesLocation=false){
+    function admitted(){
+      return !signal.aborted && current()===true && navigator.onLine!==false &&
+        document.body?.dataset.screenId==='06' && document.body.dataset.tripView==='places' &&
+        document.body.dataset.places40Screen==='56';
+    }
+    if (!admitted()) return null;
+    if (typeof window.TravelMateNearby?.lookupCurrentArea!=='function' && !await loadScript('nearby.js'))
+      throw new Error('PLACES_UNAVAILABLE');
+    if (!admitted()) return null;
+    if (usesLocation && !window.TravelMateTripContext && !await loadScript('trip-context.js'))
+      throw new Error('PLACES_CONTEXT_UNAVAILABLE');
+    if (!admitted()) return null;
+    return action(window.TravelMateNearby,admitted);
+  }
   function loadExpenseService(){return loadScript('budget-expense-service.js').then(function(ready){return ready && window.TravelMateExpenseService || null;})}
   function loadSequence(files){return files.reduce(function(chain,file){return chain.then(function(ok){return ok===false?false:file==='trip-experience.js'?loadExpenseService().then(function(service){return service?loadScript(file):false;}):loadScript(file)})},Promise.resolve(true))}
   function waitForSection(view){
@@ -357,7 +372,7 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
       button.removeAttribute('data-lazy-account');button.click();
     });
   },true);
-  window.TravelMateFeatures=Object.freeze({load:loadFeature,has:function(view){return Boolean(features[view])},ensureAssistant:function(){return loadFeature('assistant')},ensureAccount:function(){return loadFeature('account')},ensureExpenseService:loadExpenseService,ensurePlanHours:function(){return loadSequence(['opening-hours.js','plan-opening-hours.js'])},lookupNearbyResults:lookupNearbyResults,ensureLearnedProfile:function(){return loadSequence(['learned-preferences.js','learned-profile.js']).then(function(ready){return ready&&window.TravelMateLearnedProfile||null;});},ensureTripAnalytics:function(){return loadSequence(['trip-context.js','trip-analytics.js']).then(function(ready){return ready&&window.TravelMateTripAnalytics||null;});},ensureTripReplay:function(){return loadScript('trip-replay.js');}});
+  window.TravelMateFeatures=Object.freeze({load:loadFeature,has:function(view){return Boolean(features[view])},ensureAssistant:function(){return loadFeature('assistant')},ensureAccount:function(){return loadFeature('account')},ensureExpenseService:loadExpenseService,ensurePlanHours:function(){return loadSequence(['opening-hours.js','plan-opening-hours.js'])},lookupNearbyResults:lookupNearbyResults,nearbyInteractive:nearbyInteractive,ensureLearnedProfile:function(){return loadSequence(['learned-preferences.js','learned-profile.js']).then(function(ready){return ready&&window.TravelMateLearnedProfile||null;});},ensureTripAnalytics:function(){return loadSequence(['trip-context.js','trip-analytics.js']).then(function(ready){return ready&&window.TravelMateTripAnalytics||null;});},ensureTripReplay:function(){return loadScript('trip-replay.js');}});
 })();
 
 window.addEventListener('beforeinstallprompt',function(event){

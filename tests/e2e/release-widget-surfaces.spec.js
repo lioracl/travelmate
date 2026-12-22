@@ -71,13 +71,33 @@ for(const width of [390,430,768,1440]) for(const theme of ['light','dark']) {
     markTripChangesRead:async(owner,trip,id)=>{scope(owner,trip);lastRead=id;return id;}
    };
   },theme);
+  await page.addScriptTag({url:'/assets/app-shell.js'});
+  await page.evaluate(()=>{
+   const slot=document.createElement('header');
+   slot.dataset.qaTripHeader='';
+   document.body.prepend(slot);
+   TravelMateAppShell.mountTripHeader(slot);
+  });
   await page.addScriptTag({url:'/assets/trip-change-notifications.js'});
-  const launcher=page.locator('.trip-notification-launcher:visible').first();await expect(launcher).toBeVisible();await launcher.click();
+  const launcher=page.locator('[data-qa-trip-header] .trip-notification-mobile');await expect(launcher).toBeVisible();await launcher.click();
   const panel=page.locator('.trip-notification-panel');await expect(panel).toBeVisible();await expect(panel.locator('[data-trip-change-id]')).toHaveCount(1);
   await panel.locator('[data-trip-notification-read-all]').click();await expect.poll(()=>page.evaluate(()=>TravelMateTripChangeContext.snapshot().unreadCount)).toBe(0);
-  await context.setOffline(true);await panel.locator('[data-trip-notification-close]').click();await launcher.click();await expect(panel.locator('[data-trip-notification-status]')).toContainText('לא מקוון');
+  await context.setOffline(true);
+  const publicNotice=page.locator('[data-trip-public-offline-notice]');
+  await expect(panel).toBeHidden();
+  await expect(launcher).toBeHidden();
+  await expect(panel.locator('[data-trip-change-id]')).toHaveCount(0);
+  await expect(publicNotice).toHaveText('לא מקוון. חלק מהפעולות אינן זמינות כעת.');
+  await expect(publicNotice).toHaveAttribute('role','status');
+  expect(await publicNotice.evaluate(node=>[...node.attributes].map(attribute=>attribute.name).sort()))
+   .toEqual(['data-trip-public-offline-notice','role']);
   await page.evaluate(()=>releaseQA.events.push({id:2,actor_user_id:'qa-B',entity_type:'place',action:'added',created_at:new Date().toISOString()}));
-  await context.setOffline(false);await expect(panel.locator('[data-trip-change-id]')).toHaveCount(2);
+  await context.setOffline(false);
+  await expect(publicNotice).toHaveCount(0);
+  await expect(launcher).toBeVisible();
+  await expect(panel).toBeHidden();
+  await launcher.click();
+  await expect(panel.locator('[data-trip-change-id]')).toHaveCount(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2)).toBe(true);
   await page.screenshot({path:test.info().outputPath(`notifications-${width}-${theme}.png`)});
  });

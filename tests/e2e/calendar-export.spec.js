@@ -39,54 +39,124 @@ async function downloadIcs(page){
   const download=await promise;expect(download.suggestedFilename()).toBe('travelmate-calendar.ics');
   return fs.readFileSync(await download.path(),'utf8').replace(/\r\n /g,'');
 }
+const calendarOwner='calendar-shared-QA-A';
+
+async function seedNative(page,baseURL,theme){
+  const owned={...trip,ownerId:calendarOwner};
+  const other={...trip,ownerId:'calendar-shared-QA-B',activities:[],savedPlaces:[]};
+  await page.route('**/*',request=>new URL(request.request().url()).origin===baseURL?request.continue():request.abort());
+  await seedOwnedTrip(page,{origin:baseURL,trip:owned,foreign:other,instant:'2026-10-13T09:00:00Z'});
+  await page.addInitScript(theme=>{
+    localStorage.setItem('travelmate-theme',theme);
+    window.__calendarOpened=[];
+    window.open=(...args)=>{window.__calendarOpened.push(args);return null;};
+  },theme);
+  await page.goto('/trip/custom/index.html?'+new URLSearchParams({id:trip.id,owner:calendarOwner,view:'plan'}),{waitUntil:'domcontentloaded'});
+  await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentUserId())).toBe(calendarOwner);
+  await expect(page.locator('#plan [data-wave-activity-id="exact"] [data-wave-activity-open]')).toBeVisible();
+}
+
+function storedTrip(page){
+  return page.evaluate(owner=>localStorage.getItem('travelmate-trips-user:'+owner),calendarOwner);
+}
+
+async function openNativeDetails(page){
+  const trigger=page.locator('#plan [data-wave-activity-id="exact"] [data-wave-activity-open]');
+  await expect(trigger).toBeVisible();
+  const box=await trigger.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  return trigger;
+}
+
+async function downloadNativeIcs(page,button){
+  const receiving=page.waitForEvent('download');
+  await button.click();
+  const download=await receiving;
+  expect(download.suggestedFilename()).toBe('travelmate-calendar.ics');
+  return fs.readFileSync(await download.path(),'utf8').replace(/\r\n /g,'');
+}
+
 for(const width of [360,390,430])for(const theme of ['light','dark']){
   test.describe(width+' RTL '+theme,()=>{
     test.use({viewport:{width,height:844}});
-    test('details calendar Google and ICS; focus, touch, privacy, no automatic provider request',async({page},testInfo)=>{
-      const providerRequests=[],errors=[];
-      page.on('request',request=>{if(/^https:\/\/(?:calendar\.google\.com|www\.googleapis\.com|accounts\.google\.com)\//i.test(request.url()))providerRequests.push(request.url())});
+    test('details calendar Google and ICS; focus, touch, privacy, no automatic provider request',async({page,baseURL},testInfo)=>{
+      const requests=[],errors=[];
+      page.on('request',request=>{if(/^https:\/\/(?:calendar\.google\.com|www\.googleapis\.com|accounts\.google\.com)\//i.test(request.url()))requests.push(request.url());});
       page.on('pageerror',error=>errors.push(error.message));
-      await seed(page,theme);
-      const before=await page.evaluate(()=>JSON.stringify(window.TravelMateTripStore.getTrip('calendar-qa')));
-      const trigger=await openDetails(page),dialog=page.locator('dialog.tm-calendar-export');
-      await expect(dialog).toBeVisible();await expect(dialog).toHaveAttribute('dir','rtl');
-      await expect(dialog.locator('[data-calendar-close]')).toBeFocused();
-      await expect(dialog.locator('[data-calendar-ics]')).toBeEnabled();
-      await expect(dialog.locator('#tm-calendar-export-time')).toContainText('אזור הזמן של הטיול אינו ידוע');
-      expect(await page.evaluate(()=>window.__calendarOpened)).toEqual([]);expect(providerRequests).toEqual([]);
-      for(const button of await dialog.locator('button').all()){
-        const box=await button.boundingBox();expect(box.width).toBeGreaterThanOrEqual(44);expect(box.height).toBeGreaterThanOrEqual(44);
+      await seedNative(page,baseURL,theme);
+      await expect.poll(()=>storedTrip(page)).toContain('PRIVATE_NOTES');
+      const before=await storedTrip(page);
+      const trigger=await openNativeDetails(page);
+      const dialog=page.locator('[data-wave-screen="26"]');
+      const icsButton=dialog.locator('[data-wave-single-ics]');
+      const google=dialog.locator('[data-wave-single-google]');
+      const launch=dialog.getByRole('button',{name:'פתיחה מפורשת ב-Google Calendar',exact:true});
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveAttribute('dir','rtl');
+      await expect(dialog.getByRole('button',{name:'חזרה לתוכנית',exact:true})).toBeFocused();
+      await expect(icsButton).toBeEnabled();
+      await expect(dialog).toContainText('יש לבדוק את אזור הזמן ביומן לפני ייבוא.');
+      expect(await page.evaluate(()=>window.__calendarOpened)).toEqual([]);
+      expect(requests).toEqual([]);
+      for(const button of [icsButton,google]){
+        const box=await button.boundingBox();
+        expect(box.width).toBeGreaterThanOrEqual(44);
+        expect(box.height).toBeGreaterThanOrEqual(44);
       }
-      for(let index=0;index<5;index++){await page.keyboard.press('Tab');expect(await page.evaluate(()=>document.activeElement.closest('dialog')!==null)).toBeTruthy()}
+      for(let index=0;index<5;index++){
+        await page.keyboard.press('Tab');
+        expect(await dialog.evaluate(node=>node.contains(document.activeElement))).toBe(true);
+      }
       await page.screenshot({path:testInfo.outputPath('calendar-'+theme+'-'+width+'.png')});
-      const ics=await downloadIcs(page);
+      const ics=await downloadNativeIcs(page,icsButton);
       expect(ics).toContain('DTSTART:20261013T233000\r\nDTEND:20261014T010000');
-      expect(ics).toContain('SUMMARY:סיור שלום 🌍 &?');expect(ics).not.toMatch(/PRIVATE|TZID|VTIMEZONE/);
-      expect(providerRequests).toEqual([]);
-      await dialog.locator('[data-calendar-google]').click();
-      const opened=await page.evaluate(()=>window.__calendarOpened);expect(opened).toHaveLength(1);
-      const url=new URL(opened[0][0]);expect(url.searchParams.get('text')).toBe(trip.activities[0].title);
+      expect(ics).toContain('SUMMARY:סיור שלום 🌍 &?');
+      expect(ics).not.toMatch(/PRIVATE|TZID|VTIMEZONE/);
+      expect(requests).toEqual([]);
+      await expect(launch).toBeHidden();
+      await google.click();
+      expect(await page.evaluate(()=>window.__calendarOpened)).toEqual([]);
+      await launch.click();
+      const opened=await page.evaluate(()=>window.__calendarOpened);
+      expect(opened).toHaveLength(1);
+      const url=new URL(opened[0][0]);
+      expect(url.origin).toBe('https://calendar.google.com');
+      expect(url.searchParams.get('text')).toBe(trip.activities[0].title);
       expect(url.searchParams.get('dates')).toBe('20261013T233000/20261014T010000');
-      expect(url.searchParams.get('details')).toBe('TravelMate');expect(opened[0][2]).toBe('noopener,noreferrer');
-      expect(providerRequests).toEqual([]);
-      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBeTruthy();
-      expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
-      await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible();await expect(trigger).toBeFocused();
-      expect(await page.evaluate(()=>JSON.stringify(window.TravelMateTripStore.getTrip('calendar-qa')))).toBe(before);
+      expect(url.searchParams.get('details')).toBe('TravelMate');
+      expect(url.href).not.toContain('PRIVATE');
+      expect(opened[0][2]).toBe('noopener,noreferrer');
+      expect(requests).toEqual([]);
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBe(true);
+      expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(dialog).not.toBeVisible();
+      await expect(trigger).toBeFocused();
+      expect(await storedTrip(page)).toBe(before);
       expect(errors).toEqual([]);
     });
-    test('offline ICS and Google disabled; recover online without store mutation',async({page,context})=>{
-      await seed(page,theme);
-      const before=await page.evaluate(()=>JSON.stringify(window.TravelMateTripStore.getTrip('calendar-qa')));
-      await context.setOffline(true);await openDetails(page);
-      await expect(page.locator('dialog [data-calendar-ics]')).toBeEnabled();
-      await expect(page.locator('dialog [data-calendar-google]')).toBeDisabled();
-      await expect(page.locator('[data-calendar-online]')).toContainText('אינו זמין ללא רשת');
-      expect(await downloadIcs(page)).toContain('BEGIN:VEVENT');
+    test('offline ICS and Google disabled; recover online without store mutation',async({page,baseURL,context})=>{
+      await seedNative(page,baseURL,theme);
+      await expect.poll(()=>storedTrip(page)).toContain('PRIVATE_NOTES');
+      const before=await storedTrip(page);
+      await context.setOffline(true);
+      await openNativeDetails(page);
+      const dialog=page.locator('[data-wave-screen="26"]');
+      const icsButton=dialog.locator('[data-wave-single-ics]');
+      const google=dialog.locator('[data-wave-single-google]');
+      await expect(icsButton).toBeEnabled();
+      await expect(google).toBeDisabled();
+      await expect(dialog).toContainText('אינו זמין ללא רשת');
+      expect(await downloadNativeIcs(page,icsButton)).toContain('BEGIN:VEVENT');
       expect(await page.evaluate(()=>window.__calendarOpened)).toEqual([]);
-      await context.setOffline(false);await expect(page.locator('dialog [data-calendar-google]')).toBeEnabled();
+      await context.setOffline(false);
+      await expect(google).toBeEnabled();
+      await expect(dialog.getByRole('button',{name:'פתיחה מפורשת ב-Google Calendar',exact:true})).toBeHidden();
       await page.keyboard.press('Escape');
-      expect(await page.evaluate(()=>JSON.stringify(window.TravelMateTripStore.getTrip('calendar-qa')))).toBe(before);
+      expect(await storedTrip(page)).toBe(before);
     });
   });
 }
@@ -108,10 +178,14 @@ test('saved-place calendar action reused; missing times, flexible and windows ca
     await page.keyboard.press('Escape');
   }
 });
-test('browser Back dismisses export and restores activity focus',async({page})=>{
-  await seed(page,'light');const trigger=await openDetails(page);
-  await expect(page.locator('dialog [data-calendar-ics]')).toBeEnabled();
-  await page.goBack();await expect(page.locator('dialog')).not.toBeVisible();await expect(trigger).toBeFocused();
+test('browser Back dismisses export and restores activity focus',async({page,baseURL})=>{
+  await seedNative(page,baseURL,'light');
+  const trigger=await openNativeDetails(page);
+  const dialog=page.locator('[data-wave-screen="26"]');
+  await expect(dialog.locator('[data-wave-single-ics]')).toBeEnabled();
+  await page.goBack();
+  await expect(dialog).not.toBeVisible();
+  await expect(trigger).toBeFocused();
 });
 test('bulk export uses same eligible minimal events and truthful confirmation',async({page,baseURL})=>{
   const ownerId='calendar-QA-A';

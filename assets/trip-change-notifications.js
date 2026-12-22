@@ -152,6 +152,20 @@
     routeIdentity: routeIdentity(), suspendedIdentity: null, retirementReason: null, identityGeneration: null
   };
   var ui = {};
+  var offlineNotice;
+  function syncOfflineNotice() {
+    if (navigator.onLine !== false) {
+      if (offlineNotice) offlineNotice.remove();
+      return;
+    }
+    if (!offlineNotice) {
+      offlineNotice = document.createElement('p');
+      offlineNotice.dataset.tripPublicOfflineNotice = '';
+      offlineNotice.setAttribute('role', 'status');
+    }
+    if (!offlineNotice.isConnected) document.body.appendChild(offlineNotice);
+    offlineNotice.textContent = 'לא מקוון. חלק מהפעולות אינן זמינות כעת.';
+  }
 
   function routeIdentity() {
     // Non-browser contract harnesses have no Location; browsers always do.
@@ -693,6 +707,7 @@
     if (!trip || state.unloaded || admission !== state.accountToken || requestedReady !== (root.travelMateTripReady || tripReady) || !matchingRoute()) return;
     state.trip = trip;
     if (!ui.panel) createUi();
+    syncOfflineNotice();
     var session = await cloud.getSession();
     if (state.unloaded || admission !== state.accountToken) return;
     if (typeof cloud.onSessionLeaseChange === 'function') {
@@ -756,10 +771,14 @@
   });
 
   root.addEventListener('online', function () {
+    syncOfflineNotice();
     if (!state.activated || !state.session) return;
     refreshAndSubscribe(true);
   });
-  root.addEventListener('offline', function () { if (state.session) reconcileLease(); });
+  root.addEventListener('offline', function () {
+    if (state.session) reconcileLease();
+    syncOfflineNotice();
+  });
   root.addEventListener('focus', function () { if (state.session) refreshAndSubscribe(true); });
   root.addEventListener('travelmate:sync-restored', function () { if (state.session) refreshAndSubscribe(true); });
   document.addEventListener('visibilitychange', function () {

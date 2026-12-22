@@ -31,3 +31,23 @@ body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb{dis
 /* The diagnostic network meter is outside the frozen product presentation. */
 body.home-page .network-usage-meter,body#v121-trip[data-screen-id="06"] .network-usage-meter{display:none}
 body#v121-trip [data-v121-orb-host]:has(.ai-orb[aria-current="page"]){color:#087cff}
+
+
+/* Keep native Plan controls outside the system bars while retaining the web geometry. */
+html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] #plan .v121-plan-native[data-wave-screen="07"] {
+  margin-block: var(--tm-safe-top, 0px) var(--tm-safe-bottom, 0px);
+}
+html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock {
+  bottom: var(--tm-safe-bottom, 0px);
+}
+html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v121-plan-native[data-wave-screen="07"] .v121-plan-menu[open] {
+  inset-block-start: calc(12px + var(--tm-safe-top, 0px));
+}
+
+@media (max-height: 600px) {
+  html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v121-plan-native[data-wave-screen="07"] .v121-plan-menu[open] {
+    max-block-size: calc(100dvh - var(--tm-safe-top, 0px) - var(--tm-safe-bottom, 0px) - 90px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

@@ -89,3 +89,20 @@ html[data-theme=dark] body[data-screen-id="06"] .trip-notification-panel[data-wa
 /* V12.1 notification49 presentation: shared dock stays above the active panel only. */
 body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header [data-trip-notification-close]{width:44px;min-width:44px;height:44px;min-height:44px;flex-basis:44px;border-radius:50%;display:grid;place-items:center;padding:0;background:#f7fcff;color:#174b80;font-size:18px;line-height:1}
 body#v121-trip[data-screen-id="06"]:has(.trip-notification-panel[data-wave-screen="49"]:not([hidden])) [data-v121-dock]{z-index:1501}
+
+
+[data-trip-public-offline-notice] {
+  position:fixed;
+  inset-inline:12px;
+  inset-block-end:calc(92px + var(--tm-safe-bottom, 0px));
+  z-index:41;
+  width:fit-content;
+  max-width:calc(100% - 24px);
+  margin-inline:auto;
+  padding:8px 14px;
+  border-radius:12px;
+  background:var(--tm-surface-neutral,#f4f3ef);
+  color:var(--tm-text,#172c49);
+  text-align:center;
+  pointer-events:none;
+}

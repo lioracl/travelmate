@@ -704,3 +704,5 @@ html[data-theme="light"] .p40[data-wave-screen="08"] .p40-categories .p40-chip i
     gap: 2px;
   }
 }
+
+.p40-provider-map:not([hidden]) {position:relative;min-height:320px;overflow:hidden;border-radius:16px;margin-block:12px}

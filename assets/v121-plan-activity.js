@@ -735,7 +735,7 @@
    const row=uniquePlanRecord(latest.activities,id);
    return row && belongsToPlan(row,latest) && planDates(latest).includes(row.date)
     ? calendarRecord('activity',latest.id,row) : null;
-  },()=>live(a,tools),calendarRecord('activity',c.trip.id,item));
+  },()=>live(a,tools),calendarRecord('activity',c.trip.id,item),a.controller.signal);
   const facts=el('dl','v121-activity-facts'), route=routeInfo(c.trip,item);
   appendPlanFact(facts,'tag','סוג הפעילות',item.category||'לא הוזן');
   appendPlanFact(facts,'hourglass-half','משך מתוכנן',item.duration?item.duration+' דקות':'לא הוזן');
@@ -982,48 +982,83 @@ else if(detailCurrent(note)){
   return api.deriveEvent({id:String(tripId)}, {...record,
    id:kind==='place' && id ? JSON.stringify(['place',id]) : id});
  }
- function singleCalendarControl(container, read, isCurrent, original=read()) {
-  let downloading = false;
+ function singleCalendarControl(container, read, isCurrent, original=read(), signal) {
+  let busy = false, prepared = null;
   const feedback=el('small');
   feedback.setAttribute('role','status');
   const expected=JSON.stringify(original);
   function currentItem(){
    if(!isCurrent())return false;
    if(JSON.stringify(read())===expected)return true;
-   feedback.textContent='פרטי האירוע השתנו. יש לפתוח אותו מחדש לפני ההורדה.';
+   resetGoogle();
+   feedback.textContent='פרטי האירוע השתנו. יש לפתוח אותו מחדש לפני הייצוא.';
    return false;
   }
-  const control=btn('הורדת ICS לפריט הזה',async function(){
-   if(!original || control.disabled || downloading || !currentItem()) return;
-   downloading = true;
-   control.setAttribute('aria-busy','true');
+  async function exportItem(button, consume) {
+   if(!original || button.disabled || busy || !currentItem())return;
+   busy=true;
+   button.setAttribute('aria-busy','true');
    try {
-    if(!window.TravelMateCalendarExportUI?.download) await window.TravelMateFeatures?.load('plan');
-    if(!currentItem()) return;
+    if(!window.TravelMateCalendarExportUI?.download)await window.TravelMateFeatures?.load('plan');
+    if(!currentItem())return;
     const api=window.TravelMateCalendarExport, exporter=window.TravelMateCalendarExportUI;
-    const {record}=original;
-    if(!exporter?.download || !api?.eligible(record)) {
+    if(!exporter?.download || !api?.eligible(original.record)){
      feedback.textContent='נדרשים תאריך תקין ושעת התחלה מדויקת.';
      return;
     }
     const event=await deriveCalendarItem(api,original);
-    if(event && currentItem()){
-     exporter.download(event);
-     feedback.textContent='נוצר קובץ ICS עם האירוע שנבחר בלבד.';
-    }
-   } catch(error){
-    if(isCurrent()) feedback.textContent='לא ניתן ליצור את קובץ היומן. אפשר לנסות שוב.';
-   } finally {
-    downloading = false;
-    if(control.isConnected)control.removeAttribute('aria-busy');
+    if(event && currentItem())consume(event,api,exporter);
+   }catch(error){
+    if(isCurrent())feedback.textContent='לא ניתן להכין את הייצוא. אפשר לנסות שוב.';
+   }finally{
+    busy=false;
+    if(button.isConnected)button.removeAttribute('aria-busy');
    }
+  }
+  const control=btn('הורדת ICS לפריט הזה',()=>exportItem(control,(event,api,exporter)=>{
+   exporter.download(event);
+   feedback.textContent='נוצר קובץ ICS עם האירוע שנבחר בלבד.';
+  }));
+  const preview=el('p','v121-activity-share-preview');
+  const openGoogle=btn('פתיחה מפורשת ב-Google Calendar',()=>{
+   if(!prepared || navigator.onLine===false || !currentItem() || !openGoogle.isConnected)return;
+   window.open(window.TravelMateCalendarExport.googleUrl(prepared),'_blank','noopener,noreferrer');
+  });
+  function resetGoogle(){
+   prepared=null;
+   preview.remove();
+   openGoogle.remove();
+  }
+  const google=btn('תצוגה מקדימה ב-Google Calendar',()=>{
+   if(navigator.onLine===false){
+    resetGoogle();
+    feedback.textContent='Google Calendar אינו זמין ללא רשת.';
+    return;
+   }
+   void exportItem(google,event=>{
+    if(navigator.onLine===false)return;
+    prepared=event;
+    preview.textContent=[event.title,event.start,event.end,event.location].filter(Boolean).join(' · ');
+    google.after(preview,openGoogle);
+    feedback.textContent='פתיחה ב-Google תעביר את פרטי האירוע המוצגים בלבד.';
+   });
   });
   control.dataset.waveSingleIcs='';
+  google.dataset.waveSingleGoogle='';
   const initial=original?.record;
   const api=window.TravelMateCalendarExport;
   control.disabled=!(initial && (api?.eligible(initial) ?? Boolean(initial.date && initial.time &&
     !['flexible','free','window','time-window','time_window'].includes(initial.scheduleMode))));
-  container.append(control,el('small','','השעה מיוצאת כשעה מקומית. יש לבדוק את אזור הזמן ביומן לפני ייבוא.'),feedback);
+  function syncGoogleAvailability(){
+   resetGoogle();
+   google.disabled=control.disabled || navigator.onLine===false;
+   if(google.disabled && !control.disabled)feedback.textContent='Google Calendar אינו זמין ללא רשת.';
+  }
+  if(signal){
+   for(const name of ['offline','online'])window.addEventListener(name,syncGoogleAvailability,{signal});
+  }
+  syncGoogleAvailability();
+  container.append(control,google,el('small','','השעה מיוצאת כשעה מקומית. יש לבדוק את אזור הזמן ביומן לפני ייבוא.'),feedback);
   return control;
  }
  function calendarRecord(kind,tripId,item,allowMissingId=false) {

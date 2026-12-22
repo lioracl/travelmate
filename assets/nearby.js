@@ -110,13 +110,13 @@
       return data;
     });
   }
-  async function overpassPlaces(query, searchSignal, explicit, current) { var cached = readResultCache(query); if (cached) return cached; if (searchSignal && searchSignal.aborted) throw new DOMException('Search aborted','AbortError'); if (explicit) {
+  async function overpassPlaces(query, searchSignal, explicit, current, cache = true) { var cached = cache && readResultCache(query); if (cached) return cached; if (searchSignal && searchSignal.aborted) throw new DOMException('Search aborted','AbortError'); if (explicit) {
       for (var index=0;index<endpoints.length;index++) {
         if (searchSignal?.aborted || current()!==true) throw new DOMException('Search aborted','AbortError');
         try {
           var result=await requestOverpass(endpoints[index],query,searchSignal,true);
           if (searchSignal?.aborted || current()!==true) throw new DOMException('Search aborted','AbortError');
-          writeResultCache(query,result);
+          if (cache) writeResultCache(query,result);
           return result;
         } catch (error) {
           // Do not evade a provider quota, follow redirects or reissue a rejected query.
@@ -127,25 +127,27 @@
         }
       }
     } var controllers=endpoints.map(function(){return new AbortController()}),abortAll=function(){controllers.forEach(function(controller){controller.abort()})};if(searchSignal)searchSignal.addEventListener('abort',abortAll,{once:true});var requests = endpoints.map(function (endpoint,index) { return new Promise(function(resolve,reject){ var started=false,delayTimer=null,abortBeforeStart=function(){if(started)return;clearTimeout(delayTimer);reject(new DOMException('Mirror cancelled','AbortError'))};function start(){if(started)return;started=true;controllers[index].signal.removeEventListener('abort',abortBeforeStart);if(controllers[index].signal.aborted){reject(new DOMException('Mirror cancelled','AbortError'));return}requestOverpass(endpoint,query,controllers[index].signal,false).then(function(data){controllers.forEach(function(controller,controllerIndex){if(controllerIndex!==index)controller.abort()});resolve(data)},reject)}controllers[index].signal.addEventListener('abort',abortBeforeStart,{once:true});if(index===0)start();else delayTimer=setTimeout(start,900*index) }); }); try { var data = await Promise.any(requests); writeResultCache(query,data); return data; } catch (error) { if(searchSignal&&searchSignal.aborted)throw new DOMException('Search aborted','AbortError');throw new Error('שירות המקומות עמוס כרגע. אפשר לנסות שוב בעוד רגע או לפתוח את החיפוש ב־Google Maps.'); } finally { if(searchSignal)searchSignal.removeEventListener('abort',abortAll);abortAll(); } }
-  async function nativeCurrentPosition(cap) {
+  async function nativeCurrentPosition(cap, admitted) {
     var geo=cap.Plugins&&cap.Plugins.Geolocation||cap.registerPlugin('Geolocation');
     var guidance='לא ניתן אישור למיקום. פתחו הגדרות Android ← אפליקציות ← TravelMate ← הרשאות ← מיקום.';
     try {
       var permission=await geo.checkPermissions();
+      if(admitted && !admitted())throw new DOMException('Search aborted','AbortError');
       if(permission.location!=='granted'&&permission.coarseLocation!=='granted') {
         if(permission.location==='denied'&&permission.coarseLocation==='denied')throw new Error(guidance);
         permission=await geo.requestPermissions({permissions:['location']});
       }
       if(permission.location!=='granted'&&permission.coarseLocation!=='granted')throw new Error(guidance);
+      if(admitted && !admitted())throw new DOMException('Search aborted','AbortError');
       return await geo.getCurrentPosition({enableHighAccuracy:permission.location==='granted',timeout:12000,maximumAge:15000});
     } catch(error) {
       if(error&&error.message===guidance)throw error;
       throw new Error(error&&/0003|permission|denied/i.test(String(error.code)+' '+error.message)?guidance:'המיקום אינו זמין כרגע. בדקו ששירותי המיקום מופעלים או בחרו נקודה במפה.');
     }
   }
-  function currentPosition() {
+  function currentPosition(admitted) {
     var cap=window.Capacitor;
-    if(cap&&cap.isNativePlatform&&cap.isNativePlatform()&&cap.getPlatform()==='android')return nativeCurrentPosition(cap);
+    if(cap&&cap.isNativePlatform&&cap.isNativePlatform()&&cap.getPlatform()==='android')return nativeCurrentPosition(cap,admitted);
     return new Promise(function (resolve, reject) { if (!window.isSecureContext) { reject(new Error('כדי להשתמש ב־GPS יש לפתוח את האפליקציה מאתר מאובטח. אפשר להשתמש בחיפוש בעיר היעד או במפה.')); return; } if (!navigator.geolocation) { reject(new Error('הדפדפן אינו תומך במיקום GPS. אפשר לחפש בעיר היעד או לבחור נקודה במפה.')); return; } navigator.geolocation.getCurrentPosition(resolve, function (error) { var message = error.code === 1 ? 'לא ניתן אישור למיקום. אפשר לאפשר מיקום עבור TravelMate בהגדרות הפרטיות של המכשיר או הדפדפן.' : error.code === 3 ? 'קבלת המיקום ארכה יותר מדי. כדאי לנסות שוב במקום פתוח או להשתמש במפה.' : 'המיקום אינו זמין כרגע. אפשר לנסות שוב או לבחור נקודה במפה.'; reject(new Error(message)); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }); }); }
 
   function gpsSearchRadius(accuracy) { return Math.round(Math.min(140, Math.max(30, Number(accuracy || 30) * 1.6))); }
@@ -208,7 +210,43 @@
   function gpsFallbackHtml(reverse, lat, lon, accuracy) { var address = reverseAddress(reverse), mapUrl = googleMapsUrl(lat + ',' + lon), fallbackPlace = { name:'המיקום הנוכחי שלי',type:'other',image:'' }; return '<article class="nearby-result gps-place-result gps-place-fallback" data-gps-fallback data-place-lat="' + lat + '" data-place-lon="' + lon + '" data-place-name="המיקום הנוכחי שלי" data-place-category="מיקום GPS" data-place-address="' + escapeHtml(address) + '" data-place-source="GPS / Nominatim" data-gps-accuracy="' + Math.round(accuracy) + '">' + resultMediaHtml(fallbackPlace) + '<div><span class="nearby-type">מיקום GPS</span><h3>לא זוהה מקום חד־משמעי</h3><p>' + escapeHtml(address || 'אפשר לשמור את הנקודה המדויקת ולתת לה שם.') + '</p><label class="gps-place-name">שם המקום<input type="text" value="המיקום הנוכחי שלי" maxlength="120" data-gps-place-name></label><small class="gps-place-quality">דיוק GPS: כ־' + Math.round(accuracy) + ' מ׳</small><div class="nearby-links"><a class="google-rating-link" href="' + escapeHtml(mapUrl) + '" target="_blank" rel="noopener"><i class="fa-solid fa-route"></i> פתיחה במפה</a></div></div></article>'; }
   async function identifyGpsPlace(position, status, results) { var lat = Number(position.coords.latitude), lon = Number(position.coords.longitude), accuracy = Math.max(1, Number(position.coords.accuracy || 0)), reverse = null, candidates = [], warnings = []; status.textContent = 'המיקום התקבל. מזהה את המקום המדויק…'; var settled = await Promise.allSettled([reverseGeocode(lat, lon), precisePoiSearch(lat, lon, accuracy)]); if (settled[0].status === 'fulfilled') reverse = settled[0].value; else warnings.push(settled[0].reason); if (settled[1].status === 'fulfilled') candidates = settled[1].value; else warnings.push(settled[1].reason); candidates = await Promise.all(candidates.map(enrichWikidata)); var origin = { lat: lat, lon: lon }; results.innerHTML = '<div class="gps-place-heading"><div><span>זיהוי לפי המיקום הנוכחי</span><h3>' + (candidates.length === 1 ? 'המקום הסביר ביותר' : candidates.length ? 'בחרו את המקום המתאים' : 'שמירת נקודת GPS') + '</h3></div><small>המיקום נשמר רק לאחר אישור מפורש.</small></div>' + candidates.map(function (place, index) { return gpsResultHtml(place, origin, accuracy, index); }).join('') + gpsFallbackHtml(reverse, lat, lon, accuracy); results.dispatchEvent(new CustomEvent('travelmate:nearby-results-rendered',{bubbles:true})); status.classList.toggle('is-warning', accuracy > 80); status.textContent = (accuracy > 80 ? 'דיוק המיקום נמוך יחסית (כ־' + Math.round(accuracy) + ' מ׳). כדאי לבדוק את המועמדים לפני ההוספה.' : candidates.length ? 'נמצאו ' + candidates.length + ' מקומות אפשריים בטווח המדויק.' : 'לא נמצא POI חד־משמעי, אבל אפשר לשמור את נקודת ה־GPS.') + (warnings.length ? ' מקור מידע אחד לא היה זמין.' : ''); window.dispatchEvent(new CustomEvent('travelmate:gps-results-rendered', { detail: { candidates: candidates.length, accuracy: accuracy } })); }
 
-  function requestGpsConsent(panel) { return new Promise(function (resolve) { try { if (sessionStorage.getItem('travelmate-gps-consent-mode') === 'session') { resolve('session'); return; } } catch (error) {} var old = panel.querySelector('[data-gps-consent]'); if (old) old.remove(); var card = document.createElement('section'); card.className = 'gps-consent-card'; card.dataset.gpsConsent = ''; card.innerHTML = '<i class="fa-solid fa-location-dot"></i><div><strong>איך לאפשר שימוש במיקום?</strong><p>TravelMate משתמשת במיקום רק לאחר בקשה מפורשת, לחיפוש מקומות קרובים ולחישוב מסלול באמצעות שירותי OpenStreetMap. אין מעקב ברקע. לאחר הבחירה ייתכן שיופיע גם חלון ההרשאה של Android, iPhone או הדפדפן.</p><span><button type="button" data-gps-once>אישור חד־פעמי</button><button type="button" data-gps-session>אישור רק בזמן השימוש באפליקציה</button><button type="button" data-gps-deny>סירוב</button></span></div>'; panel.querySelector('[data-nearby-status]').insertAdjacentElement('afterend', card); function finish(value) { card.remove(); if (value === 'session') try { sessionStorage.setItem('travelmate-gps-consent-mode', 'session'); } catch (error) {} resolve(value); } card.querySelector('[data-gps-once]').addEventListener('click', function () { finish('once'); }); card.querySelector('[data-gps-session]').addEventListener('click', function () { finish('session'); }); card.querySelector('[data-gps-deny]').addEventListener('click', function () { finish('denied'); }); card.addEventListener('nearby:cancel-gps-consent', function () { finish('denied'); }, { once:true }); }); }
+  function requestGpsConsent(panel, options = {}) {
+    const {onceOnly = false, signal, status} = options;
+    if (signal?.aborted) return Promise.resolve('denied');
+    return new Promise(function (resolve) {
+      try {
+        if (!onceOnly && sessionStorage.getItem('travelmate-gps-consent-mode') === 'session') {
+          resolve('session');
+          return;
+        }
+      } catch (error) {}
+      panel.querySelector('[data-gps-consent]')?.dispatchEvent(new Event('nearby:cancel-gps-consent'));
+      var card = document.createElement('section');
+      card.className = 'gps-consent-card';
+      card.dataset.gpsConsent = '';
+      card.innerHTML = '<i class="fa-solid fa-location-dot"></i><div><strong>איך לאפשר שימוש במיקום?</strong><p>TravelMate משתמשת במיקום רק לאחר בקשה מפורשת, לחיפוש מקומות קרובים ולחישוב מסלול באמצעות שירותי OpenStreetMap. אין מעקב ברקע. לאחר הבחירה ייתכן שיופיע גם חלון ההרשאה של Android, iPhone או הדפדפן.</p><span><button type="button" data-gps-once>אישור חד־פעמי</button><button type="button" data-gps-session>אישור רק בזמן השימוש באפליקציה</button><button type="button" data-gps-deny>סירוב</button></span></div>';
+      (status || panel.querySelector('[data-nearby-status]')).insertAdjacentElement('afterend', card);
+      function abort() { finish('denied'); }
+      function finish(value) {
+        if (card.isConnected===false && !signal?.aborted) value = 'denied';
+        signal?.removeEventListener('abort', abort);
+        card.remove();
+        if (value === 'session') try { sessionStorage.setItem('travelmate-gps-consent-mode', 'session'); } catch (error) {}
+        resolve(value);
+      }
+      const once=card.querySelector('[data-gps-once]');
+      once.addEventListener('click', function (event) {
+        if (!onceOnly || event.isTrusted) finish('once');
+      });
+      const session=card.querySelector('[data-gps-session]');
+      if (onceOnly) session.remove();
+      else session.addEventListener('click', function () { finish('session'); });
+      card.querySelector('[data-gps-deny]').addEventListener('click', abort);
+      card.addEventListener('nearby:cancel-gps-consent', abort, {once:true});
+      signal?.addEventListener('abort', abort, {once:true});
+      if (onceOnly) once.focus({preventScroll:true});
+    });
+  }
 
   function enableRtlText(MapLibre) { var status = MapLibre.getRTLTextPluginStatus && MapLibre.getRTLTextPluginStatus(); if (!MapLibre.setRTLTextPlugin) return Promise.reject(new Error('RTL_PLUGIN_UNSUPPORTED')); if (status === 'loaded') return Promise.resolve(MapLibre); var load = status === 'loading' ? Promise.resolve() : MapLibre.setRTLTextPlugin(rtlPluginUrl, false); return Promise.resolve(load).then(function () { return new Promise(function (resolve, reject) { var started = Date.now(); (function check() { var current = MapLibre.getRTLTextPluginStatus && MapLibre.getRTLTextPluginStatus(); if (current === 'loaded') { resolve(MapLibre); return; } if (current === 'error' || Date.now() - started > 10000) { reject(new Error('RTL_PLUGIN_FAILED:' + current)); return; } setTimeout(check, 80); })(); }); }); }
   function loadMapLibrary() {
@@ -782,7 +820,50 @@
       });
     });
   }
+  async function lookupCurrentArea(panel, status, category, radius, signal, current) {
+    function admitted() { return !signal.aborted && navigator.onLine !== false && current() === true; }
+    if (!admitted()) return null;
+    if (await requestGpsConsent(panel,{onceOnly:true,signal,status}) !== 'once' || !admitted()) return null;
+    var position=await currentPosition(admitted);
+    if (!admitted()) return null;
+    var point={lat:position.coords.latitude,lon:position.coords.longitude};
+    var query=destinationQuery(point,category,radius,'');
+    if (!query) throw new Error('INVALID_PLACES_POSITION');
+    // Exact location queries never enter the shared destination result cache.
+    var places=destinationResults(await overpassPlaces(query,signal,true,admitted,false),point);
+    return admitted() ? {point,places} : null;
+  }
+
+  async function mountResultMap(container, places, signal, current, choose) {
+    function admitted() {
+      return !signal.aborted && navigator.onLine !== false && container.isConnected && current() === true;
+    }
+    if (!places.length || !admitted()) return false;
+    var MapLibre=await loadMapLibrary();
+    if (!admitted()) return false;
+    var first=places[0];
+    var map=new MapLibre.Map({container,style:'https://tiles.openfreemap.org/styles/liberty',
+      center:[first.lon,first.lat],zoom:14,attributionControl:false});
+    signal.addEventListener('abort',function(){map.remove();},{once:true});
+    map.addControl(new MapLibre.NavigationControl(),'top-left');
+    map.addControl(new MapLibre.AttributionControl({compact:true}),'bottom-right');
+    map.on('style.load',function(){if(admitted())keepHebrewOrEnglishLabels(map);});
+    places.forEach(function(place,index){
+      var marker=document.createElement('button');
+      marker.type='button';
+      marker.className='tm-poi-marker';
+      marker.dataset.markerPlaceId=place.sourceId;
+      marker.setAttribute('aria-label','פרטי '+place.name);
+      marker.textContent=String(index+1);
+      marker.addEventListener('click',function(event){if(event.isTrusted && admitted())choose(place,marker);});
+      new MapLibre.Marker({element:marker}).setLngLat([place.lon,place.lat]).addTo(map);
+    });
+    return true;
+  }
+
   window.TravelMateNearby = {
+    lookupCurrentArea:lookupCurrentArea,
+    mountResultMap:mountResultMap,
     categories: categoryRegistry,
     readDestinationCache:readDestinationCache,
     lookupDestination:lookupDestination,
