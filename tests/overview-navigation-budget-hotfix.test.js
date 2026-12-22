@@ -19,7 +19,8 @@ test('Overview budget uses a presentation currency instead of hardcoded EUR', ()
   const title = {closest:() => null}, meta = {append() {}};
   const map = {'[data-overview-budget-title]':title,'[data-overview-budget-meta]':meta};
   const root = {querySelector:selector => map[selector] || null};
-  let model = {ownerId:'A',tripId:'T',mode:'limited',spent:12,limit:50,currency:'JPY'};
+  let model = {ownerId:'A',tripId:'T',mode:'amount',spent:12,limit:50,currency:'JPY',
+    expensesReady:true,fxPending:false};
   let authority = true;
   const formats = [];
   const env = {
