@@ -2021,9 +2021,19 @@ else if(detailCurrent(note)){
     return record && belongsToPlan(record,latest) && planPhotoUrl(linkedPlanPlace(latest,record)?.image);
    };
    appendPlanPhoto(open,c,explicit||linkedImage(photoTrip),item.title||'הפעילות',explicit?linkedImage:null);
-   var copy=el('span','v121-plan-copy');var route=routeInfo(trip,item);copy.append(el('strong','',item.title),
-    activityLine('location-dot',item.locationName||activityCategory(item.category,'פעילות')),
-    activityLine('clock',Number(item.duration||0)+' דק׳ · '+(item.scheduleMode==='fixed'?'זמן קבוע':'זמן גמיש')));
+   var copy=el('span','v121-plan-copy');var route=routeInfo(trip,item);
+   const schedule=window.TravelMateTripContext?.scheduleMode(item)||item.scheduleMode;
+   const timingLabel=schedule==='fixed'?'זמן קבוע':schedule==='window'?'חלון זמן':'זמן גמיש';
+   const timingLine=activityLine('clock',Number(item.duration||0)+' דק׳ · '+timingLabel);
+   const hour=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
+   if(schedule==='window' && hour.test(item.timeWindowStart) && hour.test(item.timeWindowEnd) &&
+      item.timeWindowStart<item.timeWindowEnd){
+    const range=el('bdi','',item.timeWindowStart+'–'+item.timeWindowEnd);
+    range.dir='ltr';
+    timingLine.append(document.createTextNode(' · '),range);
+   }
+   copy.append(el('strong','',item.title),
+    activityLine('location-dot',item.locationName||activityCategory(item.category,'פעילות')),timingLine);
    var routeLine=activityLine('route',route.mode+' · '+route.duration);routeLine.className='v121-plan-route';copy.append(routeLine);
    var stateText={done:'הושלמה',current:'בעיצומה',next:'הפעילות הבאה',scheduled:'בהמשך התוכנית'};
    copy.append(el('small','v121-plan-state',stateText[state]));var arrow=el('span','v121-plan-arrow');arrow.append(icon('chevron-left'));open.append(copy,arrow);open.setAttribute('aria-label','פרטי הפעילות '+item.title);row.append(timing,done,open);list.append(row);});

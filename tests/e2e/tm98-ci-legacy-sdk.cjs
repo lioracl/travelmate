@@ -164,12 +164,13 @@ async function seedLocalSdk(page, configuration) {
           if(date && dateFields.every(key=>submitted[key]===date[key]) && unchanged([...preserved,'savedPlaces'])){
             patch=Object.fromEntries(dateFields.map(key=>[key,submitted[key]]));
           }
-          if(place && !doc.savedPlaces?.length && submitted.savedPlaces?.length===1 &&
+          const addedPlace=submitted.savedPlaces?.[0];
+          if(place && !doc.savedPlaces?.length && submitted.savedPlaces?.length===1 && addedPlace &&
              pathname===location.pathname && new URLSearchParams(location.search).get('view')==='places' &&
-             unchanged([...preserved,...dateFields]) &&
-             Object.entries(place).every(([key,value])=>
-               JSON.stringify(submitted.savedPlaces[0]?.[key])===JSON.stringify(value))){
-            patch={savedPlaces:submitted.savedPlaces};
+             unchanged([...preserved,...dateFields]) && Object.keys(addedPlace).length===Object.keys(place).length &&
+             Object.entries(place).every(([key,value])=>Object.hasOwn(addedPlace,key) &&
+               JSON.stringify(addedPlace[key])===JSON.stringify(value))){
+            patch={savedPlaces:[place]};
           }
           if(!patch)return {error:Error('FIXTURE_WRITE_OUTSIDE_FIELD_CONTRACT')};
           const timestamp=new Date(Date.parse(doc.cloudUpdatedAt)+1000).toISOString();

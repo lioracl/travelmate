@@ -73,7 +73,8 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
     tags:{name:'Deterministic QA Cafe','name:he':'בית קפה בדיקה',amenity:'cafe',website:'https://example.invalid/cafe','addr:street':'רחוב בדיקה'}}]}});
   },theme,{id:'osm:node:123',sourceId:'osm:node:123',source:'OpenStreetMap',name:'בית קפה בדיקה',
    officialUrl:'https://example.invalid/cafe',sourceUrl:'https://www.openstreetmap.org/node/123',
-   lat:32.101,lon:34.801,category:'food',address:'רחוב בדיקה',providerIds:['osm:node:123']});
+   lat:32.101,lon:34.801,category:'food',address:'רחוב בדיקה',providerIds:['osm:node:123'],
+   description:'רחוב בדיקה',wikidata:'',openingHours:'',image:'',imageSource:'',imageAttribution:''});
   const gps=nearby.locator('[data-p40-gps-search]');
   const row=nearby.locator('[data-p40-provider-id="osm:node:123"]');
   expect(await page.evaluate(()=>qaGps.calls)).toBe(0);
