@@ -666,10 +666,14 @@
     var title=root.querySelector('[data-overview-budget-title]'),meta=root.querySelector('[data-overview-budget-meta]');
     var meter=root.querySelector('[data-v121-budget-progress]'),percent=root.querySelector('[data-v121-budget-percent]');
     var pendingFx=model?.expensesReady && model.fxPending && model.expenses.some(function(expense){
-      return Number.isFinite(expense.amount) && expense.currency && expense.currency!==model.currency;
+      return expense.amount>0 && expense.currency && expense.currency!==model.currency &&
+        reader.convert(1,expense.currency,model.currency,model.quote)==null;
     });
-    title.textContent=!model ? 'התקציב אינו זמין' :
-      pendingFx && Number.isFinite(model.limit) ? 'יתרה ממתינה לשער' : reader.money(model.spent,model.currency);
+    var budgetTitle='התקציב אינו זמין';
+    if(pendingFx)budgetTitle=Number.isFinite(model.limit) ? 'יתרה ממתינה לשער' : 'ממתין לשער';
+    else if(model?.expensesReady)budgetTitle=Number.isFinite(model.spent) ?
+      reader.money(model.spent,model.currency) : 'סך ההוצאות אינו זמין';
+    title.textContent=budgetTitle;
     meta.textContent=!model ? '' : model.mode==='unlimited' ? 'ללא הגבלה' : model.mode==='unset' ? 'לא הוגדרה מסגרת' :
       Number.isFinite(model.limit) ? 'מתוך '+reader.money(model.limit,model.currency) : 'מסגרת התקציב אינה זמינה';
     if(pendingFx)meta.append(document.createTextNode(' · יתעדכן לאחר טעינת שער מאומת'));
