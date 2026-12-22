@@ -1000,7 +1000,12 @@ else if(detailCurrent(note)){
    busy=true;
    button.setAttribute('aria-busy','true');
    try {
-    if(!window.TravelMateCalendarExportUI?.download)await window.TravelMateFeatures?.load('plan');
+    if(!window.TravelMateCalendarExportUI?.download){
+     const features=window.TravelMateFeatures;
+     // Loading Plan can rebuild Places and detach the control that requested export.
+     if(features?.ensureCalendarExport)await features.ensureCalendarExport();
+     else await features?.load('plan');
+    }
     if(!currentItem())return;
     const api=window.TravelMateCalendarExport, exporter=window.TravelMateCalendarExportUI;
     if(!exporter?.download || !api?.eligible(original.record)){

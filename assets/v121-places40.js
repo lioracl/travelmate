@@ -351,7 +351,7 @@
         providerDetail = null;
         screen = '56';
         placeViewVersion++;
-        render(detail.locationSearch && (detail.locationExpired || navigator.onLine===false) ? null : results);
+        render(detail.locationSearch && (detail.locationExpired || window.navigator?.onLine===false) ? null : results);
         var row = Array.from(root.querySelectorAll('[data-p40-provider-id]'))
           .find(node => node.dataset.p40ProviderId === place.sourceId);
         opener = row?.querySelector('[data-p40-provider-details]');
