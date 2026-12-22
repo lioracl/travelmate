@@ -17,7 +17,13 @@ for(const legacy of [false,true])test((legacy?'actual Preview migration':'future
  try{
   await seedPwaSdk(context,origin);
   await page.goto(origin);if(legacy){expect(await page.evaluate(async()=>await(await fetch(document.querySelector('script[src*="assets/app.js"]').src)).text())).toBe(fs.readFileSync(path.join(temp,A,'assets','app.js'),'utf8'));}else await expect.poll(()=>page.evaluate(()=>window.TravelMateWebBuild?.sha)).toBe(A);
-  await expect.poll(()=>page.evaluate(()=>window.TravelMateCloud?.currentUserId())).toBe('account-A');
+  await expect.poll(()=>page.evaluate(async historical=>{
+   const cloud=window.TravelMateCloud;
+   if(!cloud)return null;
+   // Only the pinned original Preview build lacks the live identity accessor.
+   if(historical)return (await cloud.getSession())?.user?.id ?? null;
+   return cloud.currentUserId();
+  },legacy)).toBe('account-A');
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});await expect.poll(()=>page.evaluate(()=>!!navigator.serviceWorker.controller)).toBe(true);
   await page.evaluate(async()=>{
    localStorage.setItem('pwa-account-proof',JSON.stringify({user:'account-A',token:'synthetic-token'}));localStorage.setItem('travelmate-theme','dark');localStorage.setItem('pwa-doc-metadata-proof','private metadata');
@@ -26,7 +32,10 @@ for(const legacy of [false,true])test((legacy?'actual Preview migration':'future
    await new Promise((resolve,reject)=>{const req=indexedDB.open('pwa-user-data-proof',1);req.onupgradeneeded=()=>req.result.createObjectStore('documents');req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction('documents','readwrite');tx.objectStore('documents').put({owner:'account-A',name:'private'},'doc');tx.oncomplete=()=>{db.close();resolve();};};});
    const cache=await caches.open('unrelated-user-cache');await cache.put('/private-proof',new Response('untouched'));
   });
-  await page.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A&view=plan');await expect(page.locator('[data-activity-id="a1"]')).toBeVisible();
+  const planActivity=(tab,historical)=>tab.locator(historical?'[data-activity-id="a1"]':'#plan [data-wave-activity-id="a1"] [data-wave-activity-open]');
+  await page.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A&view=plan');
+  await expect(planActivity(page,legacy)).toBeVisible();
+  await expect(planActivity(page,legacy)).toContainText('פעילות בדיקה');
   const dataBefore=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>['travelmate-trips','travelmate-theme','pwa-account-proof','pwa-doc-metadata-proof'].includes(k)).map(k=>[k,localStorage.getItem(k)])));
   await page.evaluate(()=>{const input=document.createElement('textarea');input.id='update-entry-proof';document.body.appendChild(input);input.value='unsaved text';input.focus();});
   current=B;if(legacy){await page.reload();await expect.poll(()=>page.evaluate(()=>window.TravelMateWebBuild?.sha)).toBe(B);await page.evaluate(()=>{const input=document.createElement('textarea');input.id='update-entry-proof';document.body.appendChild(input);input.value='unsaved text';});}await page.waitForFunction(()=>!!window.TravelMateServiceWorkerRegistration);await page.evaluate(async()=>{await window.TravelMateServiceWorkerRegistration.update();});
@@ -40,14 +49,26 @@ for(const legacy of [false,true])test((legacy?'actual Preview migration':'future
   await expect.poll(()=>page.evaluate(()=>window.TravelMateWebDiagnostics.activeCacheRevision)).toBe('travelmate-smart-v266-'+B);
   expect(await page.evaluate(async()=>await caches.keys())).toEqual(expect.arrayContaining(['unrelated-user-cache','travelmate-smart-v266-'+B]));expect(await page.evaluate(async()=>await caches.keys())).not.toContain('travelmate-smart-v266-'+A);expect((await page.evaluate(async()=>await caches.keys())).filter(k=>k.startsWith('travelmate-smart-'))).toEqual(['travelmate-smart-v266-'+B]);
   expect(await page.evaluate(async()=>await new Promise(resolve=>{const r=indexedDB.open('pwa-user-data-proof');r.onsuccess=()=>{const db=r.result,tx=db.transaction('documents'),get=tx.objectStore('documents').get('doc');get.onsuccess=()=>{resolve(get.result);db.close();};};}))).toEqual({owner:'account-A',name:'private'});
-  await context.setOffline(true);await page.close();const offline=await context.newPage();await offline.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A');await expect.poll(()=>offline.evaluate(()=>window.TravelMateWebBuild?.sha)).toBe(B);
-  for(const view of ['overview','plan','budget','places','documents']){await offline.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A&view='+view);await expect(offline.locator('#'+view)).toBeVisible();if(view==='plan')await expect(offline.locator('[data-activity-id="a1"]')).toContainText('פעילות בדיקה');expect(await offline.evaluate(()=>TravelMateWebBuild.sha)).toBe(B);}
+  await context.setOffline(true);await page.close();const offline=await context.newPage();await offline.clock.setFixedTime(new Date('2026-10-11T12:00:00+03:00'));await offline.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A');await expect.poll(()=>offline.evaluate(()=>window.TravelMateWebBuild?.sha)).toBe(B);
+  for(const view of ['overview','plan','budget','places','documents']){
+   await offline.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A&view='+view);
+   if(view==='documents'){
+    const vault=offline.getByRole('dialog',{name:'מסמכי הטיול',exact:true});
+    await expect(vault).toBeVisible();
+    await expect(vault).toHaveAttribute('data-v40-document-mode','product');
+   }else await expect(offline.locator('#'+view)).toBeVisible();
+   if(view==='plan'){
+    await expect(planActivity(offline,false)).toBeVisible();
+    await expect(planActivity(offline,false)).toContainText('פעילות בדיקה');
+   }
+   expect(await offline.evaluate(()=>TravelMateWebBuild.sha)).toBe(B);
+  }
   await offline.evaluate(()=>{localStorage.setItem('pwa-account-proof',JSON.stringify({user:'account-B'}));});await offline.reload();
   await expect.poll(()=>offline.evaluate(async()=>{
    if(window.TravelMateCloud?.currentUserId()!=='account-B' || !window.TravelMateTripStore) return false;
    if(TravelMateTripStore.getTrip('pwa-trip','account-B')!==null ||
       TravelMateTripStore.getTrip('pwa-trip','account-A')!==null ||
-      document.querySelector('[data-activity-id="a1"]')) return false;
+      document.querySelector('[data-activity-id="a1"],[data-wave-activity-id="a1"]')) return false;
    if(location.pathname==='/' || location.pathname==='/index.html') return true;
    return location.pathname==='/trip/custom/' && Boolean(window.travelMateTripReady) &&
       await window.travelMateTripReady===null;

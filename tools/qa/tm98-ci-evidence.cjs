@@ -13,12 +13,26 @@ for (const {file} of inventory) {
   fileCounts.set(file, (fileCounts.get(file) || 0) + 1);
 }
 
-const shards = Array.from({length: count}, () => ({files: new Set(), tests: 0}));
-for (const [file, tests] of [...fileCounts].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1))) {
-  const shard = shards.reduce((least, next) => next.tests < least.tests ? next : least);
+const weights = require('./tm98-ci-run296-weights.json').specMs;
+assert.deepEqual(Object.keys(weights).sort(), [...fileCounts.keys()].sort());
+assert.ok(Object.values(weights).every(ms => Number.isSafeInteger(ms) && ms > 0));
+
+const historicalSpec = 'pwa-update-lifecycle.spec.js';
+const shards = Array.from({length: count}, () => ({files: new Set(), tests: 0, estimatedMs: 0}));
+function assign(shard, file) {
   shard.files.add(file);
-  shard.tests += tests;
+  shard.tests += fileCounts.get(file);
+  shard.estimatedMs += weights[file];
 }
+// Only shard 1 checks out the full history required by the pinned Preview case.
+assign(shards[0], historicalSpec);
+const order = [...fileCounts.keys()].filter(file => file !== historicalSpec)
+  .sort((a, b) => weights[b] - weights[a] || (a < b ? -1 : 1));
+for (const file of order) {
+  const shard = shards.reduce((least, next) => next.estimatedMs < least.estimatedMs ? next : least);
+  assign(shard, file);
+}
+assert.ok(shards.every(shard => shard.estimatedMs < 1020000), 'Measured browser plan exceeds the suite budget');
 
 function events(file) {
   return fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -93,7 +107,7 @@ function reconcile(root, sha) {
 if (require.main === module) {
   const [action, arg, file] = process.argv.slice(2);
   if (action === 'summary') {
-    console.log(JSON.stringify(shards.map(({files, tests}) => ({files: [...files], tests}))));
+    console.log(JSON.stringify(shards.map(({files, tests, estimatedMs}) => ({files: [...files], tests, estimatedMs}))));
   } else if (action === 'aggregate') {
     const result = reconcile(arg, process.env.TM98_CI_SHA);
     fs.writeFileSync(file, JSON.stringify(result, null, 2) + '\n');

@@ -52,7 +52,7 @@ jobs:
           node tools/classify-distribution.mjs "$TM98_CI_SHA"
           git diff --check HEAD^
       - name: Run contract and regression tests
-        run: node --test tests/*.test.js | tee qa-evidence/node.tap
+        run: node --test --test-reporter=tap tests/*.test.js | tee qa-evidence/node.tap
       - name: Upload Node evidence
         if: always()
         uses: actions/upload-artifact@v4
