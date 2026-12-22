@@ -1,15 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
 
-async function seed(page, theme) {
-  await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
-  await page.addInitScript(theme => {
-    localStorage.setItem('travelmate-theme', theme);
-    localStorage.setItem('travelmate-active-user', 'task2-owner');
-    if (!localStorage.getItem('travelmate-trips')) localStorage.setItem('travelmate-trips', JSON.stringify([{ id: 'task2-p1', ownerId: 'task2-owner', city: 'Rome QA', country: 'Italy', start: '2026-10-14', end: '2026-10-18', days: 5, isActive: true, budget: 1000, budgetUnlimited: false, planInitialized: true, activities: [], savedPlaces: [], expenses: [], dayNotes: {} }]));
-  }, theme);
-}
-
 const id='task2-jpy';
 const ownerId='task2-owner-A';
 const foreignId='task2-owner-B';
@@ -36,16 +27,52 @@ async function openForm(page){
 for (const width of [360, 390, 430]) for (const theme of ['light', 'dark']) {
   test.describe(width + ' RTL ' + theme, () => {
     test.use({ viewport: { width, height: 844 } });
-    test('All Trips date editing opens, restores focus and persists dates', async ({ page }) => {
-      const errors = []; page.on('pageerror', error => errors.push(String(error)));
-      await seed(page, theme); await page.goto('/');
-      const opener = page.locator('[data-trip-edit-dates]').first(); await opener.click();
-      const editor = page.locator('.trip-date-editor'); await expect(editor).toBeVisible();
-      await expect(editor.locator('[name=start]')).toBeFocused();
-      await page.keyboard.press('Escape'); await expect(editor).toHaveCount(0); await expect(opener).toBeFocused();
-      await opener.click(); await editor.locator('[name=end]').fill('2026-10-19'); await editor.locator('button[type=submit]').click();
-      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('travelmate-trips'))[0].end)).toBe('2026-10-19');
-      await page.reload(); await page.locator('[data-trip-edit-dates]').first().click(); await expect(page.locator('.trip-date-editor [name=end]')).toHaveValue('2026-10-19');
+    test('All Trips date editing opens, restores focus and persists dates',async({page,baseURL})=>{
+      const booking={id:'task2-date-qa',ownerId:'task2-date-A',name:'Date editing QA',city:'Rome QA',country:'Italy',
+        start:'2026-10-14',end:'2026-10-18',days:5,isActive:true,planInitialized:true,budget:1000,
+        activities:[],savedPlaces:[],expenses:[],dayNotes:{},description:''};
+      const other={...booking,ownerId:'task2-date-B',end:'2026-10-16',days:3};
+      const after={start:booking.start,end:'2026-10-19',days:6};
+      const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+      await page.route('**/*',request=>new URL(request.request().url()).origin===baseURL?request.continue():request.abort());
+      await seedOwnedTrip(page,{origin:baseURL,trip:booking,foreign:other,instant:'2026-10-14T09:00:00Z',dateWriteExpected:after});
+      await page.addInitScript(theme=>localStorage.setItem('travelmate-theme',theme),theme);
+      const home=page.locator('main.v121-home');
+      const menu=home.locator('[data-home-action="menu:'+booking.id+'"][data-home-trip-owner="'+booking.ownerId+'"]');
+      const edit=home.locator('[data-home-edit-trip="'+booking.id+'"]');
+      const form=home.locator('[data-scope-trip="'+booking.id+'"]');
+      const read=ownerId=>page.evaluate(({id,ownerId})=>JSON.parse(localStorage.getItem('travelmate-trips-user:'+ownerId)||'[]').find(t=>t.id===id),
+        {id:booking.id,ownerId});
+      async function openEdit(){
+        await page.goto('/?screen=01',{waitUntil:'domcontentloaded'});
+        await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentUserId())).toBe(booking.ownerId);
+        await expect(menu).toBeVisible();
+        await expect(home.locator('[data-home-trip-owner="'+other.ownerId+'"]')).toHaveCount(0);
+        await menu.click();
+        await edit.click();
+        await expect(form).toBeVisible();
+      }
+      await openEdit();
+      const start=form.locator('[name=start]');
+      await expect(start).toBeFocused();
+      const initial=await read(booking.ownerId),foreign=await read(other.ownerId);
+      await form.locator('[name=end]').fill(after.end);
+      await page.keyboard.press('Escape');
+      await expect(form).toHaveCount(0);
+      await expect(edit).toBeFocused();
+      expect(await read(booking.ownerId)).toEqual(initial);
+      expect(await page.evaluate(()=>tm98DateWriteCount())).toBe(0);
+      await edit.click();
+      await expect(form.locator('[name=end]')).toHaveValue(booking.end);
+      await form.locator('[name=end]').fill(after.end);
+      await form.getByRole('button',{name:'שמירת שינויים',exact:true}).click();
+      await expect(form).toHaveCount(0);
+      await expect.poll(()=>read(booking.ownerId)).toMatchObject({...after,ownerId:booking.ownerId,cloudRevision:5});
+      expect(await read(other.ownerId)).toEqual(foreign);
+      expect(await page.evaluate(()=>tm98DateWriteCount())).toBe(1);
+      await openEdit();
+      await expect(form.locator('[name=end]')).toHaveValue(after.end);
+      expect(await page.evaluate(()=>tm98DateWriteCount())).toBe(1);
       expect(errors).toEqual([]);
     });
     for (const cachedRate of [false, true]) test('JPY budget save ' + (cachedRate ? 'uses dated cached rate' : 'preserves budget without a rate'), async ({page,baseURL,context}) => {

@@ -900,6 +900,7 @@
  }
  function bind(){if(window.TravelMateHomeNavigation){window.TravelMateHomeNavigation.bind(s=>{
   var hint=state.screen==='22' && s.screen==='21' && editReturn;
+  var editing=state.screen==='21' && s.screen==='22' && editReturn;
   if(s.screen!=='22')editReturn=null;
   archiveBackPending=null;
   archiveSummaryPending=null;
@@ -907,6 +908,13 @@
   if(s.screen!==state.screen || s.tripId!==state.tripId)nearbyChooser?.close();
   if(s.screen!=='19')clearDateEditStatus();
   state=s;render();if(hint)focusEdit(hint);
+  if(editing)queueMicrotask(function(){
+   if(state.screen!=='22' || state.tripId!==editing.id || editReturn!==editing ||
+      !matchesEditor(editing.actor,editing.id,editing.epoch))return;
+   var focused=document.activeElement;
+   if(focused!==document.body && focused!==host.querySelector('h1'))return;
+   host.querySelector('form [name="start"]:enabled')?.focus({preventScroll:true});
+  });
  });return;}setTimeout(bind,50);}bind();
  function fillDashboardStats(stats,source){
   for(const [key,label] of [['nextTrip','הטיול הקרוב'],['todayActivities','פעילויות היום']]){

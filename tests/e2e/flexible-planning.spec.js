@@ -16,270 +16,189 @@ function localDateKey(offset) {
   ].join('-');
 }
 
-const trip = {
-  id: 'qa-flexible',
-  country: 'Israel',
-  city: 'Tel Aviv',
-  start: localDateKey(0),
-  end: localDateKey(2),
-  days: 3,
-  type: 'סולו',
-  budget: 1000,
-  planInitialized: true,
-  dayNotes: {},
-  savedPlaces: [],
-  activities: []
-};
-
-async function seed(page) {
-  await page.addInitScript(value => {
-    localStorage.setItem('travelmate-trips', JSON.stringify([value]));
-    localStorage.removeItem('travelmate-active-user');
-    localStorage.setItem('travelmate-theme', 'light');
-  }, trip);
+const {openOwned,ownerTrip}=require('./tm98-v121-fixtures.cjs');
+const date='2026-10-13';
+const trip={id:'qa-flexible-owned',ownerId:'flexible-QA-A',country:'Israel',city:'Tel Aviv',start:date,end:'2026-10-15',
+ days:3,type:'סולו',budget:1000,planInitialized:true,dayNotes:{},savedPlaces:[],activities:[],expenses:[]};
+async function openPlan(page,baseURL,doc=trip){
+ await openOwned(page,baseURL,{trip:doc,view:'plan',instant:'2026-10-13T07:00:00Z'});
+ await expect(page.locator('#plan .v121-plan-native')).toBeVisible();
+}
+const quick=page=>page.locator('#plan [data-wave-plan-add]:visible').last();
+const editor=page=>page.locator('[data-wave-screen="27"] form');
+const advanced=form=>form.locator('[data-activity-advanced]');
+const row=(page,title)=>page.locator('#plan .v121-plan-native [data-wave-activity-id]').filter({hasText:title});
+const labels={flexible:'גמיש',fixed:'שעה קבועה',window:'חלון זמן'};
+async function fillActivity(form,o){
+ await form.locator('[name=title]').fill(o.title);
+ await form.locator('[name=time]').fill(o.time);
+ await form.locator('[name=category]').selectOption('אטרקציה');
+ if(o.duration)await form.locator('[name=duration]').fill(String(o.duration));
+}
+async function setMode(form,mode){
+ if(!(await advanced(form).evaluate(node=>node.open)))await advanced(form).locator('summary').click();
+ await advanced(form).getByRole('button',{name:labels[mode],exact:true}).click();
+}
+async function save(form){
+ await form.getByRole('button',{name:'שמירת הפעילות',exact:true}).click();
+ await expect(form).toBeHidden();
+}
+async function addActivity(page,o){
+ await quick(page).click();
+ const form=editor(page);
+ await expect(form).toBeVisible();
+ await fillActivity(form,o);
+ await setMode(form,o.mode);
+ if(o.mode==='window'){
+  await form.locator('[name=timeWindowStart]').fill(o.windowStart);
+  await form.locator('[name=timeWindowEnd]').fill(o.windowEnd);
+ }
+ await save(form);
+}
+async function edit(page,title){
+ await row(page,title).locator('[data-wave-activity-open]').click();
+ await page.locator('[data-wave-screen="26"]').getByRole('button',{name:'עריכת הפעילות',exact:true}).click();
+ await expect(editor(page)).toBeVisible();
+ return editor(page);
+}
+async function summary(page){
+ const surface=page.locator('[data-plan-day-summary]');
+ if(!(await surface.evaluate(node=>node.open)))await surface.locator('summary').click();
+ return surface;
 }
 
-async function addActivity(page, options) {
-  await page.locator('[data-new-activity]').click();
-  const form = page.locator('.planner-composer');
-  await expect(form).toBeVisible();
-  await form.locator('input[name="time"]').fill(options.time);
-  await form.locator('input[name="title"]').fill(options.title);
-  await form.locator('[data-planner-details-toggle]').click();
-  await expect(form.locator('[data-planner-details]')).toBeVisible();
-  await form.locator('select[name="duration"]').selectOption(String(options.duration || 60));
-  await form.locator('select[name="scheduleMode"]').selectOption(options.mode);
-  if (options.mode === 'window') {
-    await form.locator('input[name="windowStart"]').fill(options.windowStart);
-    await form.locator('input[name="windowEnd"]').fill(options.windowEnd);
-  }
-  await form.locator('button[type="submit"]').click();
-  await expect(form).toBeHidden();
-}
+test.use({viewport:{width:390,height:844}});
 
-test.use({ viewport: { width: 390, height: 844 } });
-
-test('Flexible, window and fixed activities persist distinct timing semantics', async ({ page }) => {
-  await seed(page);
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(String(error)));
-
-  await page.goto('/trip/custom/index.html?id=qa-flexible&view=plan', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => Boolean(window.TravelMateTripStore));
-  await expect(page.locator('#plan')).toBeVisible();
-
-  await addActivity(page, { title: 'Flexible Cafe', time: '10:00', mode: 'flexible', duration: 60 });
-  await addActivity(page, { title: 'Window Market', time: '13:00', mode: 'window', windowStart: '12:00', windowEnd: '14:00', duration: 60 });
-  await addActivity(page, { title: 'Fixed Tour A', time: '16:00', mode: 'fixed', duration: 90 });
-  await addActivity(page, { title: 'Fixed Tour B', time: '16:30', mode: 'fixed', duration: 60 });
-
-  const rows = page.locator('.planned-activity');
-  const flexibleRow = rows.filter({ hasText: 'Flexible Cafe' });
-  const windowRow = rows.filter({ hasText: 'Window Market' });
-  const fixedA = rows.filter({ hasText: 'Fixed Tour A' });
-  const fixedB = rows.filter({ hasText: 'Fixed Tour B' });
-
-  await expect(flexibleRow.locator('.activity-schedule-mode')).toHaveText('גמיש');
-  await expect(flexibleRow).not.toHaveClass(/conflict/);
-  await expect(windowRow.locator('.activity-schedule-mode')).toHaveText('חלון זמן');
-  await expect(windowRow.locator('.activity-time')).toHaveText('12:00–14:00');
-  await expect(windowRow).not.toHaveClass(/conflict/);
-  await expect(fixedA.locator('.activity-schedule-mode')).toHaveText('שעה קבועה');
-  await expect(fixedA).toHaveClass(/conflict/);
-  await expect(fixedB).toHaveClass(/conflict/);
-
-  const stored = await page.evaluate(() => {
-    const item = JSON.parse(localStorage.getItem('travelmate-trips') || '[]')[0];
-    return item.activities.map(activity => ({
-      title: activity.title,
-      mode: activity.scheduleMode,
-      start: activity.timeWindowStart || '',
-      end: activity.timeWindowEnd || ''
-    }));
-  });
-  expect(stored).toEqual(expect.arrayContaining([
-    { title: 'Flexible Cafe', mode: 'flexible', start: '', end: '' },
-    { title: 'Window Market', mode: 'window', start: '12:00', end: '14:00' },
-    { title: 'Fixed Tour A', mode: 'fixed', start: '', end: '' }
-  ]));
-
-  await expect(page.locator('.tm-plan-day-mode')).toHaveText(/יום מאוזן|יום מתוזמן/);
-  expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+test('Flexible, window and fixed activities persist distinct timing semantics',async({page,baseURL})=>{
+ const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+ await openPlan(page,baseURL);
+ await addActivity(page,{title:'Flexible Cafe',time:'10:00',mode:'flexible',duration:60});
+ await addActivity(page,{title:'Window Market',time:'13:00',mode:'window',windowStart:'12:00',windowEnd:'14:00',duration:60});
+ await addActivity(page,{title:'Fixed Tour A',time:'16:00',mode:'fixed',duration:90});
+ await addActivity(page,{title:'Fixed Tour B',time:'16:30',mode:'fixed',duration:60});
+ for(const title of ['Flexible Cafe','Window Market','Fixed Tour A','Fixed Tour B'])await expect(row(page,title)).toBeVisible();
+ await expect(row(page,'Flexible Cafe')).toContainText('זמן גמיש');
+ await expect(row(page,'Fixed Tour A')).toContainText('זמן קבוע');
+ const daily=await summary(page);
+ const conflicts=daily.locator('.v121-day-summary-conflicts');
+ await expect(conflicts.locator('.v121-day-summary-pair')).toHaveCount(1);
+ await expect(conflicts).toContainText('Fixed Tour A');
+ await expect(conflicts).toContainText('Fixed Tour B');
+ await expect(conflicts).not.toContainText('Flexible Cafe');
+ await expect(conflicts).not.toContainText('Window Market');
+ const stored=(await ownerTrip(page,trip)).activities.map(a=>({title:a.title,mode:a.scheduleMode,start:a.timeWindowStart||'',end:a.timeWindowEnd||''}));
+ expect(stored).toEqual(expect.arrayContaining([
+  {title:'Flexible Cafe',mode:'flexible',start:'',end:''},
+  {title:'Window Market',mode:'window',start:'12:00',end:'14:00'},
+  {title:'Fixed Tour A',mode:'fixed',start:'',end:''},
+  {title:'Fixed Tour B',mode:'fixed',start:'',end:''}
+ ]));
+ const inferred=await page.evaluate(({id,ownerId,date})=>TravelMateTripContext.dayMode(TravelMateTripStore.getTrip(id,ownerId),date),
+   {id:trip.id,ownerId:trip.ownerId,date});
+ expect(['balanced','scheduled']).toContain(inferred);
+ const form=await edit(page,'Window Market');
+ await expect(advanced(form).getByRole('button',{name:'חלון זמן',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(form.locator('[name=timeWindowStart]')).toBeVisible();
+ await expect(form.locator('[name=timeWindowStart]')).toHaveValue('12:00');
+ await expect(form.locator('[name=timeWindowEnd]')).toHaveValue('14:00');
+ expect(errors).toEqual([]);
 });
 
-
-test('Quick Add creates a flexible activity with advanced details collapsed by default', async ({ page }) => {
-  await seed(page);
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(String(error)));
-
-  await page.goto('/trip/custom/index.html?id=qa-flexible&view=plan', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => Boolean(window.TravelMateTripStore));
-
-  await page.locator('[data-new-activity]').click();
-  const form = page.locator('.planner-composer');
-  await expect(form).toBeVisible();
-  await expect(form.locator('[data-planner-details-toggle]')).toHaveAttribute('aria-expanded', 'false');
-  await expect(form.locator('[data-planner-details]')).toBeHidden();
-
-  await form.locator('input[name="time"]').fill('11:15');
-  await form.locator('input[name="title"]').fill('Quick Coffee');
-  await form.locator('button[type="submit"]').click();
-  await expect(form).toBeHidden();
-
-  const row = page.locator('.planned-activity').filter({ hasText: 'Quick Coffee' });
-  await expect(row).toBeVisible();
-  await expect(row.locator('.activity-schedule-mode')).toHaveText('גמיש');
-
-  const stored = await page.evaluate(() => {
-    const item = JSON.parse(localStorage.getItem('travelmate-trips') || '[]')[0];
-    const activity = item.activities.find(entry => entry.title === 'Quick Coffee');
-    return activity && {
-      date: activity.date,
-      time: activity.time,
-      category: activity.category,
-      duration: activity.duration,
-      mode: activity.scheduleMode
-    };
-  });
-  expect(stored).toEqual({
-    date: localDateKey(0),
-    time: '11:15',
-    category: 'אטרקציה',
-    duration: 60,
-    mode: 'flexible'
-  });
-
-  const detailsToggle = row.locator('[data-plan-details-toggle]');
-  if (await detailsToggle.count()) await detailsToggle.click();
-  await row.locator('[data-edit]').click();
-  await expect(form).toBeVisible();
-  await expect(form.locator('[data-planner-details-toggle]')).toHaveAttribute('aria-expanded', 'true');
-  await expect(form.locator('[data-planner-details]')).toBeVisible();
-
-  expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+test('Quick Add creates a flexible activity with advanced details collapsed by default',async({page,baseURL})=>{
+ const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+ await openPlan(page,baseURL);
+ await quick(page).click();
+ const form=editor(page);
+ await expect(form).toBeVisible();
+ await expect(advanced(form)).toHaveJSProperty('open',false);
+ await expect(advanced(form).getByRole('button',{name:'גמיש',exact:true})).toBeHidden();
+ await fillActivity(form,{title:'Quick Coffee',time:'11:15'});
+ await expect(advanced(form)).toHaveJSProperty('open',false);
+ await save(form);
+ await expect(row(page,'Quick Coffee')).toContainText('זמן גמיש');
+ const stored=(await ownerTrip(page,trip)).activities.find(a=>a.title==='Quick Coffee');
+ expect(stored).toMatchObject({date,time:'11:15',category:'אטרקציה',duration:60,scheduleMode:'flexible'});
+ const reopened=await edit(page,'Quick Coffee');
+ await expect(advanced(reopened)).toHaveJSProperty('open',true);
+ await expect(advanced(reopened).getByRole('button',{name:'גמיש',exact:true})).toHaveAttribute('aria-pressed','true');
+ expect(errors).toEqual([]);
 });
 
-
-test('Day Mode can override and restore automatic inference', async ({ page }) => {
-  await seed(page);
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(String(error)));
-
-  await page.goto('/trip/custom/index.html?id=qa-flexible&view=plan', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => Boolean(window.TravelMateTripStore));
-
-  await addActivity(page, { title: 'Flexible Walk', time: '10:30', mode: 'flexible', duration: 60 });
-
-  const todayCard = page.locator('.generated-day[data-day-date="'+localDateKey(0)+'"]');
-  const modeSelect = todayCard.locator('.tm-plan-day-mode-select');
-  await expect(modeSelect).toBeVisible();
-  await expect(modeSelect).toHaveValue('auto');
-  await expect(todayCard.locator('.tm-plan-day-mode')).toHaveText('יום גמיש');
-
-  await modeSelect.selectOption('scheduled');
-  await expect(modeSelect).toHaveValue('scheduled');
-  await expect(todayCard.locator('.tm-plan-day-mode')).toHaveText('יום מתוזמן');
-
-  await expect.poll(async () => page.evaluate(date => {
-    const item = JSON.parse(localStorage.getItem('travelmate-trips') || '[]')[0];
-    return item && item.dayModes && item.dayModes[date];
-  }, localDateKey(0))).toBe('scheduled');
-
-  await modeSelect.selectOption('auto');
-  await expect(modeSelect).toHaveValue('auto');
-  await expect(todayCard.locator('.tm-plan-day-mode')).toHaveText('יום גמיש');
-
-  await expect.poll(async () => page.evaluate(date => {
-    const item = JSON.parse(localStorage.getItem('travelmate-trips') || '[]')[0];
-    return Boolean(item && item.dayModes && Object.prototype.hasOwnProperty.call(item.dayModes, date));
-  }, localDateKey(0))).toBeFalsy();
-
-  expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+test('Day Mode can override and restore automatic inference',async({page,baseURL})=>{
+ const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+ await openPlan(page,baseURL);
+ await addActivity(page,{title:'Flexible Walk',time:'10:30',mode:'flexible',duration:60});
+ const select=page.locator('#plan [data-wave-plan-day-mode]');
+ const inferred=()=>page.evaluate(({id,ownerId,date})=>TravelMateTripContext.dayMode(TravelMateTripStore.getTrip(id,ownerId),date),{id:trip.id,ownerId:trip.ownerId,date});
+ await expect(select).toBeVisible();
+ await expect(select).toHaveValue('auto');
+ expect(await inferred()).toBe('flexible');
+ await select.selectOption('scheduled');
+ await expect.poll(async()=>(await ownerTrip(page,trip)).dayModes?.[date]).toBe('scheduled');
+ await expect(select).toHaveValue('scheduled');
+ expect(await inferred()).toBe('scheduled');
+ await select.selectOption('auto');
+ await expect.poll(async()=>Object.hasOwn((await ownerTrip(page,trip)).dayModes||{},date)).toBe(false);
+ await expect(select).toHaveValue('auto');
+ expect(await inferred()).toBe('flexible');
+ expect(errors).toEqual([]);
 });
 
-
-test('Travel Time warns about an estimated transition risk without creating a hard overlap', async ({ page }) => {
-  const date = localDateKey(0);
-  const travelTrip = {
-    id: 'qa-travel-time',
-    country: 'Israel',
-    city: 'Tel Aviv',
-    start: date,
-    end: localDateKey(1),
-    days: 2,
-    type: 'סולו',
-    budget: 1000,
-    planInitialized: true,
-    dayNotes: {},
-    savedPlaces: [],
-    activities: [
-      { id:'fixed-a', date, time:'10:00', title:'Museum A', category:'תרבות', duration:60, scheduleMode:'fixed', lat:32.0853, lon:34.7818, done:false },
-      { id:'fixed-b', date, time:'11:15', title:'Tour B', category:'סיור', duration:60, scheduleMode:'fixed', lat:32.1093, lon:34.8555, done:false }
-    ]
-  };
-  await page.addInitScript(value => {
-    localStorage.setItem('travelmate-trips', JSON.stringify([value]));
-    localStorage.removeItem('travelmate-active-user');
-    localStorage.setItem('travelmate-theme', 'light');
-  }, travelTrip);
-
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(String(error)));
-  await page.goto('/trip/custom/index.html?id=qa-travel-time&view=plan', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => Boolean(window.TravelMateTripContext && window.TravelMateTripStore));
-
-  const row = page.locator('.planned-activity').filter({ hasText: 'Tour B' });
-  await expect(row).toBeVisible();
-  await expect(row).not.toHaveClass(/(^|\s)conflict(\s|$)/);
-  await expect(row).toHaveClass(/tm-plan-travel-risk/);
-  const advisory = row.locator('.tm-plan-transition');
-  await expect(advisory).toBeVisible();
-  await expect(advisory).toContainText('הערכת מעבר');
-  await expect(advisory).toContainText('חסרות');
-  await expect(page.locator('.generated-day[data-day-date="'+date+'"] .tm-plan-day-travel-risk')).toHaveText('סיכון מעבר · 1');
-
-  await row.locator('[data-plan-details-toggle]').click();
-  await row.locator('[data-edit]').click();
-  const editor = page.locator('.planner-composer');
-  await expect(editor.locator('[name="arrivalBufferMinutes"]')).toHaveValue('10');
-  await editor.locator('[name="arrivalBufferMinutes"]').selectOption('30');
-  await editor.locator('button[type="submit"]').click();
-  await expect(advisory).toContainText('30');
-  expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+test('Travel Time warns about an estimated transition risk without creating a hard overlap',async({page,baseURL})=>{
+ const doc={...trip,id:'qa-owned-travel-time',activities:[
+  {id:'fixed-a',date,time:'10:00',title:'Museum A',category:'תרבות',duration:60,scheduleMode:'fixed',lat:32.0853,lon:34.7818},
+  {id:'fixed-b',date,time:'11:15',title:'Tour B',category:'סיור',duration:60,scheduleMode:'fixed',lat:32.1093,lon:34.8555}]};
+ const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+ await openPlan(page,baseURL,doc);
+ await expect(row(page,'Tour B')).toBeVisible();
+ const daily=await summary(page);
+ await expect(daily.locator('.v121-day-summary-conflicts')).toContainText('אין חפיפה מאומתת');
+ const transition=()=>page.evaluate(({id,ownerId,date})=>TravelMateTripContext.transitionAssessmentsForDate(TravelMateTripStore.getTrip(id,ownerId),date)['activity:fixed-b'],
+  {id:doc.id,ownerId:doc.ownerId,date});
+ expect(await transition()).toMatchObject({risk:true,bufferMinutes:10});
+ await page.locator('#plan .v121-plan-menu summary').click();
+ await page.locator('#plan [data-wave-plan-smart]').click();
+ const smart=page.locator('[data-wave-screen="28"]');
+ await expect(smart).toBeVisible();
+ await expect(smart).toContainText(/חסרות|מרווח מעבר/);
+ await page.keyboard.press('Escape');
+ const form=await edit(page,'Tour B');
+ const buffer=form.locator('[name="arrivalBufferMinutes"]');
+ await expect(buffer).toHaveValue('10');
+ await buffer.selectOption('30');
+ await save(form);
+ expect(await transition()).toMatchObject({risk:true,bufferMinutes:30});
+ expect(errors).toEqual([]);
 });
 
-test('Fixed arrival buffer saves and reopens in Quick Add and calendar at mobile width', async ({ page }) => {
-  await seed(page);
-  await page.goto('/trip/custom/index.html?id=qa-flexible&view=plan', { waitUntil: 'domcontentloaded' });
-  await addActivity(page, { title: 'Buffer Tour', time: '16:00', mode: 'fixed' });
-  const row = page.locator('.planned-activity').filter({ hasText: 'Buffer Tour' });
-  await row.locator('[data-plan-details-toggle]').click();
-  await row.locator('[data-edit]').click();
-  const form = page.locator('.planner-composer');
-  const buffer = form.locator('[name="arrivalBufferMinutes"]');
-  await expect(buffer).toHaveValue('10');
-  await buffer.selectOption('30');
-  await form.locator('button[type="submit"]').click();
-  await row.locator('[data-plan-details-toggle]').click();
-  await row.locator('[data-edit]').click();
-  await expect(buffer).toHaveValue('30');
-  await form.locator('button[type="submit"]').click();
-  await page.locator('.planner-more summary').click();
-  await page.locator('[data-open-trip-calendar]').click();
-  const event = page.locator('[data-calendar-event]').filter({ hasText: 'Buffer Tour' });
-  await event.locator('[data-calendar-edit]').click();
-  const calendar = page.locator('[data-calendar-editor]');
-  await expect(calendar.locator('[name="arrivalBufferMinutes"]')).toHaveValue('30');
-  await calendar.locator('[name="arrivalBufferMinutes"]').selectOption('0');
-  await calendar.locator('button[type="submit"]').click();
-  await event.locator('[data-calendar-edit]').click();
-  await expect(calendar.locator('[name="arrivalBufferMinutes"]')).toHaveValue('0');
-  await calendar.locator('[name="scheduleMode"]').selectOption('flexible');
-  await expect(calendar.locator('[data-arrival-buffer]')).toBeHidden();
-  await calendar.locator('button[type="submit"]').click();
-  const saved = await page.evaluate(() => window.TravelMateTripStore.getTrips().find(t => t.id === 'qa-flexible').activities.find(a => a.title === 'Buffer Tour'));
-  expect(saved).not.toHaveProperty('arrivalBufferMinutes');
+test('Fixed arrival buffer saves and reopens in Quick Add and calendar at mobile width',async({page,baseURL})=>{
+ await openPlan(page,baseURL);
+ await addActivity(page,{title:'Buffer Tour',time:'16:00',mode:'fixed'});
+ const form=await edit(page,'Buffer Tour');
+ const buffer=form.locator('[name="arrivalBufferMinutes"]');
+ await expect(buffer).toHaveValue('10');
+ await buffer.selectOption('30');
+ await save(form);
+ await edit(page,'Buffer Tour');
+ await expect(buffer).toHaveValue('30');
+ await save(form);
+ await page.locator('#plan .v121-plan-menu summary').click();
+ await page.locator('#plan [data-wave-plan-calendar]').click();
+ const calendar=page.locator('[data-wave-screen="44"]');
+ const calendarForm=page.locator('[data-wave-screen="66"] form');
+ const event=calendar.locator('[data-calendar-activity]').filter({hasText:'Buffer Tour'});
+ await event.click();
+ await expect(calendarForm.locator('[name="arrivalBufferMinutes"]')).toHaveValue('30');
+ await calendarForm.locator('[name="arrivalBufferMinutes"]').selectOption('0');
+ await calendarForm.locator('button[type=submit]').click();
+ await event.click();
+ await expect(calendarForm.locator('[name="arrivalBufferMinutes"]')).toHaveValue('0');
+ await calendarForm.locator('[name="scheduleMode"]').selectOption('flexible');
+ await expect(calendarForm.locator('[data-arrival-buffer]')).toBeHidden();
+ await calendarForm.locator('button[type=submit]').click();
+ await expect.poll(async()=>(await ownerTrip(page,trip)).activities.find(a=>a.title==='Buffer Tour')?.scheduleMode).toBe('flexible');
+ const saved=(await ownerTrip(page,trip)).activities.find(a=>a.title==='Buffer Tour');
+ expect(saved).not.toHaveProperty('arrivalBufferMinutes');
 });
 
 test('Plan upgrades a supported transition to live routing without persisting it as actual travel', async ({ page }) => {

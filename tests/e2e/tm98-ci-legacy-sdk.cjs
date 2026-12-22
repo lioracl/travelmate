@@ -7,13 +7,16 @@ async function seedLocalSdk(page, configuration) {
     if (location.protocol !== 'http:' || location.hostname !== '127.0.0.1') return;
     const params = new URLSearchParams(location.search);
     const id = params.get('id');
+    const onOwnedHome = Boolean(ownedTrip?.dateWriteExpected && location.origin===ownedTrip.origin &&
+      ['/', '/index.html'].includes(location.pathname) && !params.has('invite') &&
+      [...params.keys()].every(key=>key==='screen') && [null,'01'].includes(params.get('screen')));
     if (pwaOrigin) {
       if (location.origin !== pwaOrigin || !((location.pathname === '/' || location.pathname === '/index.html') && id === null ||
           location.pathname === '/trip/custom/' && id === 'pwa-trip' && params.get('owner') === 'account-A')) return;
       const account = JSON.parse(localStorage.getItem('pwa-account-proof') || 'null');
       if (account !== null && !['account-A', 'account-B'].includes(account.user)) throw Error('PWA_FIXTURE_ACTOR');
       actor = account?.user || 'account-A';
-    } else if (location.pathname !== pathname || id !== tripId || params.get('owner') !== routeOwner) {
+    } else if (!onOwnedHome && (location.pathname !== pathname || id !== tripId || params.get('owner') !== routeOwner)) {
       const foreign = ownedTrip?.allowForeignRoute && location.origin === ownedTrip.origin && ownedTrip.foreign.ownerId;
       if (!foreign || location.pathname !== pathname || id !== tripId || params.get('owner') !== foreign ||
           sessionStorage.getItem('tm98-owned-fixture:'+tripId) !== foreign) return;
@@ -23,9 +26,11 @@ async function seedLocalSdk(page, configuration) {
     let ownedActorKey;
     const fixtureTrips = new Map();
     let projectionDate;
+    let dateProjectionKey;
+    let dateWrites=0;
     if (ownedTrip) {
-      if (location.origin !== ownedTrip.origin || params.getAll('id').length !== 1 ||
-          params.getAll('owner').length !== 1 || params.has('invite')) return;
+      if (location.origin !== ownedTrip.origin || !onOwnedHome && (params.getAll('id').length !== 1 ||
+          params.getAll('owner').length !== 1) || params.has('invite')) return;
       ownedActorKey = 'tm98-owned-fixture:' + tripId;
       const active = sessionStorage.getItem(ownedActorKey);
       const foreign = ownedTrip.foreign;
@@ -34,7 +39,12 @@ async function seedLocalSdk(page, configuration) {
       const revision = {cloudRevision:4, cloudUpdatedAt:projectionDate, syncStatus:'synced'};
       const trip = {...ownedTrip.trip, ...revision};
       const other = {...foreign, ...revision};
-      fixtureTrips.set(actor, trip);
+      dateProjectionKey=ownedTrip.dateWriteExpected ? 'tm98-date-projection:'+JSON.stringify([actor,tripId]) : null;
+      const priorDate=dateProjectionKey?JSON.parse(sessionStorage.getItem(dateProjectionKey)||'null'):null;
+      if (priorDate && (priorDate.trip?.ownerId!==actor || priorDate.trip?.id!==tripId ||
+          priorDate.trip.cloudRevision!==5 || priorDate.writes!==1))throw Error('FIXTURE_DATE_EVIDENCE');
+      if(priorDate)dateWrites=priorDate.writes;
+      fixtureTrips.set(actor,priorDate?.trip||trip);
       fixtureTrips.set(other.ownerId, other);
       if (active === null) {
         localStorage.setItem('travelmate-trips-user:' + actor, JSON.stringify([trip]));
@@ -98,6 +108,8 @@ async function seedLocalSdk(page, configuration) {
       }}
     };
     if (ownedTrip?.notificationMemberId) {
+      let notificationReads=0;
+      window.tm98NotificationReadCount=()=>notificationReads;
       const expectedChannel='travelmate-trip-change-events:'+actor+':'+tripId+':'+actor;
       client.from=table=>{
         if(!['trip_members','trip_change_events','trip_change_read_state'].includes(table))return query;
@@ -107,6 +119,7 @@ async function seedLocalSdk(page, configuration) {
             return {data:null,error:Error('FIXTURE_NOTIFICATION_SCOPE')};
           if(table==='trip_members')return {data:[{user_id:actor,role:'owner'},
             {user_id:ownedTrip.notificationMemberId,role:'editor'}]};
+          if(table==='trip_change_events')notificationReads++;
           return {data:table==='trip_change_read_state'?{last_read_event_id:0}:[]};
         }
         const scoped={
@@ -128,17 +141,37 @@ async function seedLocalSdk(page, configuration) {
         const doc = fixtureTrips.get(current);
         const eligible = doc && (!args.p_owner_id || args.p_owner_id === current) &&
           (!args.p_trip_id || args.p_trip_id === tripId);
+        if(name==='wp_a_save_trip' && dateProjectionKey){
+          const expected=ownedTrip.dateWriteExpected;
+          const submitted=args.p_trip;
+          if(current!==actor || args.p_owner_id!==actor || args.p_trip_id!==tripId ||
+             !submitted || submitted.ownerId!==actor || submitted.id!==tripId ||
+             args.p_expected_revision!==doc.cloudRevision || doc.cloudRevision!==4 ||
+             typeof args.p_mutation_id!=='string' || !args.p_mutation_id ||
+             dateWrites!==0 || !['start','end','days'].every(key=>submitted[key]===expected[key]) ||
+             !['name','city','country','description','budget','activities','savedPlaces','expenses'].every(key=>
+               JSON.stringify(submitted[key])===JSON.stringify(doc[key]))) {
+            return {error:Error('FIXTURE_DATE_WRITE_OUTSIDE_CONTRACT')};
+          }
+          const timestamp=new Date(Date.parse(doc.cloudUpdatedAt)+1000).toISOString();
+          const saved={...doc,start:submitted.start,end:submitted.end,days:submitted.days,cloudRevision:5,cloudUpdatedAt:timestamp};
+          dateWrites++;
+          sessionStorage.setItem(dateProjectionKey,JSON.stringify({writes:dateWrites,trip:saved}));
+          fixtureTrips.set(actor,saved);
+          return {data:{result_status:'saved',result_revision:5,result_updated_at:timestamp}};
+        }
         if (name === 'list_travel_trip_tombstones') return {data:[]};
         if (name === 'wp_a_trip_rows') return {data:!eligible || args.p_after_owner ? [] : [{
           id:tripId, user_id:current, city:doc.city, country:doc.country, start_date:doc.start,
           end_date:doc.end, days:doc.days, trip_type:doc.type, revision:doc.cloudRevision,
-          updated_at:projectionDate, payload:{}
+          updated_at:doc.cloudUpdatedAt || projectionDate, payload: dateProjectionKey?doc:{}
         }]};
         if (name === 'wp_a_owner_projection' && eligible && args.p_owner_id === current && args.p_trip_id === tripId) {
           return {data:{owner_id:current,trip_id:tripId,revision:doc.cloudRevision,state:'available',document:doc}};
         }
         return {error:new Error('FIXTURE_RPC_NOT_AUTHORIZED')};
       };
+      if(dateProjectionKey)window.tm98DateWriteCount=()=>dateWrites;
       window.tm98OwnedTripAuth = Object.freeze({
         switchToForeign() {
           if (current !== actor) throw Error('UNEXPECTED_OWNER_TRANSITION');
@@ -173,7 +206,7 @@ function seedPwaSdk(context, origin) {
   return seedLocalSdk(context, {pwaOrigin: origin, voice: false});
 }
 
-async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId, profileMetadata}) {
+async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId, profileMetadata, dateWriteExpected}) {
   const location = new URL(origin);
   if (location.origin !== origin || location.protocol !== 'http:' || location.hostname !== '127.0.0.1' ||
       !trip.id || !trip.ownerId || foreign.id !== trip.id || !foreign.ownerId || trip.ownerId === foreign.ownerId ||
@@ -183,7 +216,7 @@ async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allow
   }
   await page.clock.setFixedTime(new Date(instant));
   await seedLocalSdk(page, {actor:trip.ownerId, pathname:'/trip/custom/index.html', tripId:trip.id,
-    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId,profileMetadata}});
+    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId,profileMetadata,dateWriteExpected}});
 }
 
 module.exports = {seedVoiceSdk, seedWeatherSdk, seedPwaSdk, seedOwnedTrip};

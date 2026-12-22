@@ -1095,6 +1095,10 @@
         onlineStatus.textContent='אין חיבור לרשת. אפשר לבחור אזור ידנית.';
         return;
       }
+      if (useLocation && !window.isSecureContext) {
+        onlineStatus.textContent='כדי להשתמש במיקום יש לפתוח את האפליקציה מאתר מאובטח. אפשר לחפש באזור היעד.';
+        return;
+      }
       var {request,resultCurrent,term,kind,distance}=startResultScope(control,useLocation);
       load.disabled=gps.disabled=true;
       cancel.hidden=false;

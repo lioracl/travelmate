@@ -1,16 +1,27 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');
+const {openOwned,ownerTrip}=require('./tm98-v121-fixtures.cjs');
 test.use({serviceWorkers:'block'});
 test.beforeEach(async({page})=>{await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());});
 for(const width of [360,390,430])for(const theme of ['light','dark'])test(`public landing inset ${width} ${theme}`,async({page})=>{
  await page.setViewportSize({width,height:844});
  await page.addInitScript(theme=>{localStorage.setItem('travelmate-theme',theme);document.addEventListener('DOMContentLoaded',()=>{document.documentElement.style.setProperty('--safe-area-inset-top','32px');document.documentElement.dataset.nativeShell='android';});},theme);
- await page.goto('/');await expect(page.locator('.landing-login')).toBeVisible();
- const bar=await page.evaluate(()=>getComputedStyle(document.documentElement,'::before').backgroundColor);expect(bar).toBe(theme==='dark'?'rgb(38, 48, 51)':'rgb(244, 243, 239)');
- const box=await page.locator('.landing-login').boundingBox();expect(box.y).toBeGreaterThanOrEqual(32);
- const nav=await page.locator('.landing-nav').evaluate(el=>({padding:parseFloat(getComputedStyle(el).paddingTop),bottom:el.getBoundingClientRect().bottom}));expect(nav.padding).toBeGreaterThanOrEqual(32);
- await page.locator('.landing-login').click();await expect(page.locator('.cloud-account-backdrop')).toBeVisible();
- expect((await page.locator('.cloud-account-backdrop').boundingBox()).y).toBeGreaterThanOrEqual(32);
+ await page.goto('/');
+ const home=page.locator('main.v121-home');
+ const login=home.getByRole('button',{name:'כניסה לחשבון',exact:true});
+ await expect(login).toBeVisible();
+ await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+ const bar=await page.evaluate(()=>getComputedStyle(document.documentElement,'::before').backgroundColor);
+ expect(bar).toBe(theme==='dark'?'rgb(38, 48, 51)':'rgb(244, 243, 239)');
+ const box=await login.boundingBox();
+ expect(box.y).toBeGreaterThanOrEqual(32);
+ expect(box.height).toBeGreaterThanOrEqual(44);
+ const header=await home.locator('.v121-home-header').boundingBox();
+ expect(header.y).toBeGreaterThanOrEqual(32);
+ await login.press('Enter');
+ const account=page.locator('.cloud-account-backdrop:visible');
+ await expect(account).toBeVisible();
+ expect((await account.boundingBox()).y).toBeGreaterThanOrEqual(32);
 });
 const fixture=fs.readFileSync('trip/custom/index.html','utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
 async function notifications(page,shared){
@@ -18,10 +29,29 @@ async function notifications(page,shared){
  await page.goto('/notification-acceptance.html');
  await page.evaluate(shared=>{
   document.body.dataset.tripView='overview';
-  window.qa={members:shared?[{user_id:'A'},{user_id:'B'}]:[{user_id:'A'}],events:[],reads:0,auth:null};
+  window.qa={members:shared?[{user_id:'A',role:'owner'},{user_id:'B',role:'editor'}]:[{user_id:'A',role:'owner'}],events:[],reads:0,auth:null};
   window.travelMateTripReady=Promise.resolve({id:'qa',ownerId:'A'});
-  window.TravelMateCloud={getSession:async()=>({user:{id:'A'}}),onAuthChange:cb=>{qa.auth=cb;},listTripMembers:async()=>qa.members,listTripChangeEvents:async()=>{qa.reads++;return qa.events;},getTripChangeReadState:async()=>({last_read_event_id:0}),subscribeToTripChangeEvents:async()=>()=>{}};
+  let actor='A',generation=1,signIn={user:{id:actor}};
+  const getLease=()=>actor?Object.freeze({lineage:'fix2-notifications-'+generation,actor,generation,expiresAt:Date.now()+60000}):null;
+  let lease=getLease();
+  const scope=(owner,trip)=>{if(owner!=='A'||trip!=='qa')throw Error('NOTIFICATION_FIXTURE_SCOPE');};
+  window.TravelMateCloud={
+   getSession:async()=>signIn,
+   onAuthChange:cb=>{qa.auth=(event,session)=>{signIn=session;actor=session?.user.id;generation++;lease=getLease();cb(event,session);};},
+   currentUserId:()=>actor,currentIdentityGeneration:()=>generation,currentSessionLease:()=>lease,
+   listTripMembers:async(owner,trip)=>{scope(owner,trip);return qa.members;},
+   listTripChangeEvents:async(owner,trip)=>{scope(owner,trip);qa.reads++;return qa.events;},
+   getTripChangeReadState:async(owner,trip)=>{scope(owner,trip);return {last_read_event_id:0};},
+   subscribeToTripChangeEvents:async(owner,trip)=>{scope(owner,trip);return ()=>{};}
+  };
  },shared);
+ await page.addScriptTag({url:'/assets/app-shell.js'});
+ await page.evaluate(()=>{
+  const header=document.createElement('header');
+  header.dataset.qaTripHeader='';
+  document.body.prepend(header);
+  TravelMateAppShell.mountTripHeader(header);
+ });
  await page.addScriptTag({url:'/assets/trip-change-notifications.js'});
  await expect.poll(()=>page.evaluate(()=>typeof qa.auth)).toBe('function');
 }
@@ -32,34 +62,86 @@ test('solo launcher and zero badges stay hidden, including stale clicks and reco
  await context.setOffline(true);await context.setOffline(false);for(const button of await buttons.all())await expect(button).toBeHidden();
 });
 test('shared zero/nonzero badge and panel refresh, account switch/logout isolation',async({page,context})=>{
- await notifications(page,true);const button=page.locator('.trip-notification-launcher:visible').first();await expect(button).toBeVisible();
- for(const badge of await page.locator('[data-trip-notification-badge]').all())await expect(badge).toBeHidden();
- await button.click();await expect(page.locator('.trip-notification-panel')).toBeVisible();
- await page.evaluate(()=>{qa.events=[{id:1,actor_user_id:'B',entity_type:'activity',action:'added'}];dispatchEvent(new Event('travelmate:sync-restored'));});
- await expect(button.locator('[data-trip-notification-badge]')).toHaveText('1');await expect(button.locator('[data-trip-notification-badge]')).toBeVisible();await expect(page.locator('.trip-notification-panel')).toBeVisible();
- await context.setOffline(true);await page.evaluate(()=>qa.auth('SIGNED_IN',{user:{id:'C'}}));
- for(const el of await page.locator('.trip-notification-launcher').all())await expect(el).toBeHidden();await expect(page.locator('.trip-notification-panel')).toBeHidden();
- await page.evaluate(()=>{qa.members=[{user_id:'C'}];qa.events=[];});await context.setOffline(false);
- await expect.poll(()=>page.evaluate(()=>qa.reads)).toBeGreaterThan(2);
- for(const el of await page.locator('.trip-notification-launcher').all())await expect(el).toBeHidden();
- await page.evaluate(()=>qa.auth('SIGNED_OUT',null));for(const el of await page.locator('[data-trip-notification-badge]').all())await expect(el).toBeHidden();
+ await notifications(page,true);
+ const button=page.locator('[data-qa-trip-header] .trip-notification-mobile');
+ const panel=page.locator('.trip-notification-panel');
+ await expect(button).toBeVisible();
+ await expect(page.locator('[data-trip-notification-badge]')).toHaveCount(0);
+ await button.click();await expect(panel).toBeVisible();
+ await page.evaluate(()=>{qa.events=[{id:1,actor_user_id:'B',entity_type:'activity',action:'added',created_at:new Date().toISOString()}];dispatchEvent(new Event('travelmate:sync-restored'));});
+ const badge=button.locator('[data-trip-notification-badge]');
+ await expect(badge).toHaveText('1');
+ await expect(badge).toBeVisible();
+ await expect(panel.locator('[data-trip-change-id]')).toHaveCount(1);
+ await expect(panel).toBeVisible();
+ await context.setOffline(true);
+ await expect(panel).toBeHidden();
+ await expect(panel.locator('[data-trip-change-id]')).toHaveCount(0);
+ await page.evaluate(()=>qa.auth('SIGNED_IN',{user:{id:'C'}}));
+ await expect(button).toBeHidden();
+ await page.evaluate(()=>{qa.members=[{user_id:'C',role:'viewer'}];qa.events=[];});
+ const readsBefore=await page.evaluate(()=>qa.reads);
+ await context.setOffline(false);
+ await expect(page.locator('[data-trip-public-offline-notice]')).toHaveCount(0);
+ await expect.poll(()=>page.evaluate(()=>qa.reads)).toBeGreaterThan(readsBefore);
+ await expect(button).toBeHidden();
+ await expect(panel.locator('[data-trip-change-id]')).toHaveCount(0);
+ await page.evaluate(()=>qa.auth('SIGNED_OUT',null));
+ await expect(page.locator('[data-trip-notification-badge]')).toHaveCount(0);
+ await expect(panel.locator('[data-trip-change-id]')).toHaveCount(0);
 });
 for(const width of [360,390,430])test(`authenticated home inset remains intact ${width}`,async({page})=>{
  await page.setViewportSize({width,height:844});
- await page.addInitScript(()=>{localStorage.setItem('travelmate-active-user','A');localStorage.setItem('travelmate-trips',JSON.stringify([{id:'qa-home',ownerId:'A',city:'QA',country:'Italy',start:'2026-10-10',end:'2026-10-12',days:3,activities:[],savedPlaces:[],expenses:[]}]));document.addEventListener('DOMContentLoaded',()=>document.documentElement.style.setProperty('--safe-area-inset-top','32px'));});
- await page.goto('/');await expect(page.locator('body')).toHaveClass(/has-cached-trips/);const header=await page.locator('.home-sidebar').boundingBox();expect(header.y).toBeGreaterThanOrEqual(32);
- const padding=await page.locator('main.content').evaluate(el=>parseFloat(getComputedStyle(el).paddingTop));expect(padding).toBeGreaterThanOrEqual(header.y+header.height);
+ await page.addInitScript(()=>{
+  localStorage.setItem('travelmate-active-user','A');
+  localStorage.setItem('travelmate-trips',JSON.stringify([{id:'qa-home',ownerId:'A',city:'QA',country:'Italy',start:'2026-10-10',end:'2026-10-12',days:3,activities:[],savedPlaces:[],expenses:[]}]));
+  document.addEventListener('DOMContentLoaded',()=>{
+   document.documentElement.dataset.nativeShell='android';
+   document.documentElement.style.setProperty('--safe-area-inset-top','32px');
+  });
+ });
+ await page.goto('/');
+ await expect(page.locator('body')).toHaveClass(/has-cached-trips/);
+ const home=page.locator('main.v121-home');
+ const header=home.locator('.v121-home-header');
+ await expect(header).toBeVisible();
+ const geometry=await header.evaluate(node=>({top:node.getBoundingClientRect().top,bottom:node.getBoundingClientRect().bottom,
+  next:node.nextElementSibling.getBoundingClientRect().top}));
+ expect(geometry.top).toBeGreaterThanOrEqual(32);
+ expect(geometry.next).toBeGreaterThanOrEqual(geometry.bottom);
+ await home.getByRole('button',{name:'הטיולים שלי',exact:true}).click();
+ await expect(home).toHaveAttribute('data-screen-id','01');
 });
-test('planned saved place has one canonical ratings action after detail expansion',async({page})=>{
+test('planned saved place has one canonical ratings action after detail expansion',async({page,baseURL})=>{
  await page.setViewportSize({width:390,height:844});
- await page.addInitScript(()=>{const day=new Date().toLocaleDateString('en-CA');localStorage.setItem('travelmate-trips',JSON.stringify([{id:'qa-ratings',country:'Israel',city:'QA',start:day,end:day,days:1,planInitialized:true,activities:[],expenses:[],savedPlaces:[{id:'p1',name:'QA Museum',category:'attraction',description:'QA description',date:day,time:'12:00',ratingsUrl:'https://maps.google.com/?q=qa',imageResolutionVersion:3}]}]));});
- await page.goto('/trip/custom/index.html?id=qa-ratings&view=plan');const row=page.locator('[data-saved-place-id="p1"]');
- await expect(row.locator('[data-plan-details-toggle]')).toBeVisible();await row.locator('[data-plan-details-toggle]').click();
- await expect(row.locator('.tm-plan-secondary-details')).toBeVisible();await expect(row.getByRole('link',{name:/ציונים וביקורות/})).toHaveCount(1);
- await expect(row.locator('.saved-place-links .google-rating-link')).toBeVisible();
- await expect(row.locator('.saved-place-type')).toHaveText('אטרקציה');
- expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces[0].category)).toBe('attraction');
- const back=page.locator('.mobile-header>a').first();await expect(back).toHaveClass(/mobile-trip-back/);const geometry=await back.evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,radius:getComputedStyle(el).borderRadius}));expect(geometry).toEqual({width:50,height:50,radius:'14px'});
+ const trip={id:'qa-fix2-ratings',ownerId:'fix2-QA-A',country:'Israel',city:'QA',start:'2026-10-13',end:'2026-10-13',days:1,
+  planInitialized:true,activities:[],expenses:[],savedPlaces:[
+   {id:'p1',name:'QA Museum',category:'attraction',description:'QA description',date:'2026-10-13',time:'12:00',ratingsUrl:'https://maps.google.com/?q=qa',imageResolutionVersion:3}]};
+ await openOwned(page,baseURL,{trip,view:'places'});
+ await page.locator('#places .p40 [data-p40-key="screen-12"]:visible').first().click();
+ const row=page.locator('.p40[data-wave-screen="12"] [data-p40-place-id="p1"]');
+ await row.getByRole('button',{name:'פרטי QA Museum',exact:true}).click();
+ const details=page.locator('.p40[data-wave-screen="11"]');
+ await expect(details).toContainText('אטרקציה');
+ await expect(details).not.toContainText('attraction');
+ const more=details.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true});
+ await more.click();
+ const ratings=details.getByRole('link',{name:'ביקורות באתר המקור',exact:true,includeHidden:true});
+ await expect(ratings).toHaveCount(1);
+ await expect(ratings).toBeVisible();
+ await expect(ratings).toHaveAttribute('href','https://maps.google.com/?q=qa');
+ await expect(ratings).toHaveAttribute('rel','noopener noreferrer');
+ expect((await ownerTrip(page,trip)).savedPlaces[0].category).toBe('attraction');
+ await page.goBack();
+ await expect(row.getByRole('button',{name:'פרטי QA Museum',exact:true})).toBeFocused();
+ await page.locator('[data-v121-dock]').getByRole('button',{name:'תוכנית',exact:true}).click();
+ const back=page.locator('#plan .v121-plan-heading').getByRole('button',{name:'חזרה לסקירת הטיול',exact:true});
+ await expect(back).toBeVisible();
+ const box=await back.boundingBox();
+ expect(box.width).toBeGreaterThanOrEqual(44);
+ expect(box.height).toBeGreaterThanOrEqual(44);
+ await back.click();
+ await expect(page.locator('body')).toHaveAttribute('data-trip-view','overview');
 });
 for(const width of [360,390,430])test(`short landing remains scrollable with full carousel ${width}`,async({page})=>{
  await page.setViewportSize({width,height:568});await page.goto('/');await page.evaluate(()=>{document.documentElement.style.setProperty('--safe-area-inset-top','32px');document.documentElement.style.setProperty('--safe-area-inset-bottom','48px');document.documentElement.dataset.nativeShell='android';});

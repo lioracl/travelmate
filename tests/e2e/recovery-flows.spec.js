@@ -1,4 +1,5 @@
 const {test,expect}=require('@playwright/test');
+const {openOwned,tripRoute,ownerTrip,budgetField,enterExpense,openConverter,changeConversion}=require('./tm98-v121-fixtures.cjs');
 // Controlled deterministic fixtures only: no real GPS, tiles or exchange-rate claims.
 function date(offset=0){const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()+offset);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
 async function seed(page,theme){
@@ -15,6 +16,31 @@ async function seed(page,theme){
  await page.route(/wikipedia.*api.php/,route=>route.fulfill({json:{query:{pages:{}}}}));
  await page.route(/example.invalid/,route=>route.abort());
 }
+const qaTrip={id:'recovery-owner-qa',ownerId:'recovery-QA-A',country:'Italy',city:'Rome QA',start:'2026-10-12',end:'2026-10-15',
+ days:4,budget:1000,budgetCurrency:'EUR',budgetSpecified:true,planInitialized:true,dayNotes:{},savedPlaces:[],expenses:[],activities:[]};
+const fresh={currency:'EUR',base:'EUR',rates:{EUR:1,ILS:3.72,USD:1.17},source:'Deterministic QA cache',date:'2026-10-12'};
+async function gpsFixture(page,baseURL,op){
+ await page.addInitScript(({origin,op})=>{
+  if(location.origin!==origin)return;
+  window.qaGps={calls:0,watch:0};
+  Object.defineProperty(navigator,'geolocation',{value:{
+   getCurrentPosition(success,failure){qaGps.calls++;queueMicrotask(()=>op?failure({code:op}):success({coords:{latitude:32.1,longitude:34.8,accuracy:25}}));},
+   watchPosition(){qaGps.watch++;throw Error('BACKGROUND_GPS');}
+  }});
+ },{origin:baseURL,op});
+}
+async function openNearby(page,baseURL,op,response){
+ await gpsFixture(page,baseURL,op);
+ await openOwned(page,baseURL,{trip:qaTrip,view:'places'});
+ await page.route('https://overpass-api.de/api/interpreter',route=>{
+  if(typeof response==='function')return response(route);
+  return route.abort();
+ });
+ await page.locator('#places .p40 [data-p40-key="screen-56"]').click();
+ const nearby=page.locator('.p40[data-wave-screen="56"]');
+ await expect(nearby).toBeVisible();
+ return nearby;
+}
 async function overflow(page){expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2)).toBeTruthy();}
 for(const width of [360,390,430])for(const theme of ['light','dark']){
  test.describe(width+' RTL '+theme,()=>{
@@ -30,22 +56,107 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
  await page.locator('[data-nearby-detail-close]').click();await result.locator('.nearby-save-primary').click();await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces.length)).toBe(1);
  await page.goto('/trip/custom/index.html?id=recovery-qa&view=overview');await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await expect(page.locator('[data-saved-places-shelf]')).toContainText('בית קפה בדיקה');await overflow(page);expect(errors).toEqual([]);
  });
- test('Budget quick expense, converter direction and persisted summary (deterministic rate cache)',async({page})=>{
- await seed(page,theme);const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.goto('/trip/custom/index.html?id=recovery-qa&view=budget');await page.locator('[data-expense-toggle]').click();const form=page.locator('[data-receipt-form]');await expect(form.locator('[name=amount]')).toHaveAttribute('inputmode','decimal');await form.locator('[name=amount]').fill('42.50');await form.locator('[name=currency]').selectOption('EUR');await form.locator('[name=note]').fill('Deterministic QA expense');await form.locator('button[type=submit]').click();await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].expenses.length)).toBe(1);await expect(page.locator('[data-budget-smart-summary]')).toContainText('42.5');await expect(page.locator('[data-expense-records]')).toContainText('Deterministic QA expense');
- const converter=page.locator('[data-currency-converter]');await converter.locator('[data-converter-amount]').fill('100');await converter.locator('[data-converter-from]').selectOption('EUR');await converter.locator('[data-converter-to]').selectOption('ILS');await expect(converter.locator('[data-converter-result]')).toContainText('372');await converter.locator('[data-converter-from]').selectOption('ILS');await converter.locator('[data-converter-to]').selectOption('EUR');await expect(converter.locator('[data-converter-result]')).toContainText('26.88');expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].budget)).toBe(1000);await overflow(page);expect(errors).toEqual([]);
+ test('Budget quick expense, converter direction and persisted summary (deterministic rate cache)',async({page,baseURL})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+  await openOwned(page,baseURL,{trip:qaTrip,view:'budget',theme,quote:fresh});
+  await enterExpense(page,{amount:42.50,currency:'EUR',note:'Deterministic QA expense'});
+  await expect.poll(async()=>(await ownerTrip(page,qaTrip)).expenses).toEqual([expect.objectContaining({amount:42.5,currency:'EUR',note:'Deterministic QA expense'})]);
+  await expect(page.locator('[data-b15-spent]')).toContainText('42.50');
+  await expect(page.getByText('Deterministic QA expense',{exact:true}).first()).toBeVisible();
+  const converter=await openConverter(page);
+  await budgetField(converter,'fxAmount').fill('100');
+  await changeConversion(converter,'EUR','ILS');
+  await expect(converter.locator('output')).toContainText('372');
+  await changeConversion(converter,'ILS','EUR');
+  await expect(converter.locator('output')).toContainText('26.88');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(page.locator('[data-b15-spent]')).toContainText('42.50');
+  expect((await ownerTrip(page,qaTrip)).budget).toBe(1000);
+  await overflow(page);expect(errors).toEqual([]);
  });
  test('Plan next banner, pin, existing details, past-day reopening and no-next',async({page})=>{
  await seed(page,theme);const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.goto('/trip/custom/index.html?id=recovery-qa&view=plan');await expect(page.locator('[data-plan-next]')).toContainText('Deterministic next activity');await page.locator('[data-plan-next-pin]').click();await expect(page.locator('[data-plan-next-pin]')).toHaveAttribute('aria-pressed','true');await page.screenshot({path:test.info().outputPath('banner-'+width+'-'+theme+'.png')});await page.locator('[data-plan-next-open]').click();const row=page.locator('[data-activity-id="future"]');await expect(row).toHaveClass(/tm-plan-expanded/);await expect(row.locator('.tm-plan-nav-action')).not.toHaveAttribute('href',/destination=0%2C0/);await page.locator('[data-plan-next-pin]').click();await row.locator('[data-toggle-done]').click();await expect(page.locator('[data-plan-next]')).toBeHidden();await page.locator('[data-open-past-day]').first().click();await expect(page.locator('.past-trip-day-open')).toBeVisible();await overflow(page);await page.screenshot({path:test.info().outputPath('plan-'+width+'-'+theme+'.png'),fullPage:true});expect(errors).toEqual([]);
  });
  });
 }
-for(const code of [1,2,3])test('Controlled GPS error '+code+' recovers controls without saving',async({page})=>{await seed(page,'light');await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await page.evaluate(code=>window.__qaGpsError=code,code);await page.locator('[data-nearby-mode="gps"]').click();await page.locator('[data-nearby-execute-search]').click();await page.locator('[data-gps-once]').click();await expect(page.locator('[data-nearby-status]')).toHaveClass(/is-error/);await expect(page.locator('[data-nearby-execute-search]')).toBeEnabled();expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces.length)).toBe(0);});
-test('Consent denial makes no GPS call and secure-context failure remains actionable',async({page})=>{await seed(page,'light');await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await page.locator('[data-nearby-mode="gps"]').click();await page.locator('[data-nearby-execute-search]').click();await page.locator('[data-gps-deny]').click();expect(await page.evaluate(()=>window.__qaGpsCalls)).toBe(0);await page.evaluate(()=>Object.defineProperty(window,'isSecureContext',{value:false}));await page.locator('[data-nearby-execute-search]').click();await page.locator('[data-gps-once]').click();await expect(page.locator('[data-nearby-status]')).toContainText('מאובטח');await expect(page.locator('[data-nearby-execute-search]')).toBeEnabled();});
+for(const code of [1,2,3])test('Controlled GPS error '+code+' recovers controls without saving',async({page,baseURL})=>{
+ const nearby=await openNearby(page,baseURL,code);
+ const gps=nearby.locator('[data-p40-gps-search]');
+ await gps.click();
+ await nearby.locator('[data-gps-once]').click();
+ await expect(nearby.getByText('המיקום או שירות המקומות אינם זמינים כעת. אפשר לבחור אזור ידנית.',{exact:true})).toBeVisible();
+ await expect(gps).toBeEnabled();
+ expect(await page.evaluate(()=>qaGps)).toEqual({calls:1,watch:0});
+ expect((await ownerTrip(page,qaTrip)).savedPlaces).toEqual([]);
+});
 
-test('Controlled empty and failed Overpass searches recover without saving',async({page})=>{await seed(page,'light');await page.route(/overpass.*\/api\/interpreter/,route=>route.fulfill({json:{elements:[]}}));await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await page.locator('[data-nearby-category-chip="restaurants"]').first().click();await page.locator('[data-nearby-execute-search]').click();await expect(page.locator('[data-nearby-status]')).toContainText('לא נמצאו');await expect(page.locator('[data-nearby-status]')).toHaveAttribute('data-state','empty');await expect(page.locator('[data-nearby-execute-search]')).toBeEnabled();await page.route(/overpass.*\/api\/interpreter/,route=>route.abort());await page.locator('[data-nearby-execute-search]').click();await expect(page.locator('[data-nearby-status]')).toContainText(/לא נמצאו|לא הצלחנו|לא היה זמין/);await expect(page.locator('[data-nearby-execute-search]')).toBeEnabled();expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces.length)).toBe(0);});
+test('Consent denial makes no GPS call and secure-context failure remains actionable',async({page,baseURL})=>{
+ const nearby=await openNearby(page,baseURL,0);
+ const gps=nearby.locator('[data-p40-gps-search]');
+ await gps.click();await nearby.locator('[data-gps-deny]').click();
+ await expect(gps).toBeEnabled();
+ expect(await page.evaluate(()=>qaGps.calls)).toBe(0);
+ await page.evaluate(()=>Object.defineProperty(window,'isSecureContext',{value:false}));
+ await gps.click();
+ await expect(nearby.getByText(/אתר מאובטח/)).toBeVisible();
+ await expect(gps).toBeEnabled();
+ await expect(nearby.locator('[data-p40-provider-search]')).toBeEnabled();
+ expect(await page.evaluate(()=>qaGps)).toEqual({calls:0,watch:0});
+});
+
+test('Controlled empty and failed Overpass searches recover without saving',async({page,baseURL})=>{
+ let requestCount=0;
+ const nearby=await openNearby(page,baseURL,0,route=>{
+  requestCount++;
+  return requestCount===1?route.fulfill({json:{elements:[]}}):route.abort();
+ });
+ const gps=nearby.locator('[data-p40-gps-search]');
+ await gps.click();await nearby.locator('[data-gps-once]').click();
+ await expect(nearby.getByText('לא נמצאו מקומות מתאימים באזור הנוכחי.',{exact:true})).toBeVisible();
+ await expect(gps).toBeEnabled();
+ await page.unroute('https://overpass-api.de/api/interpreter');
+ await page.route(/overpass.*\/api\/interpreter/,route=>route.abort());
+ await gps.click();await nearby.locator('[data-gps-once]').click();
+ await expect(nearby.getByText('המיקום או שירות המקומות אינם זמינים כעת. אפשר לבחור אזור ידנית.',{exact:true})).toBeVisible();
+ await expect(gps).toBeEnabled();
+ expect((await ownerTrip(page,qaTrip)).savedPlaces).toEqual([]);
+});
 test('Controlled manual-selection handler preserves a point when reverse geocoding fails',async({page})=>{await seed(page,'light');await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await page.locator('[data-nearby-map-button]').evaluate(button=>button.click());await page.waitForFunction(()=>document.querySelector('[data-nearby-places]')._travelMateMap);await page.evaluate(()=>document.querySelector('[data-nearby-places]')._travelMateMap.handlers.click({lngLat:{lat:32.102,lng:34.802}}));await expect(page.locator('[data-nearby-manual-name]')).toBeVisible();await page.locator('[data-nearby-manual-name]').fill('Controlled manual point');await page.locator('[data-nearby-map-detail] .nearby-save-primary').click();await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces[0]?.name)).toBe('Controlled manual point');});
-for(const cached of [false,true])test('Controlled currency provider failure '+(cached?'uses labelled stale cache':'shows unavailable and preserves identity conversion'),async({page})=>{await seed(page,'light');await page.addInitScript(cached=>{const key='travelmate-eur-rates:EUR';if(cached){const value=JSON.parse(localStorage.getItem(key));value.savedAt=Date.now()-86400000;localStorage.setItem(key,JSON.stringify(value));}else localStorage.removeItem(key);},cached);await page.route(/open.er-api|exchangerate-api|frankfurter/,route=>route.abort());await page.goto('/trip/custom/index.html?id=recovery-qa&view=budget');const card=page.locator('[data-currency-converter]');await card.locator('[data-converter-from]').selectOption('EUR');await card.locator('[data-converter-to]').selectOption('ILS');if(cached){await expect(card.locator('[data-converter-source]')).toContainText('שער שמור מהמכשיר');await expect(card.locator('[data-converter-result]')).toContainText('372');}else{await expect(card.locator('[data-converter-result]')).toContainText('אין שער זמין');await card.locator('[data-converter-to]').selectOption('EUR');await expect(card.locator('[data-converter-result]')).toContainText('100');}expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].budget)).toBe(1000);});
+for(const cached of [false,true])test('Controlled currency provider failure '+(cached?'uses labelled stale cache':'shows unavailable and preserves identity conversion'),async({page,baseURL})=>{
+ const stale={...fresh,date:'2026-10-01'};
+ await openOwned(page,baseURL,{trip:qaTrip,view:'budget',quote:cached?stale:undefined});
+ const converter=await openConverter(page);
+ await budgetField(converter,'fxAmount').fill('100');
+ await changeConversion(converter,'EUR','ILS');
+ const result=converter.locator('output');
+ if(cached){
+  await expect(converter.getByText(/אומדן משער ישן מ־7 ימים.*Deterministic QA cache/)).toBeVisible();
+  await expect(result).toContainText('372');
+ }else{
+  await expect(result).toHaveAttribute('data-quote-state','unavailable');
+  await expect(result).toContainText('ממתין לשער מאומת');
+  await changeConversion(converter,'EUR','EUR');
+  await expect(result).toContainText('100');
+ }
+ expect((await ownerTrip(page,qaTrip)).budget).toBe(1000);
+});
 
 test('Controlled SDK-load failure keeps local Settings usable without unhandled rejection',async({page})=>{await seed(page,'light');await page.route('**/supabase.min.js',route=>route.abort());const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.goto('/trip/custom/index.html?id=recovery-qa&view=overview');await page.evaluate(()=>TravelMateFeatures.load('account'));await expect(page.locator('[data-security-status]')).toContainText('אינו זמין');await page.evaluate(()=>TravelMateSettings.open());await page.locator('[data-theme-choice="dark"]').click();expect(await page.evaluate(()=>localStorage.getItem('travelmate-theme'))).toBe('dark');await page.evaluate(()=>TravelMateSettings.close());expect(errors).toEqual([]);});
 
-for(const unlimited of [false,true])test('Unavailable rates keep raw expenses and mark summaries pending '+(unlimited?'unlimited':'limited'),async({page})=>{await seed(page,'light');await page.addInitScript(unlimited=>{localStorage.removeItem('travelmate-eur-rates:EUR');const trips=JSON.parse(localStorage.getItem('travelmate-trips'));trips[0].budgetUnlimited=unlimited;localStorage.setItem('travelmate-trips',JSON.stringify(trips));},unlimited);await page.route(/open.er-api|exchangerate-api|frankfurter/,route=>route.abort());await page.goto('/trip/custom/index.html?id=recovery-qa&view=budget');await page.locator('[data-expense-toggle]').click();const form=page.locator('[data-receipt-form]');await form.locator('[name=amount]').fill('100');await form.locator('[name=currency]').selectOption('ILS');await form.locator('[name=note]').fill('Raw pending QA expense');await form.locator('button[type=submit]').click();await expect(page.locator('[data-budget-smart-summary]')).toContainText('ממתין לשער');await expect(page.locator('[data-budget-chart-summary]')).toContainText('ממתינים לשער');await expect(page.locator('[data-expense-records]')).toContainText('100');await expect(page.locator('[data-expense-summary] strong')).toHaveText('ממתין לשער');await page.goto('/trip/custom/index.html?id=recovery-qa&view=overview');await expect(page.locator('[data-overview-budget-meta]')).toContainText('יתעדכן לאחר טעינת שער');if(!unlimited)await expect(page.locator('[data-overview-budget-title]')).toHaveText('יתרה ממתינה לשער');const stored=await page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0]);expect(stored.expenses[0].amount).toBe(100);expect(stored.expenses[0].currency).toBe('ILS');expect(stored.budget).toBe(1000);});
+for(const unlimited of [false,true])test('Unavailable rates keep raw expenses and mark summaries pending '+(unlimited?'unlimited':'limited'),async({page,baseURL})=>{
+ const trip={...qaTrip,budgetUnlimited:unlimited,budgetSpecified:!unlimited};
+ await openOwned(page,baseURL,{trip,view:'budget'});
+ await enterExpense(page,{amount:100,currency:'ILS',note:'Raw pending QA expense'});
+ await expect(page.locator('[data-b15-spent]')).toContainText('ממתין לשער');
+ await page.locator('[data-b15-action="list"]').click();
+ const list=page.locator('.b40[data-wave-screen="70"]');
+ await expect(list.locator('.b70-total')).toContainText('ממתין לשער');
+ await expect(list.getByRole('region',{name:'רשימת הוצאות'})).toContainText('100');
+ await expect(list.getByRole('region',{name:'רשימת הוצאות'})).toContainText('Raw pending QA expense');
+ await page.goto(tripRoute(trip,'overview'),{waitUntil:'domcontentloaded'});
+ await expect(page.locator('[data-overview-budget-meta]')).toContainText('יתעדכן לאחר טעינת שער');
+ if(!unlimited)await expect(page.locator('[data-overview-budget-title]')).toHaveText('יתרה ממתינה לשער');
+ const saved=await ownerTrip(page,trip);
+ expect(saved.expenses[0]).toMatchObject({amount:100,currency:'ILS'});
+ expect(saved.budget).toBe(1000);
+});

@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const {openOwned,tripRoute,ownerTrip,budgetField,enterExpense,openConverter}=require('./tm98-v121-fixtures.cjs');
 
 function localDateKey(offset) {
   const date = new Date();
@@ -57,50 +58,33 @@ for (const viewport of [
   test.describe(viewport.name, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-    test('Budget supports unlimited mode and a local expense lifecycle', async ({ page }) => {
-      await seed(page);
-      const pageErrors = [];
-      page.on('pageerror', error => pageErrors.push(String(error)));
-
-      await page.goto('/trip/custom/index.html?id=qa-core&view=budget', { waitUntil: 'domcontentloaded' });
-      await expect(page.locator('body')).toHaveAttribute('data-trip-view', 'budget');
-      await expect(page.locator('[data-budget-smart-summary]')).toBeVisible();
-      await expect(page.locator('[data-currency-converter]')).toBeVisible();
-      await expect(page.locator('[data-expense-workspace]')).toBeVisible();
-
-      const budgetForm = page.locator('[data-total-budget-form]');
-      await expect(budgetForm).toHaveCount(1);
-      if (await budgetForm.isHidden()) await page.locator('.budget-settings-toggle').click();
-      await expect(budgetForm).toBeVisible();
-
-      await budgetForm.locator('input[name="budgetMode"][value="unlimited"]').evaluate(input => {
-        input.checked = true;
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      await expect(budgetForm.locator('input[name="total"]')).toBeDisabled();
-      await budgetForm.locator('button[type="submit"]').click();
-
-      await expect.poll(async () => page.evaluate(() => {
-        const trips = JSON.parse(localStorage.getItem('travelmate-trips') || '[]');
-        return Boolean(trips[0] && trips[0].budgetUnlimited);
-      })).toBeTruthy();
-
-      await page.locator('[data-expense-toggle]').click();
-      const expenseForm = page.locator('[data-receipt-form]');
-      await expect(expenseForm).toBeVisible();
-      await expenseForm.locator('input[name="amount"]').fill('42');
-      await expenseForm.locator('input[name="note"]').fill('QA Coffee');
-      await expenseForm.locator('select[name="currency"]').selectOption('EUR');
-      await expenseForm.locator('button[type="submit"]').click();
-
-      await expect(page.locator('[data-expense-records]')).toContainText('QA Coffee');
-      await expect.poll(async () => page.evaluate(() => {
-        const trips = JSON.parse(localStorage.getItem('travelmate-trips') || '[]');
-        return trips[0] && Array.isArray(trips[0].expenses) && trips[0].expenses.some(item => item.note === 'QA Coffee' && Number(item.amount) === 42);
-      })).toBeTruthy();
-
+    test('Budget supports unlimited mode and a local expense lifecycle',async({page,context,baseURL})=>{
+      const owned={...trip,id:'qa-core-budget',ownerId:'core-budget-A',start:'2026-10-12',end:'2026-10-16',
+        budgetCurrency:'EUR',budgetSpecified:true};
+      const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+      await openOwned(page,baseURL,{trip:owned,view:'budget'});
+      await expect(page.locator('[data-b15-spent]')).toBeVisible();
+      const converter=await openConverter(page);
+      await expect(converter.locator('output')).toBeVisible();
+      await page.goto(tripRoute(owned,'budget'),{waitUntil:'domcontentloaded'});
+      await page.getByRole('button',{name:'אפשרויות תקציב',exact:true}).click();
+      const form=page.locator('.b40 form').filter({has:page.locator('[data-b40-field="budgetMode"]')});
+      await expect(form).toBeVisible();
+      await budgetField(form,'budgetMode').selectOption('unlimited');
+      await expect(budgetField(form,'budgetAmount')).toBeDisabled();
+      await context.setOffline(true);
+      await form.getByRole('button',{name:'שמירת התקציב',exact:true}).click();
+      await expect.poll(async()=>(await ownerTrip(page,owned)).budgetUnlimited).toBe(true);
+      await enterExpense(page,{amount:42,currency:'EUR',note:'QA Coffee'});
+      await expect.poll(async()=>(await ownerTrip(page,owned)).expenses).toEqual([
+        expect.objectContaining({note:'QA Coffee',amount:42,currency:'EUR'})]);
+      expect((await ownerTrip(page,owned)).budget).toBe(1000);
+      await context.setOffline(false);
+      await page.reload({waitUntil:'domcontentloaded'});
+      await page.locator('[data-b15-action="list"]').click();
+      await expect(page.getByRole('region',{name:'רשימת הוצאות'})).toContainText('QA Coffee');
       expect(await noHorizontalOverflow(page)).toBeTruthy();
-      expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+      expect(errors).toEqual([]);
     });
 
     test('Documents loads its vault shell and category filtering without authentication', async ({ page }) => {

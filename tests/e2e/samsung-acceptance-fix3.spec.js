@@ -1,5 +1,6 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');
+const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
 test.use({serviceWorkers:'block'});
 test.beforeEach(async({page})=>{await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());});
 const fixture=fs.readFileSync('trip/custom/index.html','utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
@@ -25,15 +26,55 @@ async function notifications(page,shared=true){
   };
  },shared);await page.addScriptTag({url:'/assets/trip-change-notifications.js'});await expect.poll(()=>page.evaluate(()=>typeof qa.auth)).toBe('function');
 }
-for(const width of [360,390,430])for(const height of [844,568])test(`notification real chrome toggle and close ${width}x${height}`,async({page})=>{
- await page.setViewportSize({width,height});await notifications(page);
- const bell=page.locator('.trip-notification-mobile'),panel=page.locator('.trip-notification-panel');
- await expect(bell).toBeVisible();await bell.click();await expect(panel).toBeVisible();
- const geo=await page.locator('[data-trip-notification-close]').evaluate(el=>{const r=el.getBoundingClientRect(),h=document.querySelector('.mobile-header').getBoundingClientRect();return{width:r.width,height:r.height,top:r.top,headerBottom:h.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
- expect(geo.width).toBeGreaterThanOrEqual(44);expect(geo.height).toBeGreaterThanOrEqual(44);expect(geo.top).toBeGreaterThanOrEqual(geo.headerBottom);expect(geo.hit).toBe(true);
- await bell.click();await expect(panel).toBeHidden();await bell.click();await expect(panel).toBeVisible();
- await page.evaluate(()=>dispatchEvent(new Event('travelmate:sync-restored')));await expect.poll(()=>page.evaluate(()=>qa.reads)).toBeGreaterThanOrEqual(3);await expect(panel).toBeVisible();
- await page.locator('[data-trip-notification-close]').click();await expect(panel).toBeHidden();await bell.click();await expect(panel).toBeVisible();
+for(const width of [360,390,430])for(const height of [844,568])
+test('notification real chrome toggle and close '+width+'x'+height,async({page,baseURL})=>{
+ await page.setViewportSize({width,height});
+ const trip={id:'fix3-notifications',ownerId:'fix3-QA-A',city:'Rome QA',country:'Italy',start:'2026-10-10',end:'2026-10-12',
+   days:3,planInitialized:true,activities:[],savedPlaces:[],expenses:[]};
+ await seedOwnedTrip(page,{origin:baseURL,trip,foreign:{...trip,ownerId:'fix3-QA-B'},
+   instant:'2026-10-10T09:00:00Z',notificationMemberId:'fix3-QA-editor'});
+ await page.addInitScript(()=>{
+  document.addEventListener('DOMContentLoaded',()=>{
+   document.documentElement.dataset.nativeShell='android';
+   document.documentElement.style.setProperty('--safe-area-inset-top','32px');
+   document.documentElement.style.setProperty('--safe-area-inset-bottom','48px');
+  });
+ });
+ await page.goto('/trip/custom/index.html?'+new URLSearchParams({id:trip.id,owner:trip.ownerId,view:'plan'}),{waitUntil:'domcontentloaded'});
+ await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentUserId())).toBe(trip.ownerId);
+ const header=page.locator('#plan .v121-plan-native .v121-plan-heading');
+ const bell=header.locator('.trip-notification-mobile'),panel=page.locator('.trip-notification-panel[data-wave-screen="49"]');
+ const close=panel.locator('[data-trip-notification-close]');
+ await expect(bell).toBeVisible();
+ await bell.click();
+ await expect(panel).toBeVisible();
+ await expect(close).toBeFocused();
+ await close.click({trial:true});
+ const geo=await close.evaluate(el=>{
+  const r=el.getBoundingClientRect();
+  return {width:r.width,height:r.height,top:r.top,bottom:r.bottom,viewport:innerHeight,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ expect(geo.width).toBeGreaterThanOrEqual(44);
+ expect(geo.height).toBeGreaterThanOrEqual(44);
+ expect(geo.top).toBeGreaterThanOrEqual(32);
+ expect(geo.bottom).toBeLessThanOrEqual(geo.viewport-48);
+ expect(geo.hit).toBe(true);
+ await page.keyboard.press('Escape');
+ await expect(panel).toBeHidden();
+ await expect(bell).toBeFocused();
+ await bell.click();
+ await expect(panel).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>tm98NotificationReadCount())).toBeGreaterThanOrEqual(3);
+ const reads=await page.evaluate(()=>tm98NotificationReadCount());
+ await page.evaluate(()=>dispatchEvent(new Event('travelmate:sync-restored')));
+ await expect.poll(()=>page.evaluate(()=>tm98NotificationReadCount())).toBeGreaterThan(reads);
+ await expect(panel).toBeVisible();
+ await close.click();
+ await expect(panel).toBeHidden();
+ await expect(bell).toBeFocused();
+ await bell.click();
+ await expect(panel).toBeVisible();
  await page.screenshot({path:test.info().outputPath('notification-chrome.png')});
 });
 test('zero has no badge DOM; exact count, account/logout and reconnect isolate state',async({page,context})=>{

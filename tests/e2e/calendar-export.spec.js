@@ -60,12 +60,19 @@ function storedTrip(page){
   return page.evaluate(owner=>localStorage.getItem('travelmate-trips-user:'+owner),calendarOwner);
 }
 
+async function touchTarget(control){
+  // The live owner projection may replace the row between the visibility and geometry checks.
+  // Measure a real visible node and keep both original 44 px thresholds.
+  await expect.poll(async()=>{
+    const box=await control.boundingBox();
+    return box?Math.min(box.width,box.height):0;
+  }).toBeGreaterThanOrEqual(44);
+}
+
 async function openNativeDetails(page){
   const trigger=page.locator('#plan [data-wave-activity-id="exact"] [data-wave-activity-open]');
   await expect(trigger).toBeVisible();
-  const box=await trigger.boundingBox();
-  expect(box.height).toBeGreaterThanOrEqual(44);
-  expect(box.width).toBeGreaterThanOrEqual(44);
+  await touchTarget(trigger);
   await trigger.focus();
   await page.keyboard.press('Enter');
   return trigger;
@@ -102,9 +109,7 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
       expect(await page.evaluate(()=>window.__calendarOpened)).toEqual([]);
       expect(requests).toEqual([]);
       for(const button of [icsButton,google]){
-        const box=await button.boundingBox();
-        expect(box.width).toBeGreaterThanOrEqual(44);
-        expect(box.height).toBeGreaterThanOrEqual(44);
+        await touchTarget(button);
       }
       for(let index=0;index<5;index++){
         await page.keyboard.press('Tab');

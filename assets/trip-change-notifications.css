@@ -70,6 +70,14 @@ body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {
   border:0;border-radius:0;direction:rtl;background:#eef6fc;color:#193c5b;
   animation:tm-notification-center-enter 160ms ease-out both;
 }
+/* The native WebView can provide explicit system-bar insets. */
+html[data-native-shell] body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {
+  top:var(--tm-safe-top,0px);
+  right:var(--tm-safe-right,0px);
+  bottom:calc(78px + var(--tm-safe-bottom,0px));
+  left:var(--tm-safe-left,0px);
+  width:min(calc(100% - var(--tm-safe-left,0px) - var(--tm-safe-right,0px)),480px);
+}
 body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header {
   min-height:136px;padding:8px 12px 12px;display:grid;justify-content:stretch;align-content:start;
   grid-template-columns:minmax(0,1fr) 44px;grid-template-rows:44px auto;gap:5px 0;
