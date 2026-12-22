@@ -37,11 +37,12 @@ test('shared shell '+width+' '+theme+' bottom '+bottom,async({page,baseURL})=>{
  const geometry=await header.evaluate(node=>({
    header:node.getBoundingClientRect().toJSON(),
    body:node.nextElementSibling.getBoundingClientRect().toJSON(),
-   tail:Number.parseFloat(getComputedStyle(node.closest('main')).paddingBottom)
+   tail:Number.parseFloat(getComputedStyle(node.closest('main')).paddingBottom)+
+     Number.parseFloat(getComputedStyle(node.closest('.v121-plan-native')).marginBottom)
  }));
  expect(geometry.header.top).toBeGreaterThanOrEqual(top);
  expect(geometry.body.top).toBeGreaterThanOrEqual(geometry.header.bottom-1);
- expect(geometry.tail).toBeGreaterThanOrEqual(72);
+ expect(geometry.tail).toBeGreaterThanOrEqual(72+bottom);
  const dockBox=await dock.boundingBox();
  expect(dockBox.y+dockBox.height).toBeLessThanOrEqual(height-bottom+1);
  const profile=header.locator('[data-trip-profile-avatar]');
@@ -57,6 +58,7 @@ test('shared shell '+width+' '+theme+' bottom '+bottom,async({page,baseURL})=>{
  const drawer=page.locator('.workspace>.sidebar');
  await expect(drawer).toBeVisible();
  await expect(openMenu).toHaveAttribute('aria-expanded','true');
+ expect(await drawer.evaluate(node=>node.contains(document.activeElement))).toBe(true);
  await expect.poll(async()=>Math.round((await drawer.boundingBox()).x)).toBeGreaterThanOrEqual(0);
  const box=await drawer.boundingBox();
  expect(box.y).toBeGreaterThanOrEqual(top);
