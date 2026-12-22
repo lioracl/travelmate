@@ -37,11 +37,12 @@ test('native header avatar '+width+' '+theme,async({page,baseURL})=>{
  for(const r of rects){expect(r.y,r.name).toBeGreaterThanOrEqual(32);expect(r.x,r.name).toBeGreaterThanOrEqual(0);expect(r.right,r.name).toBeLessThanOrEqual(width);expect(r.width,r.name).toBeGreaterThanOrEqual(44);}
  for(let i=0;i<rects.length;i++)for(let j=i+1;j<rects.length;j++){
   const a=rects[i],b=rects[j];
-  expect(a.right<=b.x+1||b.right<=a.x+1||a.bottom<=b.y+1||b.bottom<=a.y+1,a.name+' overlaps '+b.name).toBe(true);
+  expect(a.right<=b.x+1||b.right<=a.x+1||a.bottom<=b.y||b.bottom<=a.y,a.name+' overlaps '+b.name).toBe(true);
  }
  const panel=page.locator('.trip-notification-panel');
  await bell.click();await expect(panel).toBeVisible();
- await bell.click();await expect(panel).toBeHidden();
+ await page.keyboard.press('Escape');await expect(panel).toBeHidden();
+ await expect(bell).toBeFocused();
  await bell.click();
  await panel.locator('[data-trip-notification-close]').click();
  await expect(panel).toBeHidden();
