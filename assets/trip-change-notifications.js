@@ -771,14 +771,12 @@
   });
 
   root.addEventListener('online', function () {
-    syncOfflineNotice();
     if (!state.activated || !state.session) return;
     refreshAndSubscribe(true);
   });
-  root.addEventListener('offline', function () {
-    if (state.session) reconcileLease();
-    syncOfflineNotice();
-  });
+  root.addEventListener('offline', function () { if (state.session) reconcileLease(); });
+  root.addEventListener('online', syncOfflineNotice);
+  root.addEventListener('offline', syncOfflineNotice);
   root.addEventListener('focus', function () { if (state.session) refreshAndSubscribe(true); });
   root.addEventListener('travelmate:sync-restored', function () { if (state.session) refreshAndSubscribe(true); });
   document.addEventListener('visibilitychange', function () {

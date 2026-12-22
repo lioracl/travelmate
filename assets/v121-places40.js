@@ -7,6 +7,7 @@
   var disposed = false, accountRetired = false, renderVersion = 0, overlay = false, lastEntry = null, query = '', category = 'all', savedMode = 'all', sortOrder = 'original', radius = 250;
   var mapZoom = 1, mapLabels = true, mapSelection = null, mapCategories = new Set(), mapResults = false;
   var placementOrigin = '11', placementOpenerKey = null, placementAdmission = null, savedDetailOpener = null, providerDetail = null, releaseHeader = null;
+  var calendarView=null, calendarRows=null;
   var draftPicker = null, placeViewVersion=0, planFreeTime=null, cancelProviderSearch=null, homeNearby=null, homeNearbyChecking=false;
   function matchesHomeNearbyOrigin(previous, hint) {
     if (!previous || !hint || previous.key !== hint.source) return false;
@@ -326,7 +327,7 @@
   }
   function openProviderDetails(scope, place, results, trigger) {
     var navigator = window.TravelMateHistory, owner = root;
-    var detail = {place:place}, opener = trigger, scrollTop;
+    var detail = {place:place,locationSearch:results.locationSearch===true}, opener = trigger, scrollTop;
     var term = query.trim().toLocaleLowerCase(), kind = category, distance = radius;
     function current() {
       return !disposed && root === owner && owner.isConnected && !owner.inert &&
@@ -350,7 +351,7 @@
         providerDetail = null;
         screen = '56';
         placeViewVersion++;
-        render(results);
+        render(detail.locationSearch && (detail.locationExpired || navigator.onLine===false) ? null : results);
         var row = Array.from(root.querySelectorAll('[data-p40-provider-id]'))
           .find(node => node.dataset.p40ProviderId === place.sourceId);
         opener = row?.querySelector('[data-p40-provider-details]');
@@ -796,7 +797,7 @@
       trigger.removeAttribute('aria-busy');
     }
   }
-  function itemTools(container, c, p) {
+  function itemTools(container, c, p, signal) {
     if(!c || draftPicker || !uniquePlace(c,p.id))return;
     var state=relationship(c.trip,p), activityId=state.activity?.id;
     var getPlace=()=>{
@@ -812,7 +813,7 @@
     var api=window.TravelMateActivityPresentation;
     if(state.scheduled && !state.protected && api?.calendarRecord && api.singleCalendarControl){
       const displayed=api.calendarRecord(state.activity?'activity':'place',c.trip.id,state.scheduled);
-      var exportControl=api.singleCalendarControl(container,getPlace,itemGuard(c),displayed);
+      var exportControl=api.singleCalendarControl(container,getPlace,itemGuard(c),displayed,signal);
       if(exportControl)exportControl.dataset.p40Key='ics:'+p.id;
     }
     var isLegacy=Boolean(api?.legacyScheduledPlace?.(c.trip,p.id));
@@ -878,7 +879,7 @@
     return true;
   }
   function rowsFor(c) { return places(c).filter(function(p){return (screen === '12' || matchesCategory(p)) && (!query.trim() || [p.name,p.address,p.description,label(p)].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) && (screen !== '12' || savedMode === 'all' || (savedMode === 'scheduled')===Boolean(relationship(c.trip,p).scheduled));}); }
-  function row(p,c) {
+  function row(p,c,signal) {
     var state=relationship(c.trip,p), scheduled=state.scheduled, ambiguous=!uniquePlace(c,p.id);
     var article = el('article','p40-place'); article.dataset.p40PlaceId = String(p.id);
     var rendered = JSON.stringify(p);
@@ -913,7 +914,7 @@
       placementButton.disabled=ambiguous || state.protected;
       placementButton.setAttribute('aria-label',placementLabel+': '+p.name);
       article.append(placementButton);
-      itemTools(article,c,p);
+      itemTools(article,c,p,signal);
     }
     return article;
   }
@@ -921,10 +922,14 @@
     if (!root) return;
     var c = context(); if (identity && !same(identity,c)) { dispose(); return; }
     updateDemoMap();
-    var list = root.querySelector('[data-p40-results]'); if (!list) return; list.replaceChildren();
+    var list = root.querySelector('[data-p40-results]');
+    if (!list) return;
+    calendarRows?.abort();
+    calendarRows=new AbortController();
+    list.replaceChildren();
     var items = rowsFor(c); if(sortOrder==='name')items.sort(function(a,b){return a.name.localeCompare(b.name,'he');});
     if(screen==='10'&&!mapResults)items=items.slice(0,1);
-    items.forEach(function(p){list.append(row(p,c));});
+    items.forEach(function(p){list.append(row(p,c,calendarRows.signal));});
     if (!items.length) { var empty = el('div','p40-empty'); empty.append(icon('location-dot'),el('h2','',places(c).length ? 'לא נמצאו מקומות מתאימים' : 'עדיין אין מקומות להצגה'),el('p','',c ? 'מוצגים רק מקומות שנשמרו בטיול. חיפוש חדש ברשת אינו זמין בתצוגה זו.' : 'נתוני הטיול אינם זמינים כעת. לא מוצגים נתונים לדוגמה.')); list.append(empty); }
     var count = root.querySelector('[data-p40-count]'); if (count) count.textContent = items.length+' מקומות שמורים';
   }
@@ -1099,7 +1104,7 @@
         var batch=useLocation ?
           await interactive(request.signal,resultCurrent,async function(service,admitted){
             var response=await service.lookupCurrentArea(section,onlineStatus,kind,distance,request.signal,admitted);
-            return response && {...response,loadGuidance:()=>window.TravelMateFeatures.ensurePlanHours()};
+            return response && {...response,locationSearch:true,loadGuidance:()=>window.TravelMateFeatures.ensurePlanHours()};
           },true) :
           await read(scope.trip,kind,distance,request.signal,resultCurrent);
         if (!resultCurrent()) return;
@@ -1176,7 +1181,7 @@
     section.append(cancel,onlineStatus,results);
     body.append(section);
     if (restoredResults) {
-      var {resultCurrent}=startResultScope();
+      var {resultCurrent}=startResultScope(undefined,restoredResults.locationSearch===true);
       showProviderRows(restoredResults,resultCurrent);
     }
   }
@@ -1317,7 +1322,7 @@
     return control;
   }
 
-  function details(body,c) {
+  function details(body,c,signal) {
     var fromProvider = Boolean(providerDetail);
     var p = fromProvider ? providerDetail.place : uniquePlace(c,selectedId);
     if (!p) { body.append(header('המקום אינו זמין','ייתכן שהמקום הוסר מהטיול')); return; }
@@ -1327,7 +1332,7 @@
       var providerActions=el('div','p40-tools');
       providerActions.append(providerDetailSave(c,p));body.append(providerActions);
     } else {
-      var actions = el('div','p40-tools'); var link=relationship(c.trip,p); var save = button('הסרה מהמקומות השמורים',function(control){changeSavedRow(c,p,true,control);},'p40-button','heart'); save.disabled=link.protected || !window.TravelMateTripStore?.updateTrip; save.setAttribute('aria-pressed','true'); var placementButton=button('הוספה לתוכנית',function(node){void openPlacement(c,p.id,node,'11');},'p40-button','calendar-plus'); placementButton.dataset.p40PlacePlacement=''; placementButton.dataset.p40Key='place-placement:'+p.id; var directionsButton=button('ניווט',function(node){open('53',node,p.id);},'p40-button','route');directionsButton.dataset.p40Directions=''; placementButton.disabled=link.protected; actions.append(save,directionsButton,placementButton); itemTools(actions,c,p); body.append(actions);
+      var actions = el('div','p40-tools'); var link=relationship(c.trip,p); var save = button('הסרה מהמקומות השמורים',function(control){changeSavedRow(c,p,true,control);},'p40-button','heart'); save.disabled=link.protected || !window.TravelMateTripStore?.updateTrip; save.setAttribute('aria-pressed','true'); var placementButton=button('הוספה לתוכנית',function(node){void openPlacement(c,p.id,node,'11');},'p40-button','calendar-plus'); placementButton.dataset.p40PlacePlacement=''; placementButton.dataset.p40Key='place-placement:'+p.id; var directionsButton=button('ניווט',function(node){open('53',node,p.id);},'p40-button','route');directionsButton.dataset.p40Directions=''; placementButton.disabled=link.protected; actions.append(save,directionsButton,placementButton); itemTools(actions,c,p,signal); body.append(actions);
     }
     var about = el('section','p40-card'); about.append(el('h2','','על המקום'),el('p','',p.description || (fromProvider ? 'המקור לא מסר תיאור למקום.' : 'לא נשמר תיאור למקום.')),el('p','p40-address',p.address || (fromProvider ? 'המקור לא מסר כתובת.' : 'כתובת לא נשמרה'))); body.append(about);
     var sources = el('section','p40-card');
@@ -1845,11 +1850,14 @@
     watchPlacesOwner(); if(disposed)return;
     if(releaseHeader){releaseHeader();releaseHeader=null;}
     cancelProviderSearch?.();
+    calendarView?.abort();
+    calendarRows?.abort();
+    calendarView=new AbortController();
     renderVersion += 1; root.replaceChildren(); root.dataset.waveScreen = screen; document.body.dataset.places40Screen=screen;
     var body = el('div','p40-body'); if(screen==='10'&&mapResults){root.dataset.p40MapResults='';document.body.dataset.places40MapResults='';}
     else{delete root.dataset.p40MapResults;delete document.body.dataset.places40MapResults;}
     root.append(body);
-    if (screen === '08') hub(body,c); else if (screen === '09') permission(body); else if (screen === '10') fullMap(body,c); else if (screen === '11') details(body,c); else if (screen === '12') saved(body); else if (screen === '64') filters(body,c); else if (screen === '65') placement(body,c); else if (screen === '60') momentary(body,c); else if (screen === '52') destinationInfo(body,c); else if (screen === '53') directions(body,c); else if (screen === '54') dayTrips(body,c); else if (screen === '55') freeTime(body,c); else chooser(body,c,restoredResults);
+    if (screen === '08') hub(body,c); else if (screen === '09') permission(body); else if (screen === '10') fullMap(body,c); else if (screen === '11') details(body,c,calendarView.signal); else if (screen === '12') saved(body); else if (screen === '64') filters(body,c); else if (screen === '65') placement(body,c); else if (screen === '60') momentary(body,c); else if (screen === '52') destinationInfo(body,c); else if (screen === '53') directions(body,c); else if (screen === '54') dayTrips(body,c); else if (screen === '55') freeTime(body,c); else chooser(body,c,restoredResults);
     var headerSlot=root.querySelector('[data-v121-profile-tools]');
     if (headerSlot && !draftPicker) {
       releaseHeader = mountHeader(headerSlot);
@@ -1862,6 +1870,9 @@
     var status = el('p','p40-status'); status.id = 'p40-status'; status.dataset.p40Status = ''; status.setAttribute('role','status'); status.setAttribute('aria-live','polite'); status.setAttribute('aria-atomic','true'); var sourceSection=body.querySelector('[data-p40-source-section]'); if(sourceSection) {status.classList.add('p40-source-notice');sourceSection.append(status);} else root.append(status); renderResults();
   }
   function restoreOrb() { var orb = document.querySelector('.ai-orb'), host = document.querySelector('[data-v121-orb-host]'); if (orb && host && document.body.dataset.tripView === 'places') host.appendChild(orb); }
+  window.addEventListener('offline',function(){
+    if(providerDetail?.locationSearch)providerDetail.locationExpired=true;
+  });
   function mount() {
     if (disposed || document.body.dataset.tripView !== 'places') return;
     var owner = document.getElementById('places'); if (!owner) return;
@@ -1873,6 +1884,8 @@
   function unmount(restore) {
     releaseAccount?.();
     cancelProviderSearch?.();
+    calendarView?.abort(); calendarView=null;
+    calendarRows?.abort(); calendarRows=null;
     if (draftPicker && draftPicker.editor) draftPicker.editor.inert=draftPicker.inert;
     draftPicker = null;
     var hadOverlay = overlay; overlay = false;

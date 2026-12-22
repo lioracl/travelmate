@@ -983,10 +983,11 @@ else if(detailCurrent(note)){
    id:kind==='place' && id ? JSON.stringify(['place',id]) : id});
  }
  function singleCalendarControl(container, read, isCurrent, original=read(), signal) {
-  let busy = false, prepared = null;
+  let busy = false, prepared = null, googleVersion = 0;
   const feedback=el('small');
   feedback.setAttribute('role','status');
   const expected=JSON.stringify(original);
+  function googleOnline(){return window.navigator?.onLine===true;}
   function currentItem(){
    if(!isCurrent())return false;
    if(JSON.stringify(read())===expected)return true;
@@ -1021,22 +1022,24 @@ else if(detailCurrent(note)){
   }));
   const preview=el('p','v121-activity-share-preview');
   const openGoogle=btn('פתיחה מפורשת ב-Google Calendar',()=>{
-   if(!prepared || navigator.onLine===false || !currentItem() || !openGoogle.isConnected)return;
+   if(!prepared || !googleOnline() || !currentItem() || !openGoogle.isConnected)return;
    window.open(window.TravelMateCalendarExport.googleUrl(prepared),'_blank','noopener,noreferrer');
   });
   function resetGoogle(){
+   googleVersion++;
    prepared=null;
-   preview.remove();
-   openGoogle.remove();
+   if(preview.parentNode)preview.remove();
+   if(openGoogle.parentNode)openGoogle.remove();
   }
   const google=btn('תצוגה מקדימה ב-Google Calendar',()=>{
-   if(navigator.onLine===false){
+   if(!googleOnline()){
     resetGoogle();
     feedback.textContent='Google Calendar אינו זמין ללא רשת.';
     return;
    }
+   const revision=googleVersion;
    void exportItem(google,event=>{
-    if(navigator.onLine===false)return;
+    if(revision!==googleVersion || !googleOnline())return;
     prepared=event;
     preview.textContent=[event.title,event.start,event.end,event.location].filter(Boolean).join(' · ');
     google.after(preview,openGoogle);
@@ -1051,7 +1054,7 @@ else if(detailCurrent(note)){
     !['flexible','free','window','time-window','time_window'].includes(initial.scheduleMode))));
   function syncGoogleAvailability(){
    resetGoogle();
-   google.disabled=control.disabled || navigator.onLine===false;
+   google.disabled=control.disabled || !googleOnline();
    if(google.disabled && !control.disabled)feedback.textContent='Google Calendar אינו זמין ללא רשת.';
   }
   if(signal){
