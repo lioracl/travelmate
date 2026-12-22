@@ -45,7 +45,10 @@ async function protectContext(context, product) {
 const test = base.extend({
   tm98Product:[async ({},use)=>{ await use(captureProduct()); },{scope:'worker'}],
   browser:[async ({playwright},use)=>{
-    const browser = await playwright.chromium.launch({chromiumSandbox:true});
+    const browser = await playwright.chromium.launch({
+      chromiumSandbox:true,
+      ...(process.env.TM98_HOSTED_CI === '1' ? {channel:'chrome'} : {})
+    });
     try {
       const session = await browser.newBrowserCDPSession();
       try {
