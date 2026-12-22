@@ -29,9 +29,9 @@ async function gpsFixture(page,baseURL,op){
   }});
  },{origin:baseURL,op});
 }
-async function openNearby(page,baseURL,op,response){
+async function openNearby(page,baseURL,op,response,theme){
  await gpsFixture(page,baseURL,op);
- await openOwned(page,baseURL,{trip:qaTrip,view:'places'});
+ await openOwned(page,baseURL,{trip:qaTrip,view:'places',theme});
  await page.route('https://overpass-api.de/api/interpreter',route=>{
   if(typeof response==='function')return response(route);
   return route.abort();
@@ -45,16 +45,71 @@ async function overflow(page){expect(await page.evaluate(()=>document.documentEl
 for(const width of [360,390,430])for(const theme of ['light','dark']){
  test.describe(width+' RTL '+theme,()=>{
  test.use({viewport:{width,height:844}});
- test('Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)',async({page})=>{
- await seed(page,theme);const errors=[];page.on('pageerror',e=>errors.push(String(e)));
- await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await expect(page.locator('[data-nearby-execute-search]')).toBeVisible();expect(await page.evaluate(()=>window.__qaGpsCalls)).toBe(0);
- await page.locator('[data-nearby-mode="gps"]').click();await page.locator('[data-nearby-category-chip="restaurants"]').first().click();
- await page.locator('[data-nearby-execute-search]').click();await page.locator('[data-nearby-execute-search]').click();await expect(page.locator('[data-gps-consent]')).toHaveCount(1);expect(await page.evaluate(()=>window.__qaGpsCalls)).toBe(0);await page.locator('[data-gps-once]').click();
- const result=page.locator('[data-nearby-results] .nearby-result').first();await expect(result).toContainText('בית קפה בדיקה');expect(await page.evaluate(()=>window.__qaGpsCalls)).toBe(1);
- await expect(result.locator('a[href="https://example.invalid/cafe"]')).toHaveAttribute('rel',/noopener/);await expect(result.locator('.google-rating-link')).toHaveAttribute('href',/google/);
- await result.locator('[data-nearby-details]').click();await expect(page.locator('[data-nearby-map-detail]')).toBeVisible();await expect(result).toHaveClass(/is-selected/);await expect(page.locator('.qa-marker.selected')).toHaveCount(1);
- await page.locator('[data-nearby-detail-close]').click();await result.locator('.nearby-save-primary').click();await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces.length)).toBe(1);
- await page.goto('/trip/custom/index.html?id=recovery-qa&view=overview');await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await expect(page.locator('[data-saved-places-shelf]')).toContainText('בית קפה בדיקה');await overflow(page);expect(errors).toEqual([]);
+ test('Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)',async({page,baseURL})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+  await page.addInitScript(origin=>{
+   if(location.origin!==origin)return;
+   window.qaMaps={mounted:0,removed:0};
+   class TestMap{
+    constructor({container}){this.container=container;qaMaps.mounted++;}
+    addControl(){}
+    on(name,fn){if(name==='style.load')queueMicrotask(fn);}
+    getStyle(){return {layers:[]};}
+    remove(){qaMaps.removed++;this.container.replaceChildren();}
+   }
+   class Marker{
+    constructor({element}){this.element=element;}
+    setLngLat(){return this;}
+    addTo(map){map.container.append(this.element);return this;}
+   }
+   window.maplibregl={Map:TestMap,Marker,NavigationControl:class{},AttributionControl:class{},
+     getRTLTextPluginStatus:()=> 'loaded',setRTLTextPlugin(){}};
+  },baseURL);
+  let providerRequests=0;
+  const nearby=await openNearby(page,baseURL,0,route=>{
+   providerRequests++;
+   expect(route.request().method()).toBe('POST');
+   return route.fulfill({json:{elements:[{type:'node',id:123,lat:32.101,lon:34.801,
+    tags:{name:'Deterministic QA Cafe','name:he':'בית קפה בדיקה',amenity:'cafe',website:'https://example.invalid/cafe','addr:street':'רחוב בדיקה'}}]}});
+  },theme);
+  const gps=nearby.locator('[data-p40-gps-search]');
+  const row=nearby.locator('[data-p40-provider-id="osm:node:123"]');
+  expect(await page.evaluate(()=>qaGps.calls)).toBe(0);
+  await gps.click();
+  const consent=nearby.locator('[data-gps-once]');
+  await expect(consent).toHaveCount(1);
+  await expect(consent).toBeFocused();
+  expect(await page.evaluate(()=>qaGps.calls)).toBe(0);
+  await consent.click();
+  await expect(row).toContainText('בית קפה בדיקה');
+  expect(await page.evaluate(()=>qaGps)).toEqual({calls:1,watch:0});
+  expect(providerRequests).toBe(1);
+  await nearby.locator('[data-p40-provider-map-toggle]').click();
+  const marker=nearby.locator('[data-marker-place-id="osm:node:123"]');
+  await expect(marker).toBeVisible();
+  await marker.press('Enter');
+  const details=page.locator('.p40[data-wave-screen="11"]');
+  await expect(details).toContainText('בית קפה בדיקה');
+  await details.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true}).click();
+  await expect(details.getByRole('link',{name:'אתר המקום',exact:true})).toHaveAttribute('href','https://example.invalid/cafe');
+  await expect(details.getByRole('link',{name:'אתר המקום',exact:true})).toHaveAttribute('rel',/noopener/);
+  expect(await page.evaluate(()=>qaMaps)).toEqual({mounted:1,removed:1});
+  await details.locator('[data-p40-provider-save]').click();
+  await expect.poll(async()=>(await ownerTrip(page,qaTrip)).savedPlaces.length).toBe(1);
+  expect((await ownerTrip(page,qaTrip)).savedPlaces[0].officialUrl).toBe('https://example.invalid/cafe');
+  await page.goBack();
+  await expect(row.locator('[data-p40-provider-details]')).toBeFocused();
+  await page.goto(tripRoute(qaTrip,'overview'),{waitUntil:'domcontentloaded'});
+  await page.goto(tripRoute(qaTrip,'places'),{waitUntil:'domcontentloaded'});
+  await page.locator('#places .p40 [data-p40-key="screen-12"]:visible').first().click();
+  const saved=page.locator('.p40[data-wave-screen="12"] [data-p40-place-id="osm:node:123"]');
+  await expect(saved).toContainText('בית קפה בדיקה');
+  await saved.getByRole('button',{name:'פרטי בית קפה בדיקה',exact:true}).click();
+  await details.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true}).click();
+  await expect(details.locator('a[href="https://example.invalid/cafe"]')).toHaveAttribute('rel',/noopener/);
+  await overflow(page);expect(errors).toEqual([]);
+  // Keep the historical Google ratings assertion pending a product decision.
+  await expect(details.getByRole('link',{name:'ביקורות באתר המקור',exact:true})).toHaveAttribute('href',/google/);
  });
  test('Budget quick expense, converter direction and persisted summary (deterministic rate cache)',async({page,baseURL})=>{
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));

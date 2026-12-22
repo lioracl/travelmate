@@ -1,6 +1,7 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');
 const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
+const {openOwned,ownerTrip}=require('./tm98-v121-fixtures.cjs');
 test.use({serviceWorkers:'block'});
 test.beforeEach(async({page})=>{await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());});
 const fixture=fs.readFileSync('trip/custom/index.html','utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
@@ -86,17 +87,40 @@ test('zero has no badge DOM; exact count, account/logout and reconnect isolate s
  await page.locator('.trip-notification-mobile').evaluate(el=>el.click());await expect(page.locator('.trip-notification-panel')).toBeHidden();
  await page.evaluate(()=>qa.auth('SIGNED_OUT',null));await expect(page.locator('[data-trip-notification-badge]')).toHaveCount(0);
 });
-for(const width of [360,390,430])test(`actual plan activity and saved place labels and one reviews action ${width}`,async({page})=>{
- await page.setViewportSize({width,height:844});await page.addInitScript(()=>{const day=new Date().toLocaleDateString('en-CA');const common={date:day,time:'12:00',duration:60,category:'attraction',address:'QA address',description:'QA description',ratingsUrl:'https://maps.google.com/?q=qa',imageResolutionVersion:3};localStorage.setItem('travelmate-trips',JSON.stringify([{id:'qa-device',country:'Israel',city:'QA',start:day,end:day,days:1,planInitialized:true,activities:[{...common,id:'a1',title:'QA Activity'}],expenses:[],savedPlaces:[{...common,id:'p1',name:'QA Place'}]}]));});
- await page.goto('/trip/custom/index.html?id=qa-device&view=plan');
- for(const selector of ['[data-activity-id="a1"]','[data-saved-place-id="p1"]']){
-  const row=page.locator(selector);await expect(row.locator('[data-plan-details-toggle]')).toBeVisible();await row.locator('[data-plan-details-toggle]').click();
-  await expect(row.getByRole('link',{name:/ציונים וביקורות/})).toHaveCount(1);await expect(row).not.toContainText('attraction');
- }
- // A later primary renderer must take precedence over the detail enrichment action.
- await page.locator('[data-activity-id="a1"]').evaluate(row=>{const link=document.createElement('a');link.href='https://maps.google.com/?q=qa';link.className='google-rating-link';link.textContent='ציונים וביקורות';row.querySelector('.activity-copy').appendChild(link);});
- await expect(page.locator('[data-activity-id="a1"] [data-plan-secondary-reviews]')).toHaveCount(0);
- await page.evaluate(()=>document.dispatchEvent(new Event('travelmate:planner-rendered')));
- for(const selector of ['[data-activity-id="a1"]','[data-saved-place-id="p1"]'])await expect(page.locator(selector).getByRole('link',{name:/ציונים וביקורות/,includeHidden:true})).toHaveCount(1);
- expect(await page.evaluate(()=>{const t=JSON.parse(localStorage.getItem('travelmate-trips'))[0];return[t.activities[0].category,t.savedPlaces[0].category];})).toEqual(['attraction','attraction']);
+for(const width of [360,390,430])test('actual plan activity and saved place labels and one reviews action '+width,async({page,baseURL})=>{
+ await page.setViewportSize({width,height:844});
+ const common={date:'2026-10-13',time:'12:00',duration:60,category:'attraction',address:'QA address',description:'QA description',imageResolutionVersion:3};
+ const activityRating='https://maps.google.com/?q=qa-activity';
+ const placeRating='https://maps.google.com/?q=qa-place';
+ const trip={id:'qa-device-owned',ownerId:'fix3-device-QA-A',country:'Israel',city:'QA',start:common.date,end:common.date,
+  days:1,planInitialized:true,activities:[{...common,id:'a1',title:'QA Activity',savedPlaceId:'p1',ratingsUrl:activityRating}],
+  expenses:[],savedPlaces:[{...common,id:'p1',name:'QA Place',linkedActivityId:'a1',ratingsUrl:placeRating}]};
+ await openOwned(page,baseURL,{trip,view:'plan',canonicalRead:true});
+ await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentSessionLease()?.actor)).toBe(trip.ownerId);
+ await expect.poll(async()=>(await ownerTrip(page,trip)).activities[0].ratingsUrl).toBe(activityRating);
+ await expect.poll(()=>page.evaluate(()=>TravelMatePlanner.context()?.trip.activities.find(row=>row.id==='a1')?.ratingsUrl)).toBe(activityRating);
+ await page.locator('#plan .v121-plan-native [data-wave-activity-id="a1"] [data-wave-activity-open]').click();
+ const activity=page.locator('[data-wave-screen="26"]');
+ await expect(activity).toBeVisible();
+ await expect(activity).not.toContainText('attraction');
+ const primary=activity.getByRole('link',{name:/ציונים וביקורות/,includeHidden:true});
+ await expect(primary).toHaveCount(1);
+ await expect(primary).toBeVisible();
+ await expect(primary).toHaveAttribute('href',activityRating);
+ await expect(primary).toHaveAttribute('rel',/noopener/);
+ await page.keyboard.press('Escape');
+ await page.locator('[data-v121-dock]').getByRole('button',{name:'מקומות',exact:true}).click();
+ await page.locator('#places .p40 [data-p40-key="screen-12"]:visible').first().click();
+ await page.locator('[data-p40-place-id="p1"]').getByRole('button',{name:'פרטי QA Place',exact:true}).click();
+ const saved=page.locator('.p40[data-wave-screen="11"]');
+ await expect(saved).toContainText('אטרקציה');
+ await expect(saved).not.toContainText('attraction');
+ await saved.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true}).click();
+ const source=saved.getByRole('link',{name:'ביקורות באתר המקור',exact:true,includeHidden:true});
+ await expect(source).toHaveCount(1);
+ await expect(source).toBeVisible();
+ await expect(source).toHaveAttribute('href',placeRating);
+ await expect(source).toHaveAttribute('rel',/noopener/);
+ const canonical=await ownerTrip(page,trip);
+ expect([canonical.activities[0].category,canonical.savedPlaces[0].category]).toEqual(['attraction','attraction']);
 });

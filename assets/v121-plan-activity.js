@@ -498,6 +498,9 @@
   const place=activity.savedPlaceId!=null?uniquePlanRecord(trip.savedPlaces,activity.savedPlaceId):null;
   return {record:activity,place:place?.linkedActivityId!=null&&String(place.linkedActivityId)===String(id)?place:null};
  }
+ function activityCategory(value,fallback) {
+  return window.TravelMatePlaceLabels?.category(value,fallback) || value || fallback;
+ }
  function contactField(pair,...keys) {
   for(const record of [pair?.record,pair?.place]){
    for(const key of keys){
@@ -697,7 +700,7 @@
   var item=rowFocusScopes.get(trigger)?.open ? selectedPlanRecord(trigger,c,id) : uniquePlanRecord(c.trip.activities,id);
   if(!item||!belongsToPlan(item,c.trip))return;
   const fromDay = rowFocusScopes.get(trigger)?.day, openedDate = item.date;
-  var body=shell('26',item.title,c.trip,trigger),hero=photo(item.image),a=active;if(hero)active.root.querySelector('header').style.backgroundImage='linear-gradient(0deg,#17335bc9,#17335b19),'+hero;var meta=el('div','v121-activity-meta');[['calendar-days',item.date||'מועד לא הוזן'],['clock',item.time||'שעה לא הוזנה'],['location-dot',item.locationName||'מיקום לא הוזן']].forEach(pair=>{var n=el('span','',pair[1]);n.prepend(icon(pair[0]));meta.append(n);});body.append(meta);active.returnActivityId=id;var card=el('article','v121-activity-card');card.append(el('h2','','על הפעילות'),el('p','',item.description||'לא נוסף תיאור לפעילות זו'),el('small','',(item.category||'')+' · '+(item.date||'')));var tools=el('div','v121-activity-tools');var status=el('p');status.setAttribute('role','status');status.hidden=true;
+  var body=shell('26',item.title,c.trip,trigger),hero=photo(item.image),a=active;if(hero)active.root.querySelector('header').style.backgroundImage='linear-gradient(0deg,#17335bc9,#17335b19),'+hero;var meta=el('div','v121-activity-meta');[['calendar-days',item.date||'מועד לא הוזן'],['clock',item.time||'שעה לא הוזנה'],['location-dot',item.locationName||'מיקום לא הוזן']].forEach(pair=>{var n=el('span','',pair[1]);n.prepend(icon(pair[0]));meta.append(n);});body.append(meta);active.returnActivityId=id;var card=el('article','v121-activity-card');card.append(el('h2','','על הפעילות'),el('p','',item.description||'לא נוסף תיאור לפעילות זו'),el('small','',activityCategory(item.category,'')+' · '+(item.date||'')));var tools=el('div','v121-activity-tools');var status=el('p');status.setAttribute('role','status');status.hidden=true;
   function destination() {
    var scope=context();
    if(!current(c)||!scope)return null;
@@ -737,7 +740,7 @@
     ? calendarRecord('activity',latest.id,row) : null;
   },()=>live(a,tools),calendarRecord('activity',c.trip.id,item),a.controller.signal);
   const facts=el('dl','v121-activity-facts'), route=routeInfo(c.trip,item);
-  appendPlanFact(facts,'tag','סוג הפעילות',item.category||'לא הוזן');
+  appendPlanFact(facts,'tag','סוג הפעילות',activityCategory(item.category,'לא הוזן'));
   appendPlanFact(facts,'hourglass-half','משך מתוכנן',item.duration?item.duration+' דקות':'לא הוזן');
   appendPlanFact(facts,'route','אופן הגעה',route.mode+' · '+route.duration+(route.from?' · מ־'+route.from:''));
   appendPlanFact(facts,'location-dot','כתובת',item.address||destination()?.address||'לא נשמרה כתובת');
@@ -2006,7 +2009,7 @@ else if(detailCurrent(note)){
    };
    appendPlanPhoto(open,c,explicit||linkedImage(photoTrip),item.title||'הפעילות',explicit?linkedImage:null);
    var copy=el('span','v121-plan-copy');var route=routeInfo(trip,item);copy.append(el('strong','',item.title),
-    activityLine('location-dot',item.locationName||item.category||'פעילות'),
+    activityLine('location-dot',item.locationName||activityCategory(item.category,'פעילות')),
     activityLine('clock',Number(item.duration||0)+' דק׳ · '+(item.scheduleMode==='fixed'?'זמן קבוע':'זמן גמיש')));
    var routeLine=activityLine('route',route.mode+' · '+route.duration);routeLine.className='v121-plan-route';copy.append(routeLine);
    var stateText={done:'הושלמה',current:'בעיצומה',next:'הפעילות הבאה',scheduled:'בהמשך התוכנית'};
@@ -2021,7 +2024,7 @@ else if(detailCurrent(note)){
     const timing=el('div','v121-plan-timing');
     timing.append(el('strong','',item.time));
     const copy=el('span','v121-plan-copy');
-    copy.append(el('strong','',item.name),activityLine('location-dot',item.address||item.category||'מקום שמור'));
+    copy.append(el('strong','',item.name),activityLine('location-dot',item.address||activityCategory(item.category,'מקום שמור')));
     addSavedPlaceContacts(copy,c,String(item.id),root);
     const card=el('span','v121-plan-open');
     const photoPlace=photoTrip && legacyScheduledPlace(photoTrip,item.id,dates);

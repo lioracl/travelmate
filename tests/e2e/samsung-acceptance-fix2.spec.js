@@ -117,7 +117,19 @@ test('planned saved place has one canonical ratings action after detail expansio
  const trip={id:'qa-fix2-ratings',ownerId:'fix2-QA-A',country:'Israel',city:'QA',start:'2026-10-13',end:'2026-10-13',days:1,
   planInitialized:true,activities:[],expenses:[],savedPlaces:[
    {id:'p1',name:'QA Museum',category:'attraction',description:'QA description',date:'2026-10-13',time:'12:00',ratingsUrl:'https://maps.google.com/?q=qa',imageResolutionVersion:3}]};
- await openOwned(page,baseURL,{trip,view:'places'});
+ await openOwned(page,baseURL,{trip,view:'plan',canonicalRead:true});
+ await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentSessionLease()?.actor)).toBe(trip.ownerId);
+ const planned=page.locator('#plan .v121-plan-native [data-wave-saved-place-id="p1"]');
+ await expect(planned).toContainText('אטרקציה');
+ const disclosure=planned.locator('details');
+ await expect(disclosure).toBeVisible();
+ await disclosure.locator('summary').press('Enter');
+ await expect(disclosure).toHaveAttribute('open','');
+ const planLink=planned.getByRole('link',{name:'ציונים וביקורות',exact:true,includeHidden:true});
+ await expect(planLink).toHaveCount(1);
+ await expect(planLink).toBeVisible();
+ await expect(planLink).toHaveAttribute('href','https://maps.google.com/?q=qa');
+ await page.locator('[data-v121-dock]').getByRole('button',{name:'מקומות',exact:true}).click();
  await page.locator('#places .p40 [data-p40-key="screen-12"]:visible').first().click();
  const row=page.locator('.p40[data-wave-screen="12"] [data-p40-place-id="p1"]');
  await row.getByRole('button',{name:'פרטי QA Museum',exact:true}).click();
@@ -132,7 +144,7 @@ test('planned saved place has one canonical ratings action after detail expansio
  await expect(ratings).toHaveAttribute('href','https://maps.google.com/?q=qa');
  await expect(ratings).toHaveAttribute('rel','noopener noreferrer');
  expect((await ownerTrip(page,trip)).savedPlaces[0].category).toBe('attraction');
- await page.goBack();
+ await details.getByRole('button',{name:'חזרה למקומות השמורים',exact:true}).click();
  await expect(row.getByRole('button',{name:'פרטי QA Museum',exact:true})).toBeFocused();
  await page.locator('[data-v121-dock]').getByRole('button',{name:'תוכנית',exact:true}).click();
  const back=page.locator('#plan .v121-plan-heading').getByRole('button',{name:'חזרה לסקירת הטיול',exact:true});
