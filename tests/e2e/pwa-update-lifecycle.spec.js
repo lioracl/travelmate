@@ -43,9 +43,15 @@ for(const legacy of [false,true])test((legacy?'actual Preview migration':'future
   await context.setOffline(true);await page.close();const offline=await context.newPage();await offline.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A');await expect.poll(()=>offline.evaluate(()=>window.TravelMateWebBuild?.sha)).toBe(B);
   for(const view of ['overview','plan','budget','places','documents']){await offline.goto(origin+'/trip/custom/?id=pwa-trip&owner=account-A&view='+view);await expect(offline.locator('#'+view)).toBeVisible();if(view==='plan')await expect(offline.locator('[data-activity-id="a1"]')).toContainText('פעילות בדיקה');expect(await offline.evaluate(()=>TravelMateWebBuild.sha)).toBe(B);}
   await offline.evaluate(()=>{localStorage.setItem('pwa-account-proof',JSON.stringify({user:'account-B'}));});await offline.reload();
-  await expect.poll(()=>offline.evaluate(()=>window.TravelMateCloud?.currentUserId())).toBe('account-B');
-  expect(await offline.evaluate(()=>TravelMateTripStore.getTrip('pwa-trip','account-B'))).toBeNull();
-  expect(await offline.evaluate(()=>TravelMateTripStore.getTrip('pwa-trip','account-A'))).toBeNull();
+  await expect.poll(()=>offline.evaluate(async()=>{
+   if(window.TravelMateCloud?.currentUserId()!=='account-B' || !window.TravelMateTripStore) return false;
+   if(TravelMateTripStore.getTrip('pwa-trip','account-B')!==null ||
+      TravelMateTripStore.getTrip('pwa-trip','account-A')!==null ||
+      document.querySelector('[data-activity-id="a1"]')) return false;
+   if(location.pathname==='/' || location.pathname==='/index.html') return true;
+   return location.pathname==='/trip/custom/' && Boolean(window.travelMateTripReady) &&
+      await window.travelMateTripReady===null;
+  })).toBe(true);
   await info.attach('build-proof',{body:JSON.stringify({A,B,offlineViews:['overview','plan','budget','places','documents'],dataPreserved:true,APK:false}),contentType:'application/json'});
  }finally{await new Promise(resolve=>server.close(resolve));fs.rmSync(temp,{recursive:true,force:true});}
 });

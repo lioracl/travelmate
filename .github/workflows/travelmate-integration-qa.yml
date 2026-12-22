@@ -98,6 +98,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TM98_CI_SHA }}
+          # Only shard 1 contains the exact historical Preview migration case.
+          fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -117,6 +119,9 @@ jobs:
           mapfile -t filters < qa-evidence/files.txt
           TM98_EVENT_FILE=qa-evidence/plan.ndjson timeout --kill-after=10s 60s node node_modules/playwright/cli.js test --list --retries=0 --forbid-only --reporter=./tools/qa/tm98-ci-reporter.cjs "${filters[@]}"
           node tools/qa/tm98-ci-evidence.cjs verify "$SHARD" qa-evidence/plan.ndjson
+          if [[ "$SHARD" == 1 ]]; then
+            git rev-parse --verify '7edd763b9132fac91b3287aaa593d2f107e4dbe6^{commit}' > qa-evidence/preview-history.txt
+          fi
       - name: Run selected browser files
         env:
           TM98_EVENT_FILE: qa-evidence/browser.ndjson

@@ -36,19 +36,43 @@ async function deliverAfterAccountSwitch(page) {
  await page.exposeBinding('reportQaVoiceAccountFence', (_source, result) => { observation = result; });
  await page.evaluate(() => {
   const qa = window.qaVoice, callback = qa.listeners.voiceEvent, sessionId = qa.session;
+  const previousGeneration = window.TravelMateCloud.currentIdentityGeneration();
   if (typeof callback !== 'function' || !sessionId) throw Error('NO_OLD_VOICE_SESSION');
-  function accountChanged() {
+  function accountChanged(event) {
    const actor = window.TravelMateCloud.currentUserId();
-   if (actor !== 'B') return;
-   window.removeEventListener('travelmate:account-context-changed', accountChanged);
-   callback({type:'stt-result', value:'מאוחר', sessionId});
+   if (actor !== 'B' || event.detail?.userId !== actor) return;
+   window.removeEventListener('travelmate:ai-account-context-changed', accountChanged);
+   const panel = document.querySelector('.ai-panel');
+   const draft = panel.querySelector('textarea');
+   const chat = panel.querySelector('[data-ai-chat]');
+   const text = 'מאוחר';
+   const canceled = qa.calls.some(call => call.name === 'cancel' && call.sessionId === sessionId);
+   const generationRetired = window.TravelMateCloud.currentIdentityGeneration() !== previousGeneration;
+   const before = {draft:draft.value, chat:chat.textContent};
+   callback({type:'stt-result', value:text, sessionId});
    callback({type:'stt-end', sessionId});
-   void window.reportQaVoiceAccountFence({actor, delivered:true, requests:qa.requests.length});
+   // The assistant writes the message and enters processing before it awaits
+   // session admission. A task boundary also lets the local SDK promises settle.
+   const channel = new MessageChannel();
+   channel.port1.onmessage = () => {
+    channel.port1.close(); channel.port2.close();
+    void window.reportQaVoiceAccountFence({
+     actor, delivered:true, canceled, generationRetired,
+     draftUnchanged:draft.value===before.draft && !draft.value.includes(text),
+     chatUnchanged:chat.textContent===before.chat && !chat.textContent.includes(text),
+     phase:window.TravelMateVoice.getSnapshot().phase,
+     requests:qa.requests.length
+    });
+   };
+   channel.port2.postMessage(null);
   }
-  window.addEventListener('travelmate:account-context-changed', accountChanged);
+  window.addEventListener('travelmate:ai-account-context-changed', accountChanged);
   window.tm98VoiceAuth.switchToB();
  });
- await expect.poll(() => observation).toEqual({actor:'B', delivered:true, requests:0});
+ await expect.poll(() => observation).toEqual({
+  actor:'B', delivered:true, canceled:true, generationRetired:true,
+  draftUnchanged:true, chatUnchanged:true, phase:'idle', requests:0
+ });
 }
 for(const action of ['cancel','close','viewchange','account','background'])test('native stale dictation after '+action+' cannot send',async({page})=>{await boot(page);await page.locator('[data-ai-voice]').click();await emit(page,'stt-result','ישן');if(action==='cancel')await page.locator('[data-voice-stop]').click();if(action==='close')await page.locator('[data-ai-close]').click();if(action==='viewchange')await page.evaluate(()=>dispatchEvent(new CustomEvent('travelmate:viewchange')));if(action==='account'){await deliverAfterAccountSwitch(page);return;}if(action==='background')await page.evaluate(()=>{qaVoice.stale=qaVoice.listeners.voiceEvent;qaVoice.listeners.voiceLifecycle();});await emit(page,'stt-result','מאוחר');await emit(page,'stt-end');await count(page,0)});
 test('empty dictation and manual send during listening never cause duplicate request',async({page})=>{await boot(page);await page.locator('[data-ai-voice]').click();await emit(page,'stt-result','  ');await emit(page,'stt-end');await count(page,0);await page.locator('[data-ai-voice]').click();await emit(page,'stt-result','להקליד ולשלוח');await page.evaluate(()=>qaVoice.pending=true);await page.locator('[data-ai-send]').click();await count(page,1);await emit(page,'stt-end');await count(page,1);await expect(page.locator('[data-ai-send]')).toBeDisabled();await page.evaluate(()=>qaVoice.resolve({data:{answer:'done'},error:null}));await expect(page.locator('[data-ai-send]')).toBeEnabled()});

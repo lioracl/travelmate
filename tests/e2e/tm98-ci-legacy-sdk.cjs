@@ -8,7 +8,7 @@ async function seedLocalSdk(page, configuration) {
     const params = new URLSearchParams(location.search);
     const id = params.get('id');
     if (pwaOrigin) {
-      if (location.origin !== pwaOrigin || !(location.pathname === '/' && id === null ||
+      if (location.origin !== pwaOrigin || !((location.pathname === '/' || location.pathname === '/index.html') && id === null ||
           location.pathname === '/trip/custom/' && id === 'pwa-trip' && params.get('owner') === 'account-A')) return;
       const account = JSON.parse(localStorage.getItem('pwa-account-proof') || 'null');
       if (account !== null && !['account-A', 'account-B'].includes(account.user)) throw Error('PWA_FIXTURE_ACTOR');
