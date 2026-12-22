@@ -575,7 +575,8 @@
  function stopPlanContactExpiry() {
   planContactStops.splice(0).forEach(stop=>stop());
  }
- function addSavedPlaceContacts(copy,scope,id,root) {
+ const savedContactScopes=new WeakMap();
+ function addSavedPlaceContacts(copy,scope,id,root,previous) {
   const disclosure=el('details'),summary=el('summary','','פרטי המקום השמור');
   summary.style.minHeight='44px';
   summary.style.alignContent='center';
@@ -593,6 +594,18 @@
    const latest=contactTrip(scope), currentPlace=latest&&legacyScheduledPlace(latest,id);
    return currentPlace?.date===selectedDate?{record:currentPlace}:null;
   });
+  const prior=savedContactScopes.get(previous);
+  if(prior && prior.day===selectedDate && prior.route===location.href && current(prior.scope) &&
+     prior.scope.trip.ownerId===scope.trip.ownerId && !active){
+   disclosure.open=previous.open;
+   if(previous.querySelector('summary')===document.activeElement){
+    queueMicrotask(()=>{
+     if(disclosure.isConnected && current(scope) && !active && !root.closest('[inert],[hidden]') &&
+        document.activeElement===document.body)summary.focus({preventScroll:true});
+    });
+   }
+  }
+  savedContactScopes.set(disclosure,{scope,day:selectedDate,route:location.href});
   disclosure.append(summary,facts);
   copy.append(disclosure);
   planContactStops.push(watchContactExpiry(scope,()=>{disclosure.remove();}));
@@ -2025,7 +2038,8 @@ else if(detailCurrent(note)){
     timing.append(el('strong','',item.time));
     const copy=el('span','v121-plan-copy');
     copy.append(el('strong','',item.name),activityLine('location-dot',item.address||activityCategory(item.category,'מקום שמור')));
-    addSavedPlaceContacts(copy,c,String(item.id),root);
+    const previous=old && savedPlanTarget(old,String(item.id),true)?.querySelector('details');
+    addSavedPlaceContacts(copy,c,String(item.id),root,previous);
     const card=el('span','v121-plan-open');
     const photoPlace=photoTrip && legacyScheduledPlace(photoTrip,item.id,dates);
     appendPlanPhoto(card,c,photoPlace && belongsToPlan(photoPlace,photoTrip) && planPhotoUrl(photoPlace.image),item.name);

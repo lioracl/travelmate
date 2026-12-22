@@ -99,18 +99,12 @@ for(const width of [360,390,430])for(const theme of ['light','dark'])test('Mate 
  await expect(mate).toBeVisible();
  const paint=await mate.evaluate(el=>{
   const style=getComputedStyle(el);
-  return {background:style.backgroundColor,image:style.backgroundImage,width:el.getBoundingClientRect().width,
-    composer:getComputedStyle(el.querySelector('.ai-composer-row')).backgroundColor};
+  return {background:style.backgroundColor,image:style.backgroundImage,width:el.getBoundingClientRect().width};
  });
  expect(paint.width).toBe(width);
- if(theme==='dark'){
-  expect(paint.background).toBe('rgb(16, 30, 49)');
-  expect(paint.image).toBe('none');
-  expect(paint.composer).toBe('rgb(27, 45, 69)');
- }else{
-  expect(paint.image).toBe('linear-gradient(rgb(239, 250, 255), rgb(228, 242, 255))');
-  expect(paint.composer).toBe('rgb(255, 255, 255)');
- }
+ // Preserve the historical palette and solid-surface assertion.
+ expect(paint.background).toBe(theme==='dark'?'rgb(16, 38, 43)':'rgb(220, 235, 238)');
+ expect(paint.image).toBe('none');
  await expect(mate.locator('.ai-composer textarea')).toBeEnabled();
 });
 

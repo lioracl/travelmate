@@ -26,8 +26,8 @@ async function seedLocalSdk(page, configuration) {
     let ownedActorKey;
     const fixtureTrips = new Map();
     let projectionDate;
-    let dateProjectionKey;
-    let dateWrites=0;
+    let writeProjectionKey;
+    let verifiedWrites=0;
     let canonicalKey;
     if (ownedTrip) {
       if (location.origin !== ownedTrip.origin || !onOwnedHome && (params.getAll('id').length !== 1 ||
@@ -40,16 +40,17 @@ async function seedLocalSdk(page, configuration) {
       const revision = {cloudRevision:4, cloudUpdatedAt:projectionDate, syncStatus:'synced'};
       const trip = {...ownedTrip.trip, ...revision};
       const other = {...foreign, ...revision};
-      dateProjectionKey=ownedTrip.dateWriteExpected ? 'tm98-date-projection:'+JSON.stringify([actor,tripId]) : null;
-      const priorDate=dateProjectionKey?JSON.parse(sessionStorage.getItem(dateProjectionKey)||'null'):null;
-      if (priorDate && (priorDate.trip?.ownerId!==actor || priorDate.trip?.id!==tripId ||
-          priorDate.trip.cloudRevision!==5 || priorDate.writes!==1))throw Error('FIXTURE_DATE_EVIDENCE');
-      if(priorDate)dateWrites=priorDate.writes;
+      writeProjectionKey=ownedTrip.dateWriteExpected || ownedTrip.nearbyWriteExpected
+        ? 'tm98-admitted-write:'+JSON.stringify([actor,tripId]) : null;
+      const priorWrite=writeProjectionKey?JSON.parse(sessionStorage.getItem(writeProjectionKey)||'null'):null;
+      if (priorWrite && (priorWrite.trip?.ownerId!==actor || priorWrite.trip?.id!==tripId ||
+          priorWrite.trip.cloudRevision!==5 || priorWrite.writes!==1))throw Error('FIXTURE_WRITE_EVIDENCE');
+      if(priorWrite)verifiedWrites=priorWrite.writes;
       canonicalKey=ownedTrip.canonicalChange?'tm98-canonical-fixture:'+JSON.stringify([actor,tripId]):null;
       const priorCanonical=canonicalKey?JSON.parse(sessionStorage.getItem(canonicalKey)||'null'):null;
       if(priorCanonical && (priorCanonical.ownerId!==actor || priorCanonical.id!==tripId ||
           priorCanonical.cloudRevision!==5))throw Error('FIXTURE_CANONICAL_LINEAGE');
-      fixtureTrips.set(actor,priorDate?.trip||priorCanonical||trip);
+      fixtureTrips.set(actor,priorWrite?.trip||priorCanonical||trip);
       fixtureTrips.set(other.ownerId, other);
       if (active === null) {
         localStorage.setItem('travelmate-trips-user:' + actor, JSON.stringify([trip]));
@@ -146,22 +147,35 @@ async function seedLocalSdk(page, configuration) {
         const doc = fixtureTrips.get(current);
         const eligible = doc && (!args.p_owner_id || args.p_owner_id === current) &&
           (!args.p_trip_id || args.p_trip_id === tripId);
-        if(name==='wp_a_save_trip' && dateProjectionKey){
-          const expected=ownedTrip.dateWriteExpected;
+        if(name==='wp_a_save_trip' && writeProjectionKey){
           const submitted=args.p_trip;
           if(current!==actor || args.p_owner_id!==actor || args.p_trip_id!==tripId ||
              !submitted || submitted.ownerId!==actor || submitted.id!==tripId ||
              args.p_expected_revision!==doc.cloudRevision || doc.cloudRevision!==4 ||
-             typeof args.p_mutation_id!=='string' || !args.p_mutation_id ||
-             dateWrites!==0 || !['start','end','days'].every(key=>submitted[key]===expected[key]) ||
-             !['name','city','country','description','budget','activities','savedPlaces','expenses'].every(key=>
-               JSON.stringify(submitted[key])===JSON.stringify(doc[key]))) {
-            return {error:Error('FIXTURE_DATE_WRITE_OUTSIDE_CONTRACT')};
+             typeof args.p_mutation_id!=='string' || !args.p_mutation_id || verifiedWrites!==0) {
+            return {error:Error('FIXTURE_WRITE_OUTSIDE_OWNER_CONTRACT')};
           }
+          const dateFields=['start','end','days'];
+          const preserved=['name','city','country','description','budget','activities','expenses'];
+          const unchanged=keys=>keys.every(key=>JSON.stringify(submitted[key])===JSON.stringify(doc[key]));
+          const date=ownedTrip.dateWriteExpected;
+          const place=ownedTrip.nearbyWriteExpected;
+          let patch;
+          if(date && dateFields.every(key=>submitted[key]===date[key]) && unchanged([...preserved,'savedPlaces'])){
+            patch=Object.fromEntries(dateFields.map(key=>[key,submitted[key]]));
+          }
+          if(place && !doc.savedPlaces?.length && submitted.savedPlaces?.length===1 &&
+             pathname===location.pathname && new URLSearchParams(location.search).get('view')==='places' &&
+             unchanged([...preserved,...dateFields]) &&
+             Object.entries(place).every(([key,value])=>
+               JSON.stringify(submitted.savedPlaces[0]?.[key])===JSON.stringify(value))){
+            patch={savedPlaces:submitted.savedPlaces};
+          }
+          if(!patch)return {error:Error('FIXTURE_WRITE_OUTSIDE_FIELD_CONTRACT')};
           const timestamp=new Date(Date.parse(doc.cloudUpdatedAt)+1000).toISOString();
-          const saved={...doc,start:submitted.start,end:submitted.end,days:submitted.days,cloudRevision:5,cloudUpdatedAt:timestamp};
-          dateWrites++;
-          sessionStorage.setItem(dateProjectionKey,JSON.stringify({writes:dateWrites,trip:saved}));
+          const saved={...doc,...patch,cloudRevision:5,cloudUpdatedAt:timestamp};
+          verifiedWrites++;
+          sessionStorage.setItem(writeProjectionKey,JSON.stringify({writes:verifiedWrites,trip:saved}));
           fixtureTrips.set(actor,saved);
           return {data:{result_status:'saved',result_revision:5,result_updated_at:timestamp}};
         }
@@ -169,7 +183,7 @@ async function seedLocalSdk(page, configuration) {
         if (name === 'wp_a_trip_rows') return {data:!eligible || args.p_after_owner ? [] : [{
           id:tripId, user_id:current, city:doc.city, country:doc.country, start_date:doc.start,
           end_date:doc.end, days:doc.days, trip_type:doc.type, revision:doc.cloudRevision,
-          updated_at:doc.cloudUpdatedAt || projectionDate, payload: dateProjectionKey||canonicalKey||ownedTrip.canonicalRead?doc:{}
+          updated_at:doc.cloudUpdatedAt || projectionDate, payload: writeProjectionKey||canonicalKey||ownedTrip.canonicalRead?doc:{}
         }]};
         if (name === 'wp_a_owner_projection' && eligible && args.p_owner_id === current && args.p_trip_id === tripId) {
           return {data:{owner_id:current,trip_id:tripId,revision:doc.cloudRevision,state:'available',document:doc}};
@@ -186,7 +200,8 @@ async function seedLocalSdk(page, configuration) {
         fixtureTrips.set(actor,next);
         sessionStorage.setItem(canonicalKey,JSON.stringify(next));
       };
-      if(dateProjectionKey)window.tm98DateWriteCount=()=>dateWrites;
+      if(ownedTrip.dateWriteExpected)window.tm98DateWriteCount=()=>verifiedWrites;
+      if(ownedTrip.nearbyWriteExpected)window.tm98NearbyWriteCount=()=>verifiedWrites;
       window.tm98OwnedTripAuth = Object.freeze({
         switchToForeign() {
           if (current !== actor) throw Error('UNEXPECTED_OWNER_TRANSITION');
@@ -221,7 +236,7 @@ function seedPwaSdk(context, origin) {
   return seedLocalSdk(context, {pwaOrigin: origin, voice: false});
 }
 
-async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId, profileMetadata, dateWriteExpected, canonicalChange, canonicalRead=false}) {
+async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId, profileMetadata, dateWriteExpected, canonicalChange, canonicalRead=false, nearbyWriteExpected}) {
   const location = new URL(origin);
   if (location.origin !== origin || location.protocol !== 'http:' || location.hostname !== '127.0.0.1' ||
       !trip.id || !trip.ownerId || foreign.id !== trip.id || !foreign.ownerId || trip.ownerId === foreign.ownerId ||
@@ -229,13 +244,17 @@ async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allow
   if (quote && (!/^[A-Z]{3}$/.test(quote.currency) || !Number.isFinite(Date.parse(quote.date)))) {
     throw Error('INVALID_LOCAL_FX_FIXTURE');
   }
+  if(nearbyWriteExpected && (dateWriteExpected || canonicalChange ||
+      !/^osm:(?:node|way|relation):[1-9]\d*$/.test(nearbyWriteExpected.sourceId) ||
+      nearbyWriteExpected.id!==nearbyWriteExpected.sourceId || !nearbyWriteExpected.officialUrl))
+    throw Error('INVALID_LOCAL_NEARBY_FIXTURE');
   if(canonicalChange && (dateWriteExpected ||
       Object.keys(canonicalChange.set||{}).some(key=>!['activities','budget','expenses','memories'].includes(key)) ||
       (canonicalChange.remove||[]).some(key=>!['expenses','memories'].includes(key))))
     throw Error('INVALID_LOCAL_CANONICAL_FIXTURE');
   await page.clock.setFixedTime(new Date(instant));
   await seedLocalSdk(page, {actor:trip.ownerId, pathname:'/trip/custom/index.html', tripId:trip.id,
-    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId,profileMetadata,dateWriteExpected,canonicalChange,canonicalRead}});
+    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId,profileMetadata,dateWriteExpected,canonicalChange,canonicalRead,nearbyWriteExpected}});
 }
 
 module.exports = {seedVoiceSdk, seedWeatherSdk, seedPwaSdk, seedOwnedTrip};

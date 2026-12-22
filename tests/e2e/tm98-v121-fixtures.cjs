@@ -2,9 +2,9 @@
 const {expect}=require('@playwright/test');
 const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
 
-async function openOwned(page,baseURL,{trip,view,theme='light',quote,instant='2026-10-13T09:00:00Z',foreign,canonicalRead=false}){
+async function openOwned(page,baseURL,{trip,view,theme='light',quote,instant='2026-10-13T09:00:00Z',foreign,canonicalRead=false,nearbyWriteExpected}){
  await page.route('**/*',request=>new URL(request.request().url()).origin===baseURL?request.continue():request.abort());
- await seedOwnedTrip(page,{origin:baseURL,trip,foreign:foreign||{...trip,ownerId:trip.ownerId+'-B',activities:[],savedPlaces:[],expenses:[]},instant,quote,canonicalRead});
+ await seedOwnedTrip(page,{origin:baseURL,trip,foreign:foreign||{...trip,ownerId:trip.ownerId+'-B',activities:[],savedPlaces:[],expenses:[]},instant,quote,canonicalRead,nearbyWriteExpected});
  await page.addInitScript(theme=>localStorage.setItem('travelmate-theme',theme),theme);
  await page.goto(tripRoute(trip,view),{waitUntil:'domcontentloaded'});
  await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentUserId())).toBe(trip.ownerId);

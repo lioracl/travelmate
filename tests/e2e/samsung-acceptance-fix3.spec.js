@@ -98,7 +98,7 @@ for(const width of [360,390,430])test('actual plan activity and saved place labe
  await openOwned(page,baseURL,{trip,view:'plan',canonicalRead:true});
  await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentSessionLease()?.actor)).toBe(trip.ownerId);
  await expect.poll(async()=>(await ownerTrip(page,trip)).activities[0].ratingsUrl).toBe(activityRating);
- await expect.poll(()=>page.evaluate(()=>TravelMatePlanner.context()?.trip.activities.find(row=>row.id==='a1')?.ratingsUrl)).toBe(activityRating);
+ await expect.poll(()=>page.evaluate(()=>window.TravelMatePlanner?.context()?.trip.activities.find(row=>row.id==='a1')?.ratingsUrl)).toBe(activityRating);
  await page.locator('#plan .v121-plan-native [data-wave-activity-id="a1"] [data-wave-activity-open]').click();
  const activity=page.locator('[data-wave-screen="26"]');
  await expect(activity).toBeVisible();

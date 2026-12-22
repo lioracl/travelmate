@@ -29,9 +29,9 @@ async function gpsFixture(page,baseURL,op){
   }});
  },{origin:baseURL,op});
 }
-async function openNearby(page,baseURL,op,response,theme){
+async function openNearby(page,baseURL,op,response,theme,nearbyWriteExpected){
  await gpsFixture(page,baseURL,op);
- await openOwned(page,baseURL,{trip:qaTrip,view:'places',theme});
+ await openOwned(page,baseURL,{trip:qaTrip,view:'places',theme,nearbyWriteExpected});
  await page.route('https://overpass-api.de/api/interpreter',route=>{
   if(typeof response==='function')return response(route);
   return route.abort();
@@ -71,7 +71,9 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
    expect(route.request().method()).toBe('POST');
    return route.fulfill({json:{elements:[{type:'node',id:123,lat:32.101,lon:34.801,
     tags:{name:'Deterministic QA Cafe','name:he':'בית קפה בדיקה',amenity:'cafe',website:'https://example.invalid/cafe','addr:street':'רחוב בדיקה'}}]}});
-  },theme);
+  },theme,{id:'osm:node:123',sourceId:'osm:node:123',source:'OpenStreetMap',name:'בית קפה בדיקה',
+   officialUrl:'https://example.invalid/cafe',sourceUrl:'https://www.openstreetmap.org/node/123',
+   lat:32.101,lon:34.801,category:'food',address:'רחוב בדיקה',providerIds:['osm:node:123']});
   const gps=nearby.locator('[data-p40-gps-search]');
   const row=nearby.locator('[data-p40-provider-id="osm:node:123"]');
   expect(await page.evaluate(()=>qaGps.calls)).toBe(0);
@@ -97,6 +99,8 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   await details.locator('[data-p40-provider-save]').click();
   await expect.poll(async()=>(await ownerTrip(page,qaTrip)).savedPlaces.length).toBe(1);
   expect((await ownerTrip(page,qaTrip)).savedPlaces[0].officialUrl).toBe('https://example.invalid/cafe');
+  await expect.poll(()=>page.evaluate(()=>tm98NearbyWriteCount())).toBe(1);
+  await expect.poll(async()=>(await ownerTrip(page,qaTrip)).cloudRevision).toBe(5);
   await page.goBack();
   await expect(row.locator('[data-p40-provider-details]')).toBeFocused();
   await page.goto(tripRoute(qaTrip,'overview'),{waitUntil:'domcontentloaded'});
@@ -204,7 +208,8 @@ for(const unlimited of [false,true])test('Unavailable rates keep raw expenses an
  await enterExpense(page,{amount:100,currency:'ILS',note:'Raw pending QA expense'});
  await expect(page.locator('[data-b15-spent]')).toContainText('ממתין לשער');
  await page.locator('[data-b15-action="list"]').click();
- const list=page.locator('.b40[data-wave-screen="70"]');
+ const list=page.locator('.b40[data-wave-screen="list"]');
+ await expect(list.getByRole('heading',{name:'הוצאות הטיול',exact:true})).toBeVisible();
  await expect(list.locator('.b70-total')).toContainText('ממתין לשער');
  await expect(list.getByRole('region',{name:'רשימת הוצאות'})).toContainText('100');
  await expect(list.getByRole('region',{name:'רשימת הוצאות'})).toContainText('Raw pending QA expense');

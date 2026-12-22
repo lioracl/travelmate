@@ -78,6 +78,8 @@ test('Flexible, window and fixed activities persist distinct timing semantics',a
  await addActivity(page,{title:'Fixed Tour B',time:'16:30',mode:'fixed',duration:60});
  for(const title of ['Flexible Cafe','Window Market','Fixed Tour A','Fixed Tour B'])await expect(row(page,title)).toBeVisible();
  await expect(row(page,'Flexible Cafe')).toContainText('זמן גמיש');
+ await expect(row(page,'Window Market')).toContainText('חלון זמן');
+ await expect(row(page,'Window Market')).toContainText('12:00–14:00');
  await expect(row(page,'Fixed Tour A')).toContainText('זמן קבוע');
  const daily=await summary(page);
  const conflicts=daily.locator('.v121-day-summary-conflicts');
@@ -96,6 +98,7 @@ test('Flexible, window and fixed activities persist distinct timing semantics',a
  const inferred=await page.evaluate(({id,ownerId,date})=>TravelMateTripContext.dayMode(TravelMateTripStore.getTrip(id,ownerId),date),
    {id:trip.id,ownerId:trip.ownerId,date});
  expect(['balanced','scheduled']).toContain(inferred);
+ await expect(page.locator('#plan .v121-plan-native').getByText(/^(יום מאוזן|יום מתוזמן)$/)).toBeVisible();
  const form=await edit(page,'Window Market');
  await expect(advanced(form).getByRole('button',{name:'חלון זמן',exact:true})).toHaveAttribute('aria-pressed','true');
  await expect(form.locator('[name=timeWindowStart]')).toBeVisible();
@@ -129,18 +132,22 @@ test('Day Mode can override and restore automatic inference',async({page,baseURL
  await openPlan(page,baseURL);
  await addActivity(page,{title:'Flexible Walk',time:'10:30',mode:'flexible',duration:60});
  const select=page.locator('#plan [data-wave-plan-day-mode]');
+ const badge=label=>page.locator('#plan .v121-plan-native .v121-plan-day-mode').getByText(label,{exact:true});
  const inferred=()=>page.evaluate(({id,ownerId,date})=>TravelMateTripContext.dayMode(TravelMateTripStore.getTrip(id,ownerId),date),{id:trip.id,ownerId:trip.ownerId,date});
  await expect(select).toBeVisible();
  await expect(select).toHaveValue('auto');
  expect(await inferred()).toBe('flexible');
+ await expect(badge('יום גמיש')).toBeVisible();
  await select.selectOption('scheduled');
  await expect.poll(async()=>(await ownerTrip(page,trip)).dayModes?.[date]).toBe('scheduled');
  await expect(select).toHaveValue('scheduled');
  expect(await inferred()).toBe('scheduled');
+ await expect(badge('יום מתוזמן')).toBeVisible();
  await select.selectOption('auto');
  await expect.poll(async()=>Object.hasOwn((await ownerTrip(page,trip)).dayModes||{},date)).toBe(false);
  await expect(select).toHaveValue('auto');
  expect(await inferred()).toBe('flexible');
+ await expect(badge('יום גמיש')).toBeVisible();
  expect(errors).toEqual([]);
 });
 
@@ -156,6 +163,10 @@ test('Travel Time warns about an estimated transition risk without creating a ha
  const transition=()=>page.evaluate(({id,ownerId,date})=>TravelMateTripContext.transitionAssessmentsForDate(TravelMateTripStore.getTrip(id,ownerId),date)['activity:fixed-b'],
   {id:doc.id,ownerId:doc.ownerId,date});
  expect(await transition()).toMatchObject({risk:true,bufferMinutes:10});
+ const advisory=row(page,'Tour B').getByText(/הערכת מעבר/);
+ await expect(advisory).toBeVisible();
+ await expect(advisory).toContainText('חסרות');
+ await expect(page.locator('#plan .v121-plan-native').getByText('סיכון מעבר · 1',{exact:true})).toBeVisible();
  await page.locator('#plan .v121-plan-menu summary').click();
  await page.locator('#plan [data-wave-plan-smart]').click();
  const smart=page.locator('[data-wave-screen="28"]');
@@ -168,6 +179,7 @@ test('Travel Time warns about an estimated transition risk without creating a ha
  await buffer.selectOption('30');
  await save(form);
  expect(await transition()).toMatchObject({risk:true,bufferMinutes:30});
+ await expect(advisory).toContainText('30');
  expect(errors).toEqual([]);
 });
 
