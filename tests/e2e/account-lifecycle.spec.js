@@ -594,7 +594,14 @@ test('the complete custom trip page reloads for B and exits on sign-out', async 
     window.__travelMateSupabaseClient = { auth: {
       getSession: async () => ({ data: { session: session() } }),
       onAuthStateChange: fn => { callbacks.push(fn); fn('INITIAL_SESSION', session()); return {}; },
-      signOut: async () => { qaActualEmit(null); return { error: null }; },
+      signOut: async ({ scope } = {}) => {
+        const previous = user;
+        qaActualEmit(null);
+        sessionStorage.setItem('tm98-actual-signout', JSON.stringify({
+          previous, scope, sessionCleared: session() === null
+        }));
+        return { error: null };
+      },
       mfa: { getAuthenticatorAssuranceLevel: async () => ({ data: { currentLevel: 'aal1', nextLevel: 'aal1' } }) }
     } };
   });
@@ -617,7 +624,32 @@ test('the complete custom trip page reloads for B and exits on sign-out', async 
   expect(documentB).not.toBe(documentA);
   await expect(page.locator('.hero')).not.toContainText('City A');
   expect(await page.evaluate(() => TravelMateTripStore.getTrips().map(item => item.ownerId))).toEqual(['B']);
-  await page.evaluate(async () => { await TravelMateCloud.signOut(); });
-  await expect(page).toHaveURL(url => url.origin === 'http://127.0.0.1:47876' && url.pathname === '/index.html');
+  const isHome = url => url.origin === 'http://127.0.0.1:47876' && url.pathname === '/index.html';
+  const logoutErrors = [];
+  page.on('pageerror', error => logoutErrors.push(error.message));
+  await Promise.all([
+    page.waitForURL(isHome, { waitUntil: 'domcontentloaded' }),
+    page.evaluate(() => {
+      // Return from evaluation before the account event can retire this document.
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = async () => {
+        port1.close();
+        port2.close();
+        const result = await TravelMateCloud.signOut();
+        if (result?.error) throw result.error;
+      };
+      port2.postMessage(null);
+    })
+  ]);
+  await expect(page).toHaveURL(isHome);
+  await waitForAccountProjection(page, null);
+  expect(await page.evaluate(() => TravelMateCloud.getSession())).toBeNull();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('travelmate-trips')))).toEqual([]);
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('tm98-actual-signout'))))
+    .toEqual({ previous: 'B', scope: 'local', sessionCleared: true });
+  const homeDocument = await page.evaluate(() => qaDocumentId);
+  expect(typeof homeDocument).toBe('string');
+  expect(homeDocument).not.toBe(documentB);
+  await expect(page.locator('body')).not.toContainText(/PRIVATE (MEMORY|EXPENSE) [AB]/);
+  expect(logoutErrors).toEqual([]);
 });
