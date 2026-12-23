@@ -42,7 +42,16 @@ function render(){
  if(f!==null&&f>=45)signals.push('<span><i class="fa-regular fa-hourglass-half" aria-hidden="true"></i>'+Math.round(f)+' דקות פנויות</span>');
  if(expenses.length)signals.push('<a href="#budget"><i class="fa-solid fa-wallet" aria-hidden="true"></i>'+expenses.length+' הוצאות היום</a>');
  var rec=s?'<div class="today-brief__suggestion"><span><small>הצעה אחת של Mate</small><strong>'+e(s.title)+'</strong>'+(s.reason?'<small>'+e(s.reason)+'</small>':'')+'</span><a href="'+e(s.href)+'">'+e(s.label)+'</a></div>':'';
- b.innerHTML='<header><div><small>'+e(p.small)+'</small><h2 id="today-brief-title">'+e(p.title)+'</h2></div><button class="today-brief__check" type="button" data-readiness-open aria-haspopup="dialog"><i class="fa-solid fa-list-check" aria-hidden="true"></i><span>בדיקת מוכנות</span></button></header>'+(signals.length?'<div class="today-brief__signals">'+signals.join('')+'</div>':'')+rec
+ // Keep the dialog's opener mounted so a refresh cannot break focus restoration.
+ var header=b.firstElementChild;
+ if(!header){
+  b.innerHTML='<header><div><small></small><h2 id="today-brief-title"></h2></div><button class="today-brief__check" type="button" data-readiness-open aria-haspopup="dialog"><i class="fa-solid fa-list-check" aria-hidden="true"></i><span>בדיקת מוכנות</span></button></header>';
+  header=b.firstElementChild;
+ }
+ header.querySelector('small').textContent=p.small;
+ header.querySelector('h2').textContent=p.title;
+ while(header.nextElementSibling)header.nextElementSibling.remove();
+ header.insertAdjacentHTML('afterend',(signals.length?'<div class="today-brief__signals">'+signals.join('')+'</div>':'')+rec);
 }
 function ensureDialog(){var d=document.querySelector('[data-readiness]');if(d)return d;d=document.createElement('section');d.className='trip-readiness';d.dataset.readiness='';d.hidden=true;d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','readiness-title');d.innerHTML='<div class="trip-readiness__sheet"><header><div><small>Trip Health Check</small><h2 id="readiness-title">הטיול מוכן?</h2><p data-readiness-summary></p></div><button type="button" data-readiness-close aria-label="סגירה"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></header><ol data-readiness-list></ol><footer><small>הבדיקה משתמשת רק במידע שכבר שמור ב־TravelMate. היא לא מפעילה GPS ולא משנה את התוכנית.</small></footer></div>';document.body.appendChild(d);return d}
 function row(x){var icon=x.unknown?'fa-minus':x.ready?'fa-check':'fa-arrow-left';return'<li><span class="trip-readiness__state"><i class="fa-solid '+icon+'" aria-hidden="true"></i></span><div><strong>'+e(x.title)+'</strong><small>'+e(x.detail)+'</small></div>'+(x.href?'<a href="'+e(x.href)+'">'+e(x.action)+'</a>':'')+'</li>'}
