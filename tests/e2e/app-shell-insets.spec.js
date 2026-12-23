@@ -34,12 +34,18 @@ test('shared shell '+width+' '+theme+' bottom '+bottom,async({page,baseURL})=>{
  await expect(page.locator('html')).toHaveAttribute('dir','rtl');
  await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2)).toBe(true);
- const geometry=await header.evaluate(node=>({
-   header:node.getBoundingClientRect().toJSON(),
-   body:node.nextElementSibling.getBoundingClientRect().toJSON(),
-   tail:Number.parseFloat(getComputedStyle(node.closest('main')).paddingBottom)+
-     Number.parseFloat(getComputedStyle(node.closest('.v121-plan-native')).marginBottom)
- }));
+ // A planner render can replace the heading between locator resolution and evaluation.
+ const geometry=await page.locator('main#main-content').evaluate(main=>{
+   const plan=main.querySelector('#plan .v121-plan-native');
+   const heading=plan?.querySelector('.v121-plan-heading');
+   if(!heading?.nextElementSibling)throw new Error('Plan shell is missing its heading or content');
+   return {
+     header:heading.getBoundingClientRect().toJSON(),
+     body:heading.nextElementSibling.getBoundingClientRect().toJSON(),
+     tail:Number.parseFloat(getComputedStyle(main).paddingBottom)+
+       Number.parseFloat(getComputedStyle(plan).marginBottom)
+   };
+ });
  expect(geometry.header.top).toBeGreaterThanOrEqual(top);
  expect(geometry.body.top).toBeGreaterThanOrEqual(geometry.header.bottom-1);
  expect(geometry.tail).toBeGreaterThanOrEqual(72+bottom);
@@ -97,11 +103,16 @@ test('shared shell '+width+' '+theme+' bottom '+bottom,async({page,baseURL})=>{
  await expect(page.locator('.home-sidebar')).toBeHidden();
  await expect(homeHeader).toBeVisible();
  await expect(homeNav).toBeVisible();
- const homeGeometry=await homeHeader.evaluate(node=>({
-   header:node.getBoundingClientRect().toJSON(), body:node.nextElementSibling.getBoundingClientRect().toJSON(),
-   dock:node.closest('main').querySelector('.v121-home-dock').getBoundingClientRect().toJSON(),
-   bottomPadding:parseFloat(getComputedStyle(node.closest('main')).paddingBottom)
- }));
+ const homeGeometry=await home.evaluate(main=>{
+   const heading=main.querySelector('.v121-home-header');
+   const homeDock=main.querySelector('.v121-home-dock');
+   if(!heading?.nextElementSibling||!homeDock)throw new Error('Home shell is missing its heading, content or dock');
+   return {
+     header:heading.getBoundingClientRect().toJSON(), body:heading.nextElementSibling.getBoundingClientRect().toJSON(),
+     dock:homeDock.getBoundingClientRect().toJSON(),
+     bottomPadding:parseFloat(getComputedStyle(main).paddingBottom)
+   };
+ });
  expect(homeGeometry.header.y).toBeGreaterThanOrEqual(top);
  expect(homeGeometry.body.top).toBeGreaterThanOrEqual(homeGeometry.header.bottom-1);
  expect(homeGeometry.dock.bottom).toBeLessThanOrEqual(height-bottom+1);
