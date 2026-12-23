@@ -113,8 +113,15 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   await details.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true}).click();
   await expect(details.locator('a[href="https://example.invalid/cafe"]')).toHaveAttribute('rel',/noopener/);
   await overflow(page);expect(errors).toEqual([]);
-  // Keep the historical Google ratings assertion pending a product decision.
-  await expect(details.getByRole('link',{name:'ביקורות באתר המקור',exact:true})).toHaveAttribute('href',/google/);
+  const google=details.getByRole('link',{name:'פתיחה ב־Google Maps',exact:true});
+  await expect(google).toHaveCount(1);
+  await expect(google).toHaveAttribute('rel','noopener noreferrer');
+  await expect(google).toHaveAttribute('target','_blank');
+  const destination=new URL(await google.getAttribute('href'));
+  expect([destination.origin,destination.pathname,destination.searchParams.get('query')]).toEqual([
+   'https://www.google.com','/maps/search/','32.101,34.801'
+  ]);
+  expect(providerRequests).toBe(1);
  });
  test('Budget quick expense, converter direction and persisted summary (deterministic rate cache)',async({page,baseURL})=>{
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
@@ -134,8 +141,60 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   expect((await ownerTrip(page,qaTrip)).budget).toBe(1000);
   await overflow(page);expect(errors).toEqual([]);
  });
- test('Plan next banner, pin, existing details, past-day reopening and no-next',async({page})=>{
- await seed(page,theme);const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.goto('/trip/custom/index.html?id=recovery-qa&view=plan');await expect(page.locator('[data-plan-next]')).toContainText('Deterministic next activity');await page.locator('[data-plan-next-pin]').click();await expect(page.locator('[data-plan-next-pin]')).toHaveAttribute('aria-pressed','true');await page.screenshot({path:test.info().outputPath('banner-'+width+'-'+theme+'.png')});await page.locator('[data-plan-next-open]').click();const row=page.locator('[data-activity-id="future"]');await expect(row).toHaveClass(/tm-plan-expanded/);await expect(row.locator('.tm-plan-nav-action')).not.toHaveAttribute('href',/destination=0%2C0/);await page.locator('[data-plan-next-pin]').click();await row.locator('[data-toggle-done]').click();await expect(page.locator('[data-plan-next]')).toBeHidden();await page.locator('[data-open-past-day]').first().click();await expect(page.locator('.past-trip-day-open')).toBeVisible();await overflow(page);await page.screenshot({path:test.info().outputPath('plan-'+width+'-'+theme+'.png'),fullPage:true});expect(errors).toEqual([]);
+ test('Plan next banner, pin, existing details, past-day reopening and no-next',async({page,baseURL,context})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+  const trip={...qaTrip,savedPlaces:[{id:'qa-museum',name:'Museum Rome',address:'QA Museum address',lat:41.904,lon:12.495}],activities:[
+   {id:'past',title:'Earlier QA activity',date:'2026-10-12',time:'12:00',duration:60,scheduleMode:'fixed'},
+   {id:'future',title:'Deterministic next activity',date:'2026-10-14',time:'12:00',duration:60,scheduleMode:'fixed',
+    savedPlaceId:'qa-museum',locationName:'Museum Rome',address:'QA Museum address'}
+  ]};
+  await openOwned(page,baseURL,{trip,view:'plan',theme});
+  const plan=page.locator('.v121-plan-native');
+  const next=plan.locator('[data-wave-plan-today]');
+  const pin=plan.locator('[data-wave-plan-today-pin]');
+  await expect(next).toContainText('Deterministic next activity');
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed','true');
+  await page.screenshot({path:test.info().outputPath('banner-'+width+'-'+theme+'.png')});
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed','false');
+  await next.click();
+  const details=page.locator('[data-wave-screen="26"]');
+  await expect(details).toHaveAccessibleName('Deterministic next activity');
+  const directions=details.getByRole('button',{name:'דרכי הגעה',exact:true});
+  await expect(directions).toBeEnabled();
+  await directions.click();
+  const directionsView=page.locator('.p40[data-wave-screen="53"]');
+  await expect(directionsView.getByText('Museum Rome',{exact:true})).toBeVisible();
+  expect(await page.locator('a[href*="destination=0%2C0"]:visible').count()).toBe(0);
+  await page.keyboard.press('Escape');
+  if(await details.isVisible())await page.keyboard.press('Escape');
+  await expect(pin).toHaveAttribute('aria-pressed','false');
+  await plan.locator('[data-wave-activity-id="future"] [aria-pressed=false]').click();
+  await expect(next).toBeHidden();
+  await expect(pin).toBeHidden();
+  await plan.locator('[data-wave-plan-date="2026-10-12"]').click();
+  await expect(plan.getByRole('button',{name:'פרטי הפעילות Earlier QA activity',exact:true})).toBeVisible();
+  await overflow(page);
+  await page.screenshot({path:test.info().outputPath('plan-'+width+'-'+theme+'.png'),fullPage:true});
+  expect(errors).toEqual([]);
+  if(width===390 && theme==='light'){
+   const isolation=await context.newPage();
+   try{
+    const other={...trip,ownerId:'recovery-QA-B',activities:[{...trip.activities[1],title:'B next activity'}]};
+    await openOwned(isolation,baseURL,{trip,view:'plan',theme,foreign:other,allowForeignRoute:true});
+    const toggle=isolation.locator('[data-wave-plan-today-pin]');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed','true');
+    const retired=isolation.waitForURL(url=>url.pathname!=='/trip/custom/index.html');
+    await isolation.evaluate(()=>tm98OwnedTripAuth.switchToForeign());
+    await retired;
+    await isolation.goto(tripRoute(other,'plan'),{waitUntil:'domcontentloaded'});
+    await expect(isolation.locator('[data-wave-plan-today]')).toContainText('B next activity');
+    await expect(toggle).toHaveAttribute('aria-pressed','false');
+    await expect(isolation.getByText('Deterministic next activity',{exact:true})).toHaveCount(0);
+   }finally{await isolation.close();}
+  }
  });
  });
 }
@@ -181,7 +240,45 @@ test('Controlled empty and failed Overpass searches recover without saving',asyn
  await expect(gps).toBeEnabled();
  expect((await ownerTrip(page,qaTrip)).savedPlaces).toEqual([]);
 });
-test('Controlled manual-selection handler preserves a point when reverse geocoding fails',async({page})=>{await seed(page,'light');await page.goto('/trip/custom/index.html?id=recovery-qa&view=places');await page.locator('[data-nearby-map-button]').evaluate(button=>button.click());await page.waitForFunction(()=>document.querySelector('[data-nearby-places]')._travelMateMap);await page.evaluate(()=>document.querySelector('[data-nearby-places]')._travelMateMap.handlers.click({lngLat:{lat:32.102,lng:34.802}}));await expect(page.locator('[data-nearby-manual-name]')).toBeVisible();await page.locator('[data-nearby-manual-name]').fill('Controlled manual point');await page.locator('[data-nearby-map-detail] .nearby-save-primary').click();await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('travelmate-trips'))[0].savedPlaces[0]?.name)).toBe('Controlled manual point');});
+test('Controlled manual-selection handler preserves a point when reverse geocoding fails',async({page,baseURL})=>{
+ await page.addInitScript(origin=>{
+  if(location.origin!==origin)return;
+  localStorage.setItem('travelmate-destination-coords:rome qa|italy',JSON.stringify({lat:32.1,lon:34.8,savedAt:Date.parse('2026-10-13T08:30:00Z')}));
+  class TestMap{
+   constructor({container}){this.container=container;this.pin=document.createElement('button');this.pin.textContent='QA map point';container.append(this.pin);}
+   on(name,fn){if(name==='click')this.pin.addEventListener('click',event=>fn({originalEvent:event,lngLat:{lat:32.102,lng:34.802}}));}
+   addControl(){}
+   getCenter(){return {lat:32.1,lng:34.8};}
+   remove(){this.container.replaceChildren();}
+  }
+  window.maplibregl={Map:TestMap,NavigationControl:class{},AttributionControl:class{},
+   getRTLTextPluginStatus:()=> 'loaded',setRTLTextPlugin(){}};
+ },baseURL);
+ let attempts=0;
+ const fixture={id:'manual:32.102000,34.802000',sourceId:'manual:32.102000,34.802000',
+  name:'Controlled manual point',category:'manual',address:'',lat:32.102,lon:34.802,
+  providerIds:['manual:32.102000,34.802000']};
+ const nearby=await openNearby(page,baseURL,0,null,'light',fixture);
+ await page.route('https://nominatim.openstreetmap.org/reverse?*',route=>{
+  attempts++;
+  const url=new URL(route.request().url());
+  expect([url.searchParams.get('lat'),url.searchParams.get('lon')]).toEqual(['32.102','34.802']);
+  return route.fulfill({status:503,json:{error:'Controlled reverse lookup failure'}});
+ });
+ expect(attempts).toBe(0);
+ await nearby.locator('[data-p40-manual-map]').click();
+ await expect(nearby.getByRole('status').last()).toContainText('בחרו נקודה או את מרכז המפה.');
+ expect(attempts).toBe(0);
+ await nearby.getByRole('button',{name:'QA map point',exact:true}).click();
+ await expect(nearby.getByText('לא נמצאה כתובת. עדיין אפשר לשמור את הנקודה.',{exact:true})).toBeVisible();
+ expect(attempts).toBe(1);
+ expect(await page.evaluate(()=>qaGps)).toEqual({calls:0,watch:0});
+ await nearby.getByLabel('שם המקום',{exact:true}).fill('Controlled manual point');
+ await nearby.getByRole('button',{name:'שמירת הנקודה',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>tm98NearbyWriteCount())).toBe(1);
+ await page.reload({waitUntil:'domcontentloaded'});
+ await expect.poll(async()=>(await ownerTrip(page,qaTrip)).savedPlaces[0]).toEqual(fixture);
+});
 for(const cached of [false,true])test('Controlled currency provider failure '+(cached?'uses labelled stale cache':'shows unavailable and preserves identity conversion'),async({page,baseURL})=>{
  const stale={...fresh,date:'2026-10-01'};
  await openOwned(page,baseURL,{trip:qaTrip,view:'budget',quote:cached?stale:undefined});

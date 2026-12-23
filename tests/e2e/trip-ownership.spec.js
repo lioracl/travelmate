@@ -99,12 +99,35 @@ for(const width of [360,390,430])for(const theme of ['light','dark'])test('Mate 
  await expect(mate).toBeVisible();
  const paint=await mate.evaluate(el=>{
   const style=getComputedStyle(el);
-  return {background:style.backgroundColor,image:style.backgroundImage,width:el.getBoundingClientRect().width};
+  const composer=getComputedStyle(el.querySelector('.ai-composer textarea'));
+  return {background:style.backgroundColor,image:style.backgroundImage,opacity:style.opacity,
+   width:el.getBoundingClientRect().width, text:style.color, composerText:composer.color, composerSurface:composer.backgroundColor};
  });
  expect(paint.width).toBe(width);
- // Preserve the historical palette and solid-surface assertion.
- expect(paint.background).toBe(theme==='dark'?'rgb(16, 38, 43)':'rgb(220, 235, 238)');
- expect(paint.image).toBe('none');
+ expect(paint.opacity).toBe('1');
+ const surfaces=theme==='dark'?['rgb(16, 30, 49)']:['rgb(239, 250, 255)','rgb(228, 242, 255)'];
+ if(theme==='dark'){
+  expect(paint.background).toBe(surfaces[0]);
+  expect(paint.image).toBe('none');
+ }else expect(paint.image).toBe('linear-gradient('+surfaces.join(', ')+')');
+ function luminance(rgb){
+  const channels=rgb.match(/\d+/g).map(n=>Number(n)/255).map(n=>n<=0.04045?n/12.92:((n+0.055)/1.055)**2.4);
+  return channels[0]*0.2126+channels[1]*0.7152+channels[2]*0.0722;
+ }
+ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);}
+ for(const surface of surfaces)expect(contrast(paint.text,surface)).toBeGreaterThanOrEqual(4.5);
+ expect(contrast(paint.composerText,paint.composerSurface)).toBeGreaterThanOrEqual(4.5);
+ const clip={x:2,y:220,width:4,height:4};
+ await mate.evaluate(panel=>{
+  const layer=document.createElement('div');layer.dataset.qaMateUnderlay='';
+  Object.assign(layer.style,{position:'fixed',inset:'0',background:'red',pointerEvents:'none',
+   zIndex:String(Number(getComputedStyle(panel).zIndex)-1)});
+  panel.before(layer);
+ });
+ const first=await page.screenshot({clip,animations:'disabled'});
+ await page.locator('[data-qa-mate-underlay]').evaluate(layer=>{layer.style.background='lime';});
+ expect(await page.screenshot({clip,animations:'disabled'})).toEqual(first);
+ await page.locator('[data-qa-mate-underlay]').evaluate(layer=>layer.remove());
  await expect(mate.locator('.ai-composer textarea')).toBeEnabled();
 });
 

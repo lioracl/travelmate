@@ -6,7 +6,7 @@
 
 #travelmate-ai-panel.v121-mate{padding-bottom:88px}#travelmate-ai-panel.v121-mate>[data-v121-dock]{position:absolute;bottom:0}#travelmate-ai-panel.v121-mate [data-v121-dock] .ai-orb{display:grid!important}#travelmate-ai-panel.v121-mate .ai-composer{min-height:0;min-width:0}
 #travelmate-ai-panel.v121-mate .v121-mate-sphere{width:160px;height:160px;border-width:8px}
-#travelmate-ai-panel.v121-mate .ai-composer-row textarea{background:var(--mate14-card,white);color:var(--mate14-muted,#577a9c);-webkit-text-fill-color:currentColor;border:0;box-shadow:none;font-size:13px}
+#travelmate-ai-panel.v121-mate .ai-composer-row textarea{background:var(--mate14-card,white);color:var(--mate14-muted,#56799b);-webkit-text-fill-color:currentColor;border:0;box-shadow:none;font-size:13px}
 #travelmate-ai-panel.v121-mate .ai-composer-row textarea:focus{outline:2px solid #87c5ff;outline-offset:-2px}
 
 /* Screen14 uses the existing composer and voice owner; the content scrolls. */

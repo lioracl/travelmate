@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const {openOwned,tripRoute,ownerTrip,budgetField,enterExpense,openConverter}=require('./tm98-v121-fixtures.cjs');
+const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
 
 function localDateKey(offset) {
   const date = new Date();
@@ -87,24 +88,62 @@ for (const viewport of [
       expect(errors).toEqual([]);
     });
 
-    test('Documents loads its vault shell and category filtering without authentication', async ({ page }) => {
-      await seed(page);
-      const pageErrors = [];
-      page.on('pageerror', error => pageErrors.push(String(error)));
-
-      await page.goto('/trip/custom/index.html?id=qa-core&view=documents', { waitUntil: 'domcontentloaded' });
-      await expect(page.locator('body')).toHaveAttribute('data-trip-view', 'documents');
-      await expect(page.locator('[data-documents-category-nav]')).toBeVisible();
-      await expect(page.locator('[data-document-vault]')).toHaveCount(1);
-
-      const insurance = page.locator('[data-document-filter="insurance"]');
+    test('Documents loads its vault shell and category filtering without authentication', async ({ page, baseURL }) => {
+      const pageErrors=[];
+      page.on('pageerror',error=>pageErrors.push(String(error)));
+      await page.route('**/*',route=>{
+        const request=new URL(route.request().url());
+        if(request.origin!==baseURL)return route.abort();
+        if(request.pathname==='/assets/supabase-config.js')return route.fulfill({contentType:'application/javascript',
+          body:'window.TRAVELMATE_SUPABASE=Object.freeze('+JSON.stringify({url:baseURL,publishableKey:'synthetic-local-fixture'})+');'});
+        return route.continue();
+      });
+      const owned={...trip,id:'qa-core-vault',ownerId:'vault-A',city:'QA',country:'Italy',
+        start:'2026-10-12',end:'2026-10-15',days:4,activities:[],savedPlaces:[],expenses:[]};
+      const foreign={...owned,ownerId:'vault-B'};
+      await page.goto('/trip/custom/index.html?id='+owned.id+'&view=documents',{waitUntil:'domcontentloaded'});
+      await expect(page.locator('[data-v40-admission]')).toContainText('הכספת אינה זמינה');
+      await expect(page.locator('[data-v40-document-mode="product"]')).toHaveCount(0);
+      await expect(page.locator('.v40-search-categories')).toHaveCount(0);
+      await expect(page.getByText('A QA Insurance',{exact:true})).toHaveCount(0);
+      await expect(page.getByText('A QA Flight',{exact:true})).toHaveCount(0);
+      await seedOwnedTrip(page,{origin:baseURL,trip:owned,foreign,allowForeignRoute:true,instant:'2026-10-13T08:00:00Z',
+        vaultIndex:{'vault-A':[{name:'A QA Insurance',category:'ביטוח'},{name:'A QA Flight',category:'טיסות'}],
+          'vault-B':[{name:'B QA Hotel',category:'מלונות'}]}});
+      const vault=page.locator('[data-v40-document-mode="product"]');
+      async function unlock(owner){
+        await page.goto(tripRoute(owner,'documents'),{waitUntil:'domcontentloaded'});
+        await expect(vault).toHaveAttribute('data-wave-screen','16');
+        await vault.getByRole('button',{name:'חיפוש וקטגוריות',exact:true}).click();
+        await expect(vault).toHaveAttribute('data-wave-screen','35');
+        const secret=owner.ownerId==='vault-A'?'Vault synthetic A fixture only':'Vault synthetic B fixture only';
+        await vault.locator('[name="indexPassword"]').fill(secret);
+        await vault.locator('[name="indexConfirmation"]').fill(secret);
+        await vault.getByRole('button',{name:'אתחול אינדקס ריק',exact:true}).click();
+        await expect(vault.getByRole('button',{name:'פתיחת החיפוש',exact:true})).toBeVisible();
+        await vault.locator('[name="indexPassword"]').fill(secret);
+        await vault.getByRole('button',{name:'פתיחת החיפוש',exact:true}).click();
+        await expect(vault).toHaveAttribute('data-wave-screen','69');
+      }
+      await unlock(owned);
+      const insurance=vault.getByRole('button',{name:'ביטוח',exact:true});
+      await expect(vault.locator('[data-v40-index-result]')).toHaveCount(2);
       await insurance.click();
-      await expect(insurance).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('[data-document-group="insurance"]')).toBeVisible();
-      await expect(page.locator('[data-document-group="flights"]')).toBeHidden();
-
+      await expect(insurance).toHaveAttribute('aria-pressed','true');
+      await expect(vault.locator('[data-v40-index-result]')).toHaveCount(1);
+      await expect(vault.getByText('A QA Insurance',{exact:true})).toBeVisible();
+      await expect(vault.getByText('A QA Flight',{exact:true})).toBeHidden();
+      await expect(page.getByText('B QA Hotel',{exact:true})).toHaveCount(0);
+      const retired=page.waitForURL(url=>url.pathname!=='/trip/custom/index.html');
+      await page.evaluate(()=>tm98OwnedTripAuth.switchToForeign());
+      await retired;
+      await expect(page.getByText('A QA Insurance',{exact:true})).toHaveCount(0);
+      await unlock(foreign);
+      await expect(vault.getByText('B QA Hotel',{exact:true})).toBeVisible();
+      await expect(vault.getByRole('button',{name:'ביטוח',exact:true})).toHaveCount(0);
+      await expect(page.getByText('A QA Flight',{exact:true})).toHaveCount(0);
       expect(await noHorizontalOverflow(page)).toBeTruthy();
-      expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+      expect(pageErrors).toEqual([]);
     });
 
     test('Settings persists display mode and accent choice', async ({ page }) => {

@@ -523,3 +523,23 @@ body#v121-trip .v121-day-intelligence {
 }
 .v121-day-summary-pair{display:grid;gap:5px}
 .v121-day-summary-categories>div{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 14px}
+
+body#v121-trip .v121-plan-native .v121-plan-actions button[hidden] {
+  display: none;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin] {
+  justify-self: start;
+  min-height: 44px;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin][aria-pressed="true"] {
+  text-decoration: underline;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions.v121-plan-next-pinned {
+  position: sticky;
+  inset-block-start: var(--safe-area-inset-top, 0px);
+  z-index: 2;
+  background: #f1f8ff;
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-next-pinned {
+  background: #122237;
+}

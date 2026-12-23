@@ -156,10 +156,38 @@ test('planned saved place has one canonical ratings action after detail expansio
  await expect(page.locator('body')).toHaveAttribute('data-trip-view','overview');
 });
 for(const width of [360,390,430])test(`short landing remains scrollable with full carousel ${width}`,async({page})=>{
- await page.setViewportSize({width,height:568});await page.goto('/');await page.evaluate(()=>{document.documentElement.style.setProperty('--safe-area-inset-top','32px');document.documentElement.style.setProperty('--safe-area-inset-bottom','48px');document.documentElement.dataset.nativeShell='android';});
- const login=await page.locator('.landing-login').boundingBox();expect(login.height).toBeGreaterThanOrEqual(44);expect(login.y).toBeGreaterThanOrEqual(32);
+ await page.setViewportSize({width,height:568});
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto('/');
+ await page.evaluate(()=>{
+  document.documentElement.style.setProperty('--safe-area-inset-top','32px');
+  document.documentElement.style.setProperty('--safe-area-inset-bottom','48px');
+  document.documentElement.dataset.nativeShell='android';
+ });
+ const login=page.locator('.v121-home').getByRole('button',{name:'כניסה לחשבון',exact:true});
+ await expect(login).toBeVisible();
+ const loginBox=await login.boundingBox();
+ expect(loginBox.height).toBeGreaterThanOrEqual(44);expect(loginBox.y).toBeGreaterThanOrEqual(32);
+ const region=page.getByRole('region',{name:'רעיונות ליעד הבא'});
+ const title=region.getByRole('heading');
+ await expect(title).toHaveText('רומא וטוסקנה');
+ const next=region.getByRole('button',{name:'היעד הבא',exact:true});
+ await next.press('Enter');
+ await expect(next).toBeFocused();
+ await expect(title).toHaveText('היעד הבא');
+ await region.getByRole('button',{name:'היעד הקודם',exact:true}).click();
+ await expect(title).toHaveText('רומא וטוסקנה');
+ await expect(region.getByRole('link',{name:'לצאת לדרך'})).toHaveAttribute('href','trip/italy-2028/index.html');
  await page.evaluate(()=>window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'}));
- const geometry=await page.locator('.destination-slide.active').evaluate(el=>({slide:el.getBoundingClientRect().toJSON(),scene:el.closest('.home-landing').getBoundingClientRect().toJSON()}));
- expect(geometry.slide.bottom).toBeLessThanOrEqual(geometry.scene.bottom-48);expect(geometry.slide.bottom).toBeLessThanOrEqual(568-48+1);expect(geometry.slide.top).toBeGreaterThanOrEqual(geometry.scene.top);
+ const geometry=await region.evaluate(el=>({
+  slide:el.querySelector('article').getBoundingClientRect().toJSON(),
+  scene:el.closest('main').getBoundingClientRect().toJSON(),
+  controls:el.querySelector('.v121-home-inspiration-controls').getBoundingClientRect().toJSON(),
+  dock:document.querySelector('.v121-home-dock')?.getBoundingClientRect().top ?? innerHeight
+ }));
+ expect(geometry.slide.bottom).toBeLessThanOrEqual(geometry.scene.bottom-48);
+ expect(geometry.slide.bottom).toBeLessThanOrEqual(568-48+1);
+ expect(geometry.slide.top).toBeGreaterThanOrEqual(Math.max(geometry.scene.top,0));
+ expect(geometry.controls.bottom).toBeLessThanOrEqual(geometry.dock+1);
  await page.screenshot({path:test.info().outputPath('short-landing.png')});
 });

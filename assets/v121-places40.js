@@ -978,11 +978,16 @@
     var currentBatch=null, mapRequest=null;
     var mapPanel=el('div','p40-provider-map');
     mapPanel.hidden=true;
+    var manualForm=el('div','p40-card');
+    manualForm.hidden=true;
     function hideResultMap(){
       mapRequest?.abort();
       mapRequest=null;
       mapPanel.replaceChildren();
       mapPanel.hidden=true;
+      manualForm.hidden=true;
+      manualForm.replaceChildren();
+      manualToggle.textContent='בחירת נקודה במפה';
       results.hidden=false;
       mapToggle.textContent='הצגת התוצאות על המפה';
     }
@@ -1174,6 +1179,81 @@
         onlineStatus.textContent='לא ניתן להציג מפה. התוצאות זמינות ברשימה.';
       }
     },'p40-button','map');
+    var manualToggle=button('בחירת נקודה במפה',async function(control,event){
+      if(!event.isTrusted||!interactive||navigator.onLine===false)return;
+      if(mapRequest){cancelProviderSearch?.('בחירת הנקודה בוטלה.');return;}
+      let point=currentBatch?.batch.places[0];
+      if(!point){
+        try{
+          const trip=context()?.trip;
+          const key='travelmate-destination-coords:'+String(trip?.city+'|'+trip?.country).toLowerCase();
+          point=JSON.parse(localStorage.getItem(key));
+          const age=Date.now()-point?.savedAt;
+          if(!Number.isFinite(age)||age<0||age>=2592000000)point=null;
+        }catch(_){point=null;}
+      }
+      if(!Number.isFinite(point?.lat)||!Number.isFinite(point.lon)||Math.abs(point.lat)>90||Math.abs(point.lon)>180){
+        onlineStatus.textContent='יש לבחור קודם יעד מאומת או לבצע חיפוש מקומות.';
+        return;
+      }
+      const {request,resultCurrent}=startResultScope(control,true);
+      mapRequest=request;
+      mapPanel.hidden=false;
+      control.textContent='ביטול בחירת נקודה';
+      let selection;
+      function choose(point,service){
+        if(!resultCurrent())return;
+        selection?.abort();
+        const operation=selection=new AbortController();
+        request.signal.addEventListener('abort',()=>operation.abort(),{once:true,signal:operation.signal});
+        const guard=()=>resultCurrent()&&!operation.signal.aborted&&selection===operation;
+        const form=el('form','p40-manual-point');
+        const label=el('label','','שם המקום'), input=el('input');
+        input.required=true;input.maxLength=160;input.dir='auto';
+        label.append(input);
+        const status=el('p','','הנקודה נבחרה. אפשר לתת לה שם ולשמור.');
+        status.setAttribute('role','status');
+        const save=el('button','p40-primary','שמירת הנקודה');save.type='submit';
+        const cancelPoint=button('ביטול בחירת נקודה',()=>cancelProviderSearch?.('בחירת הנקודה בוטלה.'));
+        const coords=el('bdi','',point.lat.toFixed(6)+', '+point.lon.toFixed(6));coords.dir='ltr';
+        let address='';
+        form.append(label,coords,status,save,cancelPoint);
+        manualForm.replaceChildren(form);manualForm.hidden=false;input.focus();
+        void service.reverseGeocode(point.lat,point.lon,operation.signal).then(result=>{
+          if(!guard()||!form.isConnected)return;
+          address=typeof result?.display_name==='string'?result.display_name.slice(0,240):'';
+          if(address)status.textContent=address;
+          else status.textContent='לא נמצאה כתובת. עדיין אפשר לשמור את הנקודה.';
+        },()=>{
+          if(guard()&&form.isConnected)status.textContent='לא נמצאה כתובת. עדיין אפשר לשמור את הנקודה.';
+        });
+        form.addEventListener('submit',async event=>{
+          event.preventDefault();
+          const name=input.value.trim();
+          if(!event.isTrusted||!guard()||!form.isConnected||save.disabled||!name)return;
+          save.disabled=true;
+          const id='manual:'+point.lat.toFixed(6)+','+point.lon.toFixed(6);
+          try{
+            await saveProviderPlace(scope,{...point,name,address,category:'manual',sourceId:id,providerIds:[id]},guard);
+            if(!guard()||!form.isConnected)return;
+            cancelProviderSearch?.('הנקודה נשמרה במקומות השמורים.');
+          }catch(_){
+            if(guard()&&form.isConnected)status.textContent='לא ניתן לאמת את השמירה.';
+          }finally{if(guard()&&form.isConnected)save.disabled=false;}
+        },{signal:operation.signal});
+      }
+      try{
+        const center={lat:point.lat,lon:point.lon};
+        const mounted=await interactive(request.signal,resultCurrent,(service,admitted)=>
+          service.mountResultMap(mapPanel,[],request.signal,admitted,null,{point:center,choose:point=>choose(point,service)}));
+        if(request.signal.aborted)return;
+        if(!mounted)throw Error('MAP_UNAVAILABLE');
+        onlineStatus.textContent='בחרו נקודה או את מרכז המפה.';
+      }catch(_){
+        if(!request.signal.aborted)cancelProviderSearch?.('לא ניתן להציג את המפה.');
+      }
+    },'p40-button','location-dot');
+    manualToggle.dataset.p40ManualMap='';
     mapToggle.dataset.p40ProviderMapToggle='';
     mapToggle.hidden=true;
     cancel.dataset.p40ProviderCancel='';
@@ -1181,7 +1261,7 @@
     load.dataset.p40ProviderSearch='';
     results.setAttribute('aria-live','polite');
     section.append(load);
-    if(screen==='56' && interactive)section.append(gps,mapToggle,mapPanel);
+    if(screen==='56' && interactive)section.append(gps,mapToggle,manualToggle,mapPanel,manualForm);
     section.append(cancel,onlineStatus,results);
     body.append(section);
     if (restoredResults) {
@@ -1237,9 +1317,18 @@
       }
       link.addEventListener('click',checkOwner);
       link.addEventListener('auxclick',checkOwner);
+      link.addEventListener('contextmenu',checkOwner);
       group.append(link);
     }
     appendLink('ביקורות באתר המקור',place.ratingsUrl);
+    if(!place.ratingsUrl && /^osm:(node|way|relation):[1-9]\d*$/.test(place.sourceId||'') &&
+       place.sourceUrl==='https://www.openstreetmap.org/'+place.sourceId.slice(4).replace(':','/') &&
+       typeof place.name==='string'&&place.name.trim()&&Number.isFinite(place.lat)&&Number.isFinite(place.lon)&&
+       Math.abs(place.lat)<=90&&Math.abs(place.lon)<=180){
+      const maps=new URL('https://www.google.com/maps/search/');
+      maps.search=new URLSearchParams({api:'1',query:place.lat+','+place.lon});
+      appendLink('פתיחה ב־Google Maps',maps.href);
+    }
     appendLink('אתר המקום',place.officialUrl);
     appendLink('רשומת המקום במקור',place.sourceUrl);
     appendLink('פתיחת התמונה במקור',place.image,true);

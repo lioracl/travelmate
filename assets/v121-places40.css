@@ -706,3 +706,18 @@ html[data-theme="light"] .p40[data-wave-screen="08"] .p40-categories .p40-chip i
 }
 
 .p40-provider-map:not([hidden]) {position:relative;min-height:320px;overflow:hidden;border-radius:16px;margin-block:12px}
+
+.p40 .p40-manual-map-canvas {
+  height: 100%;
+  min-height: 220px;
+}
+.p40 .p40-manual-point {
+  display: grid;
+  gap: 8px;
+}
+.p40 .p40-manual-point label {
+  display: grid;
+}
+.p40 .p40-manual-point input {
+  min-height: 44px;
+}

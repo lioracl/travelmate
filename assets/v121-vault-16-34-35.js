@@ -774,9 +774,16 @@
     if(active && e.target.closest?.('[data-v121-dock]'))close(false);
   },true);
   ['pointerenter','touchstart'].forEach(function(name){document.addEventListener(name,function(e){if(entry(e.target))e.stopImmediatePropagation();},{capture:true});});
-  function resume(){if(pending && context() && global.TravelMateHistory){pending=false;open();}}
+  function resume(){
+    if(!pending||retired||!global.TravelMateHistory)return;
+    if(!context()){admissionFeedback();return;}
+    pending=false;open();
+  }
   global.addEventListener('travelmate:viewchange',function(e){
-    if(e.detail?.view!=='documents'){if(!redirecting)pending=false;return;}
+    if(e.detail?.view!=='documents'){
+      if(!redirecting){pending=false;document.querySelector('[data-v40-admission]')?.remove();}
+      return;
+    }
     e.stopImmediatePropagation();if(retired)return;pending=true;
     redirecting=true;
     try{global.TravelMateHistory?.returnToOverview();}finally{redirecting=false;}

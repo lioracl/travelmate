@@ -75,6 +75,7 @@ async function seedLocalSdk(page, configuration) {
         sub: current,
         session_id: 'tm98-local-fixture-' + current,
         iat: issued,
+        ...(ownedTrip?.vaultIndex ? {aal:'aal2'} : {}),
         exp: expires
       }));
       return {
@@ -100,7 +101,10 @@ async function seedLocalSdk(page, configuration) {
           });
           return {data: {subscription: {unsubscribe() { subscriptions.delete(callback); }}}};
         },
-        mfa: {getAuthenticatorAssuranceLevel: async () => ({data: {currentLevel: 'aal1', nextLevel: 'aal1'}, error: null})}
+        mfa: {getAuthenticatorAssuranceLevel: async () => {
+          const level=ownedTrip?.vaultIndex?'aal2':'aal1';
+          return {data:{currentLevel:level,nextLevel:level},error:null};
+        }}
       },
       from: () => query,
       functions: {invoke: async (name, args) => {
@@ -142,11 +146,50 @@ async function seedLocalSdk(page, configuration) {
       };
       client.removeChannel=async()=>{};
     }
+    if(ownedTrip?.vaultIndex){
+      client.from=table=>{
+        if(table!=='travel_documents')return query;
+        const owner=current, filters=new Map();
+        let projection,orderBy,pageRange;
+        const scoped={
+          select(fields){projection=fields;return scoped;},
+          eq(field,value){filters.set(field,value);return scoped;},
+          order(field){orderBy=field;return scoped;},
+          range(first,last){pageRange=[first,last];return scoped;},
+          then(resolve,reject){
+            const key='tm98-vault-index:'+JSON.stringify([owner,tripId]);
+            const valid=owner===current && filters.size===2 && filters.get('user_id')===owner &&
+              filters.get('trip_id')===tripId && projection==='file_name,category,user_id,trip_id' &&
+              orderBy==='id' && pageRange?.[0]===0 && pageRange?.[1]===99 && sessionStorage.getItem(key);
+            const rows=(ownedTrip.vaultIndex[owner]||[]).map(({name,category})=>({file_name:name,category,user_id:owner,trip_id:tripId}));
+            return Promise.resolve(valid?{data:rows}:{error:Error('FIXTURE_VAULT_READ_SCOPE')}).then(resolve,reject);
+          }
+        };
+        return scoped;
+      };
+    }
     if (ownedTrip) {
       client.rpc = async (name, args = {}) => {
         const doc = fixtureTrips.get(current);
         const eligible = doc && (!args.p_owner_id || args.p_owner_id === current) &&
           (!args.p_trip_id || args.p_trip_id === tripId);
+        if(ownedTrip.vaultIndex && ['tm069_status','tm069_initialize','tm069_verifier'].includes(name)){
+          if(!eligible || args.p_trip_id!==tripId || !Object.hasOwn(ownedTrip.vaultIndex,current) ||
+             new URL(location.href).searchParams.get('owner')!==current)
+            return {error:Error('FIXTURE_VAULT_RPC_SCOPE')};
+          const key='tm98-vault-index:'+JSON.stringify([current,tripId]);
+          const entry=JSON.parse(sessionStorage.getItem(key)||'null');
+          if(name==='tm069_status')return {data:entry?{state:'READY',revision:entry.revision}:{state:'EMPTY'}};
+          if(name==='tm069_verifier')return entry?{data:entry}:{error:Error('FIXTURE_VAULT_EMPTY')};
+          const v=args.p_verifier;
+          if(entry||!v||v.version!==1||Object.keys(v).length!==4||
+             typeof v.salt!=='string'||v.salt.length!==24||typeof v.iv!=='string'||v.iv.length!==16||
+             typeof v.data!=='string'||v.data.length>160)
+            return {error:Error('FIXTURE_VAULT_INIT')};
+          const saved={version:v.version,salt:v.salt,iv:v.iv,data:v.data,revision:crypto.randomUUID()};
+          sessionStorage.setItem(key,JSON.stringify(saved));
+          return {data:{state:'READY',revision:saved.revision}};
+        }
         if(name==='wp_a_save_trip' && writeProjectionKey){
           const submitted=args.p_trip;
           if(current!==actor || args.p_owner_id!==actor || args.p_trip_id!==tripId ||
@@ -237,7 +280,7 @@ function seedPwaSdk(context, origin) {
   return seedLocalSdk(context, {pwaOrigin: origin, voice: false});
 }
 
-async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId, profileMetadata, dateWriteExpected, canonicalChange, canonicalRead=false, nearbyWriteExpected}) {
+async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allowForeignRoute=false, notificationMemberId, profileMetadata, dateWriteExpected, canonicalChange, canonicalRead=false, nearbyWriteExpected, vaultIndex}) {
   const location = new URL(origin);
   if (location.origin !== origin || location.protocol !== 'http:' || location.hostname !== '127.0.0.1' ||
       !trip.id || !trip.ownerId || foreign.id !== trip.id || !foreign.ownerId || trip.ownerId === foreign.ownerId ||
@@ -246,16 +289,20 @@ async function seedOwnedTrip(page, {origin, trip, foreign, quote, instant, allow
     throw Error('INVALID_LOCAL_FX_FIXTURE');
   }
   if(nearbyWriteExpected && (dateWriteExpected || canonicalChange ||
-      !/^osm:(?:node|way|relation):[1-9]\d*$/.test(nearbyWriteExpected.sourceId) ||
-      nearbyWriteExpected.id!==nearbyWriteExpected.sourceId || !nearbyWriteExpected.officialUrl))
+      !(typeof nearbyWriteExpected.officialUrl==='string' && /^osm:(?:node|way|relation):[1-9]\d*$/.test(nearbyWriteExpected.sourceId) ||
+        nearbyWriteExpected.category==='manual' && /^manual:-?\d+\.\d{6},-?\d+\.\d{6}$/.test(nearbyWriteExpected.sourceId)) ||
+      nearbyWriteExpected.id!==nearbyWriteExpected.sourceId))
     throw Error('INVALID_LOCAL_NEARBY_FIXTURE');
+  if(vaultIndex && (Object.keys(vaultIndex).sort().join(',')!==[trip.ownerId,foreign.ownerId].sort().join(',') ||
+      Object.values(vaultIndex).some(rows=>!Array.isArray(rows)||rows.some(row=>!row.name||!row.category))))
+    throw Error('INVALID_LOCAL_VAULT_FIXTURE');
   if(canonicalChange && (dateWriteExpected ||
       Object.keys(canonicalChange.set||{}).some(key=>!['activities','budget','expenses','memories'].includes(key)) ||
       (canonicalChange.remove||[]).some(key=>!['expenses','memories'].includes(key))))
     throw Error('INVALID_LOCAL_CANONICAL_FIXTURE');
   await page.clock.setFixedTime(new Date(instant));
   await seedLocalSdk(page, {actor:trip.ownerId, pathname:'/trip/custom/index.html', tripId:trip.id,
-    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId,profileMetadata,dateWriteExpected,canonicalChange,canonicalRead,nearbyWriteExpected}});
+    routeOwner:trip.ownerId, voice:false, ownedTrip:{origin,trip,foreign,quote,allowForeignRoute,notificationMemberId,profileMetadata,dateWriteExpected,canonicalChange,canonicalRead,nearbyWriteExpected,vaultIndex}});
 }
 
 module.exports = {seedVoiceSdk, seedWeatherSdk, seedPwaSdk, seedOwnedTrip};

@@ -694,7 +694,7 @@
 
   (function initHomeCarousel() {
     var carousel = document.querySelector('[data-home-carousel]');
-    if (!carousel) return;
+    if (!carousel || carousel.hasAttribute('data-v121-home-carousel-source')) return;
     var track = carousel.querySelector('.carousel-track');
     var extraDestinationImages = [
       'photo-1502602898657-3e91760cbb34','photo-1493976040374-85c8e12f0c0e','photo-1533104816931-20fa691ff6ca','photo-1516483638261-f4dbaf036963',

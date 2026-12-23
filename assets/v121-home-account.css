@@ -198,3 +198,40 @@ html[data-theme="dark"] .v121-home:is([data-screen-id="19"],[data-screen-id="61"
   border-radius:12px;background:#e5f4ff;color:#12629f;font-size:16px;line-height:1;
   -webkit-text-fill-color:currentColor;
 }
+
+.v121-home .v121-home-inspiration-card {
+  overflow: hidden;
+  border-radius: 12px;
+}
+.v121-home .v121-home-inspiration-card > img {
+  display: block;
+  width: 100%;
+  height: clamp(104px, 24vh, 182px);
+  object-fit: cover;
+}
+.v121-home .v121-home-inspiration-copy {
+  padding: 8px;
+}
+.v121-home .v121-home-inspiration-copy p {
+  margin-block: 4px;
+}
+.v121-home .v121-home-inspiration-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.v121-home .v121-home-inspiration-controls button,
+.v121-home .v121-home-inspiration-copy :is(button, a) {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 8px;
+}
+.v121-home .v121-home-inspiration-controls [hidden] {
+  display: none;
+}
+.v121-home .v121-home-inspiration :is(button, a):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

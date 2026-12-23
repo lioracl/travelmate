@@ -157,7 +157,14 @@
   function poiCategory(tags) { return tags.amenity || tags.tourism || tags.shop || tags.leisure || tags.historic || tags.railway || tags.aeroway || tags.building || 'מקום'; }
   function poiScore(place, radius) { var named = place.name ? 34 : 0, useful = /restaurant|cafe|museum|hotel|hostel|attraction|park|viewpoint|station|airport|monument|memorial|shop|supermarket/i.test(place.category) ? 18 : 8, exact = Math.max(0, 34 * (1 - place.distance / Math.max(radius, 1))), metadata = (place.website ? 6 : 0) + (place.address ? 4 : 0) + (place.wikidata ? 4 : 0); return named + useful + exact + metadata; }
   function reverseAddress(result) { if (!result) return ''; return result.display_name || Object.values(result.address || {}).filter(Boolean).slice(0, 5).join(', '); }
-  async function reverseGeocode(lat, lon) { var url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&extratags=1&namedetails=1&zoom=18&lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon); var response = await fetchWithTimeout(url, { headers: { Accept: 'application/json', 'Accept-Language': 'he,en;q=0.8' } }, 9000); if (response.status === 429) throw new Error('RATE_LIMIT'); if (!response.ok) throw new Error('REVERSE_FAILED'); return response.json(); }
+  function reverseGeocode(lat, lon, signal) {
+    var url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&extratags=1&namedetails=1&zoom=18&lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon);
+    return fetchWithTimeout(url, {headers:{Accept:'application/json','Accept-Language':'he,en;q=0.8'}}, 9000, signal, function(response) {
+      if (response.status === 429) throw new Error('RATE_LIMIT');
+      if (!response.ok) throw new Error('REVERSE_FAILED');
+      return response.json();
+    });
+  }
   async function precisePoiSearch(lat, lon, accuracy) { var radius = gpsSearchRadius(accuracy), around = aroundClause(radius, lat, lon), query = '[out:json][timeout:20];(nwr["name"]["amenity"]' + around + ';nwr["name"]["tourism"]' + around + ';nwr["name"]["shop"]' + around + ';nwr["name"]["leisure"]' + around + ';nwr["name"]["historic"]' + around + ';nwr["name"]["railway"]' + around + ';nwr["name"]["aeroway"]' + around + ';nwr["name"]["building"]' + around + ';);out center tags 40;'; var data = await overpassPlaces(query); return (data.elements || []).map(function (item) { var tags = item.tags || {}, itemLat = Number(item.lat || item.center && item.center.lat), itemLon = Number(item.lon || item.center && item.center.lon), name = tags['name:he'] || tags.name || tags['name:en'] || tags.brand; if (!name || !Number.isFinite(itemLat) || !Number.isFinite(itemLon)) return null; var place = { id: osmId(item), name: name, localName: tags.name || '', lat: itemLat, lon: itemLon, distance: distance(lat, lon, itemLat, itemLon), category: poiCategory(tags), type: categoryFor(tags), address: addressFromTags(tags), description: detailsFromTags(tags), website: safeExternalUrl(tags.website || tags['contact:website']), phone: tags.phone || tags['contact:phone'] || '', image:safeImageUrl(tags.image), commons:tags.wikimedia_commons || '', wikidata: tags.wikidata || '', wikipedia: wikipediaUrl(tags), source: 'OpenStreetMap', openingHours: tags.opening_hours || '' }; place.score = poiScore(place, radius); return place; }).filter(Boolean).sort(function (a, b) { return b.score - a.score || a.distance - b.distance; }).slice(0, 5); }
   var placeMediaCache = new Map(), placeMediaCacheLimit = 120;
   function claimValue(entity, property) { var claim = entity && entity.claims && entity.claims[property] && entity.claims[property][0]; return claim && claim.mainsnak && claim.mainsnak.datavalue && claim.mainsnak.datavalue.value || ''; }
@@ -834,15 +841,17 @@
     return admitted() ? {point,places} : null;
   }
 
-  async function mountResultMap(container, places, signal, current, choose) {
+  async function mountResultMap(container, places, signal, current, choose, manual) {
     function admitted() {
       return !signal.aborted && navigator.onLine !== false && container.isConnected && current() === true;
     }
-    if (!places.length || !admitted()) return false;
+    var first=manual?.point || places[0];
+    if (!first || !admitted()) return false;
     var MapLibre=await loadMapLibrary();
     if (!admitted()) return false;
-    var first=places[0];
-    var map=new MapLibre.Map({container,style:'https://tiles.openfreemap.org/styles/liberty',
+    var canvas=manual?document.createElement('div'):container;
+    if(manual){canvas.className='p40-manual-map-canvas';container.append(canvas);}
+    var map=new MapLibre.Map({container:canvas,style:'https://tiles.openfreemap.org/styles/liberty',
       center:[first.lon,first.lat],zoom:14,attributionControl:false});
     signal.addEventListener('abort',function(){map.remove();},{once:true});
     map.addControl(new MapLibre.NavigationControl(),'top-left');
@@ -858,10 +867,24 @@
       marker.addEventListener('click',function(event){if(event.isTrusted && admitted())choose(place,marker);});
       new MapLibre.Marker({element:marker}).setLngLat([place.lon,place.lat]).addTo(map);
     });
+    if(manual){
+      function select(raw){
+        if(!admitted())return;
+        var lat=osmCoordinate(raw?.lat,90),lon=osmCoordinate(raw?.lng,180);
+        if(!Number.isFinite(lat)||!Number.isFinite(lon))return;
+        manual.choose({lat,lon});
+      }
+      map.on('click',function(event){if(event.originalEvent?.isTrusted)select(event.lngLat);});
+      var center=document.createElement('button');center.type='button';center.className='p40-button';
+      center.textContent='בחירת מרכז המפה';
+      center.addEventListener('click',function(event){if(event.isTrusted)select(map.getCenter());},{signal});
+      container.append(center);
+    }
     return true;
   }
 
   window.TravelMateNearby = {
+    reverseGeocode,
     lookupCurrentArea:lookupCurrentArea,
     mountResultMap:mountResultMap,
     categories: categoryRegistry,

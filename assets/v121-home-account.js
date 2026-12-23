@@ -708,6 +708,69 @@
    if(view.current())message('לא ניתן לפתוח את טופס החשבון כעת');
   }
  }
+ const inspirationSource=document.querySelector('[data-v121-home-carousel-source]');
+ const inspirationCovers=['japan.jpg','italy-clean.jpg','tower.jpg','park.jpg','greece.jpg'];
+ const publicTripRoutes=new Set(['trip/japan-2027/index.html','trip/italy-2028/index.html']);
+ const inspirationSlides=Array.from(inspirationSource?.querySelectorAll('[data-carousel-slide]')||[])
+  .map((node,index)=>({
+   title:node.querySelector('h2')?.textContent,
+   description:node.querySelector('p')?.textContent,
+   label:node.querySelector('a,button')?.textContent.trim(),
+   href:node.querySelector('a')?.getAttribute('href'),
+   cover:inspirationCovers[index],
+   initial:node.classList.contains('active')
+  })).filter(slide=>slide.title&&slide.cover);
+ let inspirationIndex=Math.max(0,inspirationSlides.findIndex(slide=>slide.initial));
+ let inspirationVisit=null;
+ function publicInspiration(){
+  const region=el('section','v121-home-card v121-home-inspiration');
+  region.setAttribute('aria-label','רעיונות ליעד הבא');
+  const card=el('article','v121-home-inspiration-card'),cover=el('img');
+  cover.alt='';cover.decoding='async';
+  const details=el('div','v121-home-inspiration-copy');
+  card.append(cover,details);
+  const controls=el('div','v121-home-inspiration-controls');
+  const visit=inspirationVisit=new AbortController(), {signal}=visit;
+  const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
+  let timer,paused=motion.matches;
+  function paint(){
+   const slide=inspirationSlides[inspirationIndex];
+   cover.src='assets/v121-media/'+slide.cover;
+   const action=publicTripRoutes.has(slide.href)?el('a','v121-home-inspiration-link',slide.label):button(slide.label,wizard);
+   if(action instanceof HTMLAnchorElement)action.href=slide.href;
+   details.replaceChildren(el('h2','',slide.title),el('p','',slide.description),action);
+  }
+  function schedule(){
+   clearTimeout(timer);
+   if(signal.aborted||paused||motion.matches||document.hidden||
+      region.matches(':hover')||region.contains(document.activeElement))return;
+   timer=setTimeout(()=>move(1),3800);
+  }
+  function move(step){
+   if(signal.aborted||!region.isConnected)return;
+   inspirationIndex=(inspirationIndex+step+inspirationSlides.length)%inspirationSlides.length;
+   paint();
+   schedule();
+  }
+  const pause=button('השהיית דפדוף',()=>{
+   paused=!paused;
+   pause.textContent=paused?'המשך דפדוף':'השהיית דפדוף';
+   pause.setAttribute('aria-pressed',String(paused));
+   schedule();
+  });
+  pause.textContent=paused?'המשך דפדוף':'השהיית דפדוף';
+  pause.setAttribute('aria-pressed',String(paused));
+  pause.hidden=motion.matches;
+  controls.append(button('היעד הקודם',()=>move(-1)),pause,button('היעד הבא',()=>move(1)));
+  for(const event of ['focusin','pointerenter','pointerleave'])region.addEventListener(event,schedule,{signal});
+  region.addEventListener('focusout',()=>queueMicrotask(schedule),{signal});
+  document.addEventListener('visibilitychange',schedule,{signal});
+  motion.addEventListener('change',()=>{pause.hidden=motion.matches;schedule();},{signal});
+  signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
+  region.append(card,controls);
+  paint();schedule();
+  return region;
+ }
  function render(){
   if(!owner())return;
   if(window.TravelMateProfile40?.isOpen()&&window.TravelMateProfile40.refresh())return;
@@ -729,10 +792,11 @@
      pendingForm.dataset.scopeUser===String(d.user?.id||'') &&
      pendingForm.dataset.scopeGeneration===String(d.generation) && pendingForm.dataset.scopeTrip===state.tripId)return;
   if(editDraft&&(editDraft.userId!==String(d.user?.id||'')||editDraft.generation!==d.generation))editDraft=null;if(dirty&&trip&&dirty.dataset.scopeUser===String(d.user?.id||'')&&dirty.dataset.scopeGeneration===String(d.generation)){editDraft={userId:dirty.dataset.scopeUser,generation:d.generation,tripId:dirty.dataset.scopeTrip,values:Object.fromEntries([...dirty.querySelectorAll('input[name],textarea[name],select[name]')].map(n=>[n.name,n.value])),baseline:JSON.parse(dirty.dataset.baseline)};}preserveDock();generation++;
+  inspirationVisit?.abort();inspirationVisit=null;
   for(const child of Array.from(host.childNodes)) { if(child!==dateEditStatus && child!==tripListAnnouncer)child.remove(); }
   document.body.dataset.homeScreen=state.screen;host.dataset.screenId=state.screen;
   if (tripListAnnouncer && !['01','20'].includes(state.screen)) announceTripList('');
-  if(state.screen==='19'){host.append(heading('בית אישי — דשבורד','השראה למסע · לא טיול פעיל'));var stats=el('div','v121-home-stats');fillDashboardStats(stats,d);var box=el('section','v121-home-card');box.append(el('h2','','מה נרצה לעשות?'),row('להמשיך לטיולים שלי','רשימת טיולים, מצב וארכיון','suitcase',()=>go('01')),nearbyRow(),consultationRow());host.append(stats,box);}
+  if(state.screen==='19'){host.append(heading('בית אישי — דשבורד','השראה למסע · לא טיול פעיל'));var stats=el('div','v121-home-stats');fillDashboardStats(stats,d);var box=el('section','v121-home-card');box.append(el('h2','','מה נרצה לעשות?'),row('להמשיך לטיולים שלי','רשימת טיולים, מצב וארכיון','suitcase',()=>go('01')),nearbyRow(),consultationRow());host.append(stats,box);if(!d.user&&inspirationSlides.length)host.append(publicInspiration());}
   else if(['01','20'].includes(state.screen)){host.append(heading(state.screen==='01'?'הטיולים שלי':'ארכיון טיולים','כל הטיולים שלך, במקום אחד'));var search=el('input','v121-home-search');search.type='search';search.placeholder='חיפוש טיולים, יעדים או מקומות…';search.value=query;search.setAttribute('aria-label','חיפוש טיולים');var results=el('section','v121-home-results');
    var listRender = generation;
    var scope = d.tripList || {phase:d.ready?'confirmed':'initial',showTrips:d.ready};
