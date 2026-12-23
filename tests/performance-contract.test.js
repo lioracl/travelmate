@@ -14,13 +14,17 @@ const appScript = fs.readFileSync(path.join(root, 'assets/app.js'), 'utf8');
 const homeScript = fs.readFileSync(path.join(root, 'assets/home.js'), 'utf8');
 const homeHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const homeOrganizer = fs.readFileSync(path.join(root, 'assets/home-organizer.css'), 'utf8');
+const activeHome = fs.readFileSync(path.join(root, 'assets/v121-home-account.js'), 'utf8');
 
 test('home carousel does not eagerly assign all generated Unsplash backgrounds', () => {
   assert.match(home, /slide\.dataset\.slideImage = "url\('https:\/\/images\.unsplash\.com\//);
   assert.match(home, /if \(distance <= 1\) ensureSlideImage\(slide\)/);
   assert.doesNotMatch(home, /slide\.style\.setProperty\('--slide-image',[\s\S]{0,160}imageId/);
-  assert.equal((homeHtml.match(/data-carousel-slide style="--slide-image/g) || []).length, 1);
+  assert.equal((homeHtml.match(/data-carousel-slide style="--slide-image/g) || []).length, 0);
   assert.match(homeHtml, /data-carousel-slide data-slide-image=/);
+  assert.match(home, /hasAttribute\('data-v121-home-carousel-source'\).*return/);
+  assert.equal((activeHome.match(/cover\.src='assets\/v121-media\/'\+slide\.cover/g) || []).length, 1);
+  assert.doesNotMatch(activeHome, /images\.unsplash\.com/);
 });
 
 test('home mobile background keeps desktop quality while using a smaller mobile source', () => {

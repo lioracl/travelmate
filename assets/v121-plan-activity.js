@@ -185,7 +185,7 @@
   plan.addEventListener('click',check,options);
   plan.addEventListener('keydown',finish,options);
  }
- function editor(id,trigger,preferredDate,freeWindow,returnToCalendar){
+ function editor(id,trigger,preferredDate,freeWindow,calendarReturn){
   var c=context();
   if(!c)return;
   var item=id==null?null:uniquePlanRecord(c.trip.activities,id);
@@ -193,8 +193,11 @@
   var planner=window.TravelMatePlanner;
   var body=shell('27','הוספת פעילות / עריכה',c.trip,trigger);
   var form=el('form','v121-activity-form'),a=active;
-  a.form=form;a.returnActivityId=id;a.returnToCalendar=returnToCalendar;
-   if(returnToCalendar)a.root.querySelector('.v121-activity-header > .v121-round')
+  a.form=form;a.returnActivityId=id;
+   if(calendarReturn){
+    a.returnToCalendar=()=>calendarReturn.current()?calendarReturn.restore():retire(false);
+   }
+   if(calendarReturn)a.root.querySelector('.v121-activity-header > .v121-round')
     .setAttribute('aria-label','חזרה לעריכת האירוע');
   // Calendar and commitActivity distinguish an untimed item from a new one.
   const untimed=!!item && (item.time==null || item.time==='') &&
@@ -325,7 +328,7 @@
    const trackRoute=()=>{if(location.href!==returnRoute)routeChanged=true;};
    const navigation=window.navigation;
    navigation?.addEventListener('currententrychange',trackRoute,{signal:a.controller.signal});
-   submitActivityControl(form,status,()=>live(a,form)&&current(c),async view=>{
+   submitActivityControl(form,status,()=>live(a,form)&&current(c)&&(!calendarReturn||calendarReturn.current()),async view=>{
     let writeScope=c, selectedWindow;
     if(freeWindow){
      if(!view.current())throw Error('ACTIVITY_CONTEXT_CHANGED');
@@ -347,11 +350,14 @@
     return localOnly ? Promise.resolve(result).then(activityId=>({tripId:c.trip.id,activityId,remote:'PENDING'})) : result;
    },()=>{
     a.dirty=false;
-    if(returnToCalendar){returnToCalendar(true);return;}
-     const quickAdd=id==null && a.trigger?.matches('[data-wave-plan-add], .next25-add, [data-wave-plan-free-time]');
+    const quickAdd=id==null && a.trigger?.matches('[data-wave-plan-add], .next25-add, [data-wave-plan-free-time]');
     const returning=!routeChanged && returnDay===selectedDate && returnRoute===location.href &&
      document.body.dataset.tripView==='plan' && current(c) && context()?.trip.ownerId===c.trip.ownerId &&
      (document.activeElement===document.body || a.root.contains(document.activeElement));
+    if(calendarReturn){
+     if(returning && calendarReturn.current())calendarReturn.restore(true);else retire(false);
+     return;
+    }
     const restore=quickAdd && returning;
     const editRow=id!=null && a.trigger?.matches('[data-wave-activity-open]');
     const fromMenu=restore && a.trigger.closest('.v121-plan-menu');
@@ -1489,17 +1495,34 @@ else if(detailCurrent(note)){
      status.textContent='יש לשמור או לבטל את השינויים לפני פתיחת העורך המלא.';
      return;
     }
-    editor(id,fullEditor,selected,null,saved=>{
-     const returned=context();
-     if(!sameProjection(editScope,returned)||returned.trip.ownerId!==editScope.trip.ownerId||
-        document.body.dataset.tripView!=='plan')return;
-     const item=uniquePlanRecord(returned.trip.activities,id);
-     if(saved&&item&&item.date!==selected){
-      selected=item.date;month=new Date(selected+'T12:00:00Z');month.setUTCDate(1);
+    const route=location.href, cloud=window.TravelMateCloud, lease=cloud?.currentSessionLease?.();
+    let departed=false;
+    function currentReturn(){
+     const visit=context(), live=cloud?.currentSessionLease?.();
+     return !departed&&location.href===route&&document.body.dataset.tripView==='plan' &&
+      window.TravelMateCloud===cloud&&lease?.actor===editScope.userId&&!!lease.lineage &&
+      live?.actor===lease.actor&&live.generation===editScope.generation&&live.lineage===lease.lineage &&
+      live.expiresAt>Date.now()&&sameProjection(editScope,visit)&&visit.trip.ownerId===editScope.trip.ownerId;
+    }
+    if(!currentReturn())return;
+    editor(id,fullEditor,selected,null,{
+     current:currentReturn,
+     restore(saved){
+      if(!currentReturn()){retire(false);return;}
+      const item=uniquePlanRecord(context().trip.activities,id);
+      if(saved&&item&&item.date!==selected){
+       selected=item.date;month=new Date(selected+'T12:00:00Z');month.setUTCDate(1);
+      }
+      if(item){renderEvent(item);active?.root.querySelector('[data-calendar-full-editor]')?.focus();}
+      else renderCalendar('day');
      }
-     if(item){renderEvent(item);active?.root.querySelector('[data-calendar-full-editor]')?.focus();}
-     else renderCalendar('day');
     });
+    if(!active||active===a)return;
+    const options={signal:active.controller.signal};
+    function trackRoute(){if(location.href!==route||document.body.dataset.tripView!=='plan')departed=true;}
+    window.navigation?.addEventListener('currententrychange',trackRoute,options);
+    window.addEventListener('popstate',trackRoute,options);
+    window.addEventListener('travelmate:viewchange',trackRoute,options);
    },'v121-activity-cancel',a);
    fullEditor.dataset.calendarFullEditor='';
    form.append(fullEditor,status,save,btn('ביטול ללא שינוי',cancel,'v121-activity-cancel',a));
@@ -2004,10 +2027,11 @@ else if(detailCurrent(note)){
    if(todayData?.focus)return todayData.focus;
    const api=window.TravelMateToday, latest=contactTrip(c);
    if(!api||!latest)return null;
+   const currentDay=planToday();
    for(const day of dates){
-    if(day<=today)continue;
+    if(day<=currentDay)continue;
     const focus=api.currentOrNext(api.agenda(latest,day),0,day);
-    if(focus)return focus;
+    if(focus)return {...focus,state:'next'};
    }
    return null;
   }
@@ -2025,7 +2049,8 @@ else if(detailCurrent(note)){
    pin.hidden=!focus||!contactTrip(c);
    pin.setAttribute('aria-pressed',String(Boolean(pinnedNext)));
    pin.textContent=pinnedNext?'ביטול הצמדה':'הצמדה';
-   actions.classList.toggle('v121-plan-next-pinned',Boolean(pinnedNext));
+   if(pinnedNext)actions.dataset.planNextPinned='';
+   else delete actions.dataset.planNextPinned;
    todayLabel.textContent=focus?.state==='current'?'הפעילות כעת':'הפעילות הבאה';
    todayTitle.textContent=focus?.title||'אין פעילות קרובה להצגה';
    todayTime.hidden=!focus?.time;

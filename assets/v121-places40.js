@@ -1304,7 +1304,7 @@
     var group = el('div','p40-saved-sources');
     group.id = 'p40-saved-sources';
     group.hidden = true;
-    function appendLink(label, value, remoteImage) {
+    function appendLink(label, value, remoteImage, currentLink) {
       if (typeof value !== 'string' || !value.trim()) return;
       var url;
       try { url = new URL(value); } catch (error) { return; }
@@ -1313,7 +1313,8 @@
       var link = el('a','p40-button',label);
       link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
       function checkOwner(event) {
-        if (group.hidden || !root || root.inert || !root.contains(link) || !same(owner,context())) event.preventDefault();
+        if (group.hidden || !root || root.inert || !root.contains(link) || !same(owner,context()) ||
+           (currentLink && !currentLink())) event.preventDefault();
       }
       link.addEventListener('click',checkOwner);
       link.addEventListener('auxclick',checkOwner);
@@ -1321,13 +1322,15 @@
       group.append(link);
     }
     appendLink('ביקורות באתר המקור',place.ratingsUrl);
-    if(!place.ratingsUrl && /^osm:(node|way|relation):[1-9]\d*$/.test(place.sourceId||'') &&
+    const liveResult=providerDetail?.place===place?providerDetail:null;
+    if(liveResult && !place.ratingsUrl && /^osm:(node|way|relation):[1-9]\d*$/.test(place.sourceId||'') &&
        place.sourceUrl==='https://www.openstreetmap.org/'+place.sourceId.slice(4).replace(':','/') &&
        typeof place.name==='string'&&place.name.trim()&&Number.isFinite(place.lat)&&Number.isFinite(place.lon)&&
        Math.abs(place.lat)<=90&&Math.abs(place.lon)<=180){
       const maps=new URL('https://www.google.com/maps/search/');
       maps.search=new URLSearchParams({api:'1',query:place.lat+','+place.lon});
-      appendLink('פתיחה ב־Google Maps',maps.href);
+      appendLink('פתיחה ב־Google Maps',maps.href,false,()=>
+        providerDetail===liveResult && !liveResult.locationExpired && navigator.onLine!==false);
     }
     appendLink('אתר המקום',place.officialUrl);
     appendLink('רשומת המקום במקור',place.sourceUrl);

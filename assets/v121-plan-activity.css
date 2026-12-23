@@ -534,12 +534,12 @@ body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin] {
 body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin][aria-pressed="true"] {
   text-decoration: underline;
 }
-body#v121-trip .v121-plan-native .v121-plan-actions.v121-plan-next-pinned {
+body#v121-trip .v121-plan-native .v121-plan-actions[data-plan-next-pinned] {
   position: sticky;
   inset-block-start: var(--safe-area-inset-top, 0px);
   z-index: 2;
   background: #f1f8ff;
 }
-html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-next-pinned {
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-actions[data-plan-next-pinned] {
   background: #122237;
 }

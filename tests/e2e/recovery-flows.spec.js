@@ -65,7 +65,11 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
    window.maplibregl={Map:TestMap,Marker,NavigationControl:class{},AttributionControl:class{},
      getRTLTextPluginStatus:()=> 'loaded',setRTLTextPlugin(){}};
   },baseURL);
-  let providerRequests=0;
+  let providerRequests=0,mapsRequests=0;
+  page.on('request',request=>{
+   const url=new URL(request.url());
+   if(url.hostname==='www.google.com'&&url.pathname==='/maps/search/')mapsRequests++;
+  });
   const nearby=await openNearby(page,baseURL,0,route=>{
    providerRequests++;
    expect(route.request().method()).toBe('POST');
@@ -96,6 +100,14 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   await details.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true}).click();
   await expect(details.getByRole('link',{name:'אתר המקום',exact:true})).toHaveAttribute('href','https://example.invalid/cafe');
   await expect(details.getByRole('link',{name:'אתר המקום',exact:true})).toHaveAttribute('rel',/noopener/);
+  const google=details.getByRole('link',{name:'פתיחה ב־Google Maps',exact:true});
+  await expect(google).toHaveCount(1);
+  await expect(google).toHaveAttribute('rel','noopener noreferrer');
+  await expect(google).toHaveAttribute('target','_blank');
+  const destination=new URL(await google.getAttribute('href'));
+  expect([destination.origin,destination.pathname,destination.searchParams.get('query')]).toEqual([
+   'https://www.google.com','/maps/search/','32.101,34.801'
+  ]);
   expect(await page.evaluate(()=>qaMaps)).toEqual({mounted:1,removed:1});
   await details.locator('[data-p40-provider-save]').click();
   await expect.poll(async()=>(await ownerTrip(page,qaTrip)).savedPlaces.length).toBe(1);
@@ -112,16 +124,10 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   await saved.getByRole('button',{name:'פרטי בית קפה בדיקה',exact:true}).click();
   await details.getByRole('button',{name:'ביקורות ומקומות נוספים',exact:true}).click();
   await expect(details.locator('a[href="https://example.invalid/cafe"]')).toHaveAttribute('rel',/noopener/);
+  await expect(details.getByRole('link',{name:'פתיחה ב־Google Maps',exact:true})).toHaveCount(0);
   await overflow(page);expect(errors).toEqual([]);
-  const google=details.getByRole('link',{name:'פתיחה ב־Google Maps',exact:true});
-  await expect(google).toHaveCount(1);
-  await expect(google).toHaveAttribute('rel','noopener noreferrer');
-  await expect(google).toHaveAttribute('target','_blank');
-  const destination=new URL(await google.getAttribute('href'));
-  expect([destination.origin,destination.pathname,destination.searchParams.get('query')]).toEqual([
-   'https://www.google.com','/maps/search/','32.101,34.801'
-  ]);
   expect(providerRequests).toBe(1);
+  expect(mapsRequests).toBe(0);
  });
  test('Budget quick expense, converter direction and persisted summary (deterministic rate cache)',async({page,baseURL})=>{
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
@@ -145,7 +151,7 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   const trip={...qaTrip,savedPlaces:[{id:'qa-museum',name:'Museum Rome',address:'QA Museum address',lat:41.904,lon:12.495}],activities:[
    {id:'past',title:'Earlier QA activity',date:'2026-10-12',time:'12:00',duration:60,scheduleMode:'fixed'},
-   {id:'future',title:'Deterministic next activity',date:'2026-10-14',time:'12:00',duration:60,scheduleMode:'fixed',
+   {id:'future',title:'Deterministic next activity',date:'2026-10-14',time:width===390?'00:00':'12:00',duration:60,scheduleMode:'fixed',
     savedPlaceId:'qa-museum',locationName:'Museum Rome',address:'QA Museum address'}
   ]};
   await openOwned(page,baseURL,{trip,view:'plan',theme});
@@ -153,6 +159,7 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
   const next=plan.locator('[data-wave-plan-today]');
   const pin=plan.locator('[data-wave-plan-today-pin]');
   await expect(next).toContainText('Deterministic next activity');
+  await expect(next).toContainText('הפעילות הבאה');
   await pin.click();
   await expect(pin).toHaveAttribute('aria-pressed','true');
   await page.screenshot({path:test.info().outputPath('banner-'+width+'-'+theme+'.png')});

@@ -159,7 +159,8 @@
   function reverseAddress(result) { if (!result) return ''; return result.display_name || Object.values(result.address || {}).filter(Boolean).slice(0, 5).join(', '); }
   function reverseGeocode(lat, lon, signal) {
     var url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&extratags=1&namedetails=1&zoom=18&lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon);
-    return fetchWithTimeout(url, {headers:{Accept:'application/json','Accept-Language':'he,en;q=0.8'}}, 9000, signal, function(response) {
+    return fetchWithTimeout(url, {headers:{Accept:'application/json','Accept-Language':'he,en;q=0.8'},
+      redirect:'error',referrerPolicy:'no-referrer',credentials:'omit'}, 9000, signal, function(response) {
       if (response.status === 429) throw new Error('RATE_LIMIT');
       if (!response.ok) throw new Error('REVERSE_FAILED');
       return response.json();
