@@ -284,3 +284,26 @@ html body.home-page #modal-destination:is([data-wizard-stage="dates"],[data-wiza
 @media(min-width:768px){html body.home-page #modal-destination:is([data-wizard-stage="dates"],[data-wizard-stage="preferences"],[data-wizard-stage="summary"]) .destination-modal{padding:20px}}
 /* Frozen05 ends with create/back actions, without the earlier wizard dock. */
 html body.home-page #modal-destination[data-wizard-stage="summary"] .destination-modal>.tm121-dock{display:none}
+
+/* Android edge-to-edge: Screen 06 and Nearby 56 share one system-bar offset. */
+html[data-native-shell="android"] body#v121-trip[data-screen-id="06"]:is([data-trip-view="overview"],[data-trip-view="places"][data-places40][data-places40-screen="56"]) {
+  --tm-native-trip-safe-width:calc(100% - var(--tm-safe-left) - var(--tm-safe-right));
+}
+html[data-native-shell="android"] body#v121-trip[data-screen-id="06"]:is([data-trip-view="overview"],[data-trip-view="places"][data-places40][data-places40-screen="56"]) .workspace {
+  width:var(--tm-native-trip-safe-width);
+  margin-left:calc(var(--tm-safe-left) + max(0px, (var(--tm-native-trip-safe-width) - 430px) / 2));
+  margin-right:auto;
+}
+html[data-native-shell="android"] body#v121-trip[data-screen-id="06"]:is([data-trip-view="overview"],[data-trip-view="places"][data-places40][data-places40-screen="56"]) .workspace > main.content {
+  padding-top:var(--tm-safe-top);
+  padding-bottom:calc(110px + var(--tm-safe-bottom));
+}
+html[data-native-shell="android"] body#v121-trip[data-screen-id="06"][data-trip-view="places"][data-places40][data-places40-screen="56"] .workspace > main.content {
+  padding-bottom:calc(112px + var(--tm-safe-bottom));
+}
+html[data-native-shell="android"] body#v121-trip[data-screen-id="06"]:is([data-trip-view="overview"],[data-trip-view="places"][data-places40][data-places40-screen="56"]) .v06-dock {
+  bottom:var(--tm-safe-bottom);
+  left:calc(50% + (var(--tm-safe-left) - var(--tm-safe-right)) / 2);
+  width:var(--tm-native-trip-safe-width);
+  padding-bottom:8px;
+}
