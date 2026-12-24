@@ -347,7 +347,20 @@
   ['travelmate:account-context-changed','travelmate:home-auth','travelmate:trip-write-forbidden'].forEach(function(name){win.addEventListener(name,function(){if(pendingStep){
     pendingStep.retired=true;
     if(!pendingStep.current())pendingStep=null;
-   }flow.reset();preview=null;message='';active=false;check.setAttribute('aria-expanded','false');var card=win.document.querySelector('[data-smart-trip-mode]');if(card)card.hidden=true;});});
+   }
+   flow.reset();
+   preview=null;
+   alternativeByKey={};
+   message='';
+   active=false;
+   check.setAttribute('aria-expanded','false');
+   check.removeAttribute('aria-controls');
+   var card=win.document.querySelector('[data-smart-trip-mode]');
+   if(card){
+    card.hidden=true;
+    card.querySelector('[data-smart-decisions]')?.remove();
+   }
+  });});
  }
  return Object.freeze({controller:controller,openCandidate:openCandidate,mount:mount,selectLiveTransitions:selectLiveTransitions,buildWeatherByKey:buildWeatherByKey});
 });
