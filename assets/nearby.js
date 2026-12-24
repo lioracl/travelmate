@@ -128,27 +128,50 @@
       }
     } var controllers=endpoints.map(function(){return new AbortController()}),abortAll=function(){controllers.forEach(function(controller){controller.abort()})};if(searchSignal)searchSignal.addEventListener('abort',abortAll,{once:true});var requests = endpoints.map(function (endpoint,index) { return new Promise(function(resolve,reject){ var started=false,delayTimer=null,abortBeforeStart=function(){if(started)return;clearTimeout(delayTimer);reject(new DOMException('Mirror cancelled','AbortError'))};function start(){if(started)return;started=true;controllers[index].signal.removeEventListener('abort',abortBeforeStart);if(controllers[index].signal.aborted){reject(new DOMException('Mirror cancelled','AbortError'));return}requestOverpass(endpoint,query,controllers[index].signal,false).then(function(data){controllers.forEach(function(controller,controllerIndex){if(controllerIndex!==index)controller.abort()});resolve(data)},reject)}controllers[index].signal.addEventListener('abort',abortBeforeStart,{once:true});if(index===0)start();else delayTimer=setTimeout(start,900*index) }); }); try { var data = await Promise.any(requests); writeResultCache(query,data); return data; } catch (error) { if(searchSignal&&searchSignal.aborted)throw new DOMException('Search aborted','AbortError');throw new Error('שירות המקומות עמוס כרגע. אפשר לנסות שוב בעוד רגע או לפתוח את החיפוש ב־Google Maps.'); } finally { if(searchSignal)searchSignal.removeEventListener('abort',abortAll);abortAll(); } }
   async function nativeCurrentPosition(cap, admitted) {
+    requireGpsScope(admitted);
     var geo=cap.Plugins&&cap.Plugins.Geolocation||cap.registerPlugin('Geolocation');
     var guidance='לא ניתן אישור למיקום. פתחו הגדרות Android ← אפליקציות ← TravelMate ← הרשאות ← מיקום.';
     try {
       var permission=await geo.checkPermissions();
-      if(admitted && !admitted())throw new DOMException('Search aborted','AbortError');
+      requireGpsScope(admitted);
       if(permission.location!=='granted'&&permission.coarseLocation!=='granted') {
         if(permission.location==='denied'&&permission.coarseLocation==='denied')throw new Error(guidance);
         permission=await geo.requestPermissions({permissions:['location']});
       }
       if(permission.location!=='granted'&&permission.coarseLocation!=='granted')throw new Error(guidance);
-      if(admitted && !admitted())throw new DOMException('Search aborted','AbortError');
-      return await geo.getCurrentPosition({enableHighAccuracy:permission.location==='granted',timeout:12000,maximumAge:15000});
+      requireGpsScope(admitted);
+      var position = await geo.getCurrentPosition({enableHighAccuracy:permission.location==='granted',timeout:12000,maximumAge:15000});
+      requireGpsScope(admitted);
+      return position;
     } catch(error) {
-      if(error&&error.message===guidance)throw error;
+      requireGpsScope(admitted);
+      if(error?.name==='AbortError'||error?.message===guidance)throw error;
       throw new Error(error&&/0003|permission|denied/i.test(String(error.code)+' '+error.message)?guidance:'המיקום אינו זמין כרגע. בדקו ששירותי המיקום מופעלים או בחרו נקודה במפה.');
     }
+  }
+  function requireGpsScope(admitted) {
+    if (admitted && !admitted()) throw new DOMException('Search aborted', 'AbortError');
   }
   function currentPosition(admitted) {
     var cap=window.Capacitor;
     if(cap&&cap.isNativePlatform&&cap.isNativePlatform()&&cap.getPlatform()==='android')return nativeCurrentPosition(cap,admitted);
-    return new Promise(function (resolve, reject) { if (!window.isSecureContext) { reject(new Error('כדי להשתמש ב־GPS יש לפתוח את האפליקציה מאתר מאובטח. אפשר להשתמש בחיפוש בעיר היעד או במפה.')); return; } if (!navigator.geolocation) { reject(new Error('הדפדפן אינו תומך במיקום GPS. אפשר לחפש בעיר היעד או לבחור נקודה במפה.')); return; } navigator.geolocation.getCurrentPosition(resolve, function (error) { var message = error.code === 1 ? 'לא ניתן אישור למיקום. אפשר לאפשר מיקום עבור TravelMate בהגדרות הפרטיות של המכשיר או הדפדפן.' : error.code === 3 ? 'קבלת המיקום ארכה יותר מדי. כדאי לנסות שוב במקום פתוח או להשתמש במפה.' : 'המיקום אינו זמין כרגע. אפשר לנסות שוב או לבחור נקודה במפה.'; reject(new Error(message)); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }); }); }
+    return new Promise(function (resolve, reject) {
+      requireGpsScope(admitted);
+      if (!window.isSecureContext) { reject(new Error('כדי להשתמש ב־GPS יש לפתוח את האפליקציה מאתר מאובטח. אפשר להשתמש בחיפוש בעיר היעד או במפה.')); return; }
+      if (!navigator.geolocation) { reject(new Error('הדפדפן אינו תומך במיקום GPS. אפשר לחפש בעיר היעד או לבחור נקודה במפה.')); return; }
+      function current() {
+        try { requireGpsScope(admitted); return true; }
+        catch (error) { reject(error); return false; }
+      }
+      navigator.geolocation.getCurrentPosition(function (position) {
+        if (current()) resolve(position);
+      }, function (error) {
+        if (!current()) return;
+        var message = error.code === 1 ? 'לא ניתן אישור למיקום. אפשר לאפשר מיקום עבור TravelMate בהגדרות הפרטיות של המכשיר או הדפדפן.' : error.code === 3 ? 'קבלת המיקום ארכה יותר מדי. כדאי לנסות שוב במקום פתוח או להשתמש במפה.' : 'המיקום אינו זמין כרגע. אפשר לנסות שוב או לבחור נקודה במפה.';
+        reject(new Error(message));
+      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 });
+    });
+  }
 
   function gpsSearchRadius(accuracy) { return Math.round(Math.min(140, Math.max(30, Number(accuracy || 30) * 1.6))); }
   function normalizePlaceName(value) { return String(value || '').trim().toLocaleLowerCase().replace(/[\s\-_.,'״׳()]+/g, ' '); }
@@ -259,20 +282,33 @@
   function enableRtlText(MapLibre) { var status = MapLibre.getRTLTextPluginStatus && MapLibre.getRTLTextPluginStatus(); if (!MapLibre.setRTLTextPlugin) return Promise.reject(new Error('RTL_PLUGIN_UNSUPPORTED')); if (status === 'loaded') return Promise.resolve(MapLibre); var load = status === 'loading' ? Promise.resolve() : MapLibre.setRTLTextPlugin(rtlPluginUrl, false); return Promise.resolve(load).then(function () { return new Promise(function (resolve, reject) { var started = Date.now(); (function check() { var current = MapLibre.getRTLTextPluginStatus && MapLibre.getRTLTextPluginStatus(); if (current === 'loaded') { resolve(MapLibre); return; } if (current === 'error' || Date.now() - started > 10000) { reject(new Error('RTL_PLUGIN_FAILED:' + current)); return; } setTimeout(check, 80); })(); }); }); }
   function loadMapLibrary() {
     if (mapLibraryPromise) return mapLibraryPromise;
-    if (window.maplibregl) return enableRtlText(window.maplibregl);
     mapLibraryPromise = new Promise(function (resolve, reject) {
+      if (window.maplibregl) {
+        Promise.resolve().then(function () { return enableRtlText(window.maplibregl); }).then(resolve, reject);
+        return;
+      }
       var css = document.createElement('link');
       css.rel = 'stylesheet';
       css.href = 'https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css';
-      document.head.appendChild(css);
       var script = document.createElement('script');
       script.src = 'https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js';
-      script.onload = function () { enableRtlText(window.maplibregl).then(resolve, reject); };
-      script.onerror = function () {
+      function finish() {
+        clearTimeout(timer);
+        script.onload = script.onerror = null;
+      }
+      function fail() {
+        finish();
         script.remove();
         css.remove();
         reject(new Error('לא הצלחנו לטעון את המפה. בדוק את החיבור לאינטרנט ונסה שוב.'));
+      }
+      var timer = setTimeout(fail, 12000);
+      script.onload = function () {
+        finish();
+        Promise.resolve().then(function () { return enableRtlText(window.maplibregl); }).then(resolve, reject);
       };
+      script.onerror = fail;
+      document.head.appendChild(css);
       document.head.appendChild(script);
     }).catch(function (error) {
       mapLibraryPromise = null;
@@ -696,7 +732,7 @@
       return {trip:trip,now:now,current:current};
     }
 
-    async function executeGpsSearch(){if(gpsRequestPending)return;gpsRequestPending=true;var gpsSequence=searchSequence;try{var permissionMode = await requestGpsConsent(panel);if(gpsSequence!==searchSequence)return; if (permissionMode === 'denied') { status.classList.remove('is-error'); status.textContent = 'החיפוש לפי GPS בוטל. המפה עדיין זמינה סביב יעד הטיול.'; return; } gpsButton.disabled = true;controls.executeButton.disabled=true; gpsButton.setAttribute('aria-busy', 'true'); status.classList.remove('is-error', 'is-warning'); status.textContent = permissionMode === 'session' ? 'מקבל מיקום בזמן שהאפליקציה פתוחה…' : 'מקבל מיקום חד־פעמי מהמכשיר…'; results.innerHTML = ''; try { var position = await currentPosition();if(gpsSequence!==searchSequence)return; lastGps=lastPoint={lat:position.coords.latitude,lon:position.coords.longitude};searchLocationContext={type:'gps',label:'המיקום הנוכחי',point:lastGps};panel.dataset.locationContext=searchLocationContext.type;if(map){map.easeTo({center:[lastGps.lon,lastGps.lat],zoom:15});if(userMarker)userMarker.setLngLat([lastGps.lon,lastGps.lat]);else userMarker=new window.maplibregl.Marker({color:'#1976d2'}).setLngLat([lastGps.lon,lastGps.lat]).addTo(map);}await searchAt(lastGps.lat,lastGps.lon,position.coords.accuracy); } catch (error) { if(gpsSequence!==searchSequence)return;status.classList.add('is-error'); status.textContent = navigator.onLine === false ? 'אין כרגע חיבור לרשת. המיקום לא נשמר; אפשר לנסות שוב כשהחיבור יחזור.' : error && error.message || 'לא הצלחנו לזהות את המקום כרגע. אפשר לנסות שוב או לבחור נקודה במפה.'; } finally { gpsButton.disabled = false;controls.executeButton.disabled=false; gpsButton.removeAttribute('aria-busy'); } }finally{gpsRequestPending=false;} }
+    async function executeGpsSearch(){if(gpsRequestPending)return;gpsRequestPending=true;var gpsSequence=searchSequence;function admitted(){return gpsSequence===searchSequence&&panel.isConnected!==false;}try{var permissionMode = await requestGpsConsent(panel);if(!admitted())return; if (permissionMode === 'denied') { status.classList.remove('is-error'); status.textContent = 'החיפוש לפי GPS בוטל. המפה עדיין זמינה סביב יעד הטיול.'; return; } gpsButton.disabled = true;controls.executeButton.disabled=true; gpsButton.setAttribute('aria-busy', 'true'); status.classList.remove('is-error', 'is-warning'); status.textContent = permissionMode === 'session' ? 'מקבל מיקום בזמן שהאפליקציה פתוחה…' : 'מקבל מיקום חד־פעמי מהמכשיר…'; results.innerHTML = ''; try { var position = await currentPosition(admitted);if(!admitted())return; lastGps=lastPoint={lat:position.coords.latitude,lon:position.coords.longitude};searchLocationContext={type:'gps',label:'המיקום הנוכחי',point:lastGps};panel.dataset.locationContext=searchLocationContext.type;if(map){map.easeTo({center:[lastGps.lon,lastGps.lat],zoom:15});if(userMarker)userMarker.setLngLat([lastGps.lon,lastGps.lat]);else userMarker=new window.maplibregl.Marker({color:'#1976d2'}).setLngLat([lastGps.lon,lastGps.lat]).addTo(map);}await searchAt(lastGps.lat,lastGps.lon,position.coords.accuracy); } catch (error) { if(!admitted())return;status.classList.add('is-error'); status.textContent = navigator.onLine === false ? 'אין כרגע חיבור לרשת. המיקום לא נשמר; אפשר לנסות שוב כשהחיבור יחזור.' : error && error.message || 'לא הצלחנו לזהות את המקום כרגע. אפשר לנסות שוב או לבחור נקודה במפה.'; } finally { gpsButton.disabled = false;controls.executeButton.disabled=false; gpsButton.removeAttribute('aria-busy'); } }finally{gpsRequestPending=false;} }
     async function executePlacesSearch(){panel.dataset.searchExecutedWithCategories=selectedCategoryKeys.join(',');panel.dataset.searchExecutedWithCategory=selectedCategoryKeys[0]||'all';if(selectedSearchMode==='gps'){await executeGpsSearch();return;}if(selectedSearchMode==='map'){if(mapShell.hidden){panel.dataset.mapOpenReason='browse';mapButton.click();return;}if(mapSearch.disabled){status.textContent='הזיזו את המפה או בחרו נקודה, ואז לחצו „חיפוש באזור הזה”.';return;}mapSearch.click();return;}var attempt=++destinationSequence, generation=searchSequence;
       var point=searchLocationContext.point||destinationPoint()||await requestDestination();
       if(attempt!==destinationSequence || generation!==searchSequence || selectedSearchMode!=='destination')return;
@@ -718,9 +754,10 @@
       else if(fixedAvailable!==null&&Number.isFinite(Number(fixedAvailable)))available=Math.min(available,Number(fixedAvailable));
       gpsRequestPending=true;
       var gpsSequence=searchSequence;
+      function admitted(){return gpsSequence===searchSequence&&panel.isConnected!==false&&scope.current();}
       try{
         var permissionMode=await requestGpsConsent(panel);
-        if(gpsSequence!==searchSequence)return;
+        if(gpsSequence!==searchSequence || panel.isConnected===false)return;
         if(!scope.current()){status.textContent='חלון הזמן או הטיול השתנו. אפשר לחפש שוב.';return;}
         if(permissionMode==='denied'){
           status.classList.remove('is-error');
@@ -729,8 +766,8 @@
         }
         status.classList.remove('is-error','is-warning');
         status.textContent='מקבל מיקום חד־פעמי כדי למצוא משהו קרוב…';
-        var position=await currentPosition();
-        if(gpsSequence!==searchSequence)return;
+        var position=await currentPosition(admitted);
+        if(gpsSequence!==searchSequence || panel.isConnected===false)return;
         if(!scope.current()){status.textContent='חלון הזמן או הטיול השתנו. אפשר לחפש שוב.';return;}
         var request=helper.buildNearbyRequest({
           trip:scope.trip,now:now,position:{lat:position.coords.latitude,lon:position.coords.longitude},
@@ -744,7 +781,7 @@
         panel.dataset.contextualNearbyTime=helper.clockTime(now.getHours()*60+now.getMinutes());
         await searchAt(request.lat,request.lon,position.coords.accuracy,request,scope);
       }catch(error){
-        if(gpsSequence!==searchSequence || !scope.current())return;
+        if(!admitted())return;
         status.classList.add('is-error');
         status.textContent='לא הצלחנו לקבל מיקום. אפשר להמשיך בחיפוש רגיל בעיר היעד או במפה.';
       }finally{gpsRequestPending=false;}

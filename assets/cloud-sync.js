@@ -4054,16 +4054,33 @@
   }
 
   function retryPendingTrips() {
-    var pending = getLocalTrips().some(function (trip) { return trip && (trip.syncStatus === 'pending' || trip.syncStatus === 'failed' || trip.syncStatus === 'unknown'); });
-    if (!pending) return Promise.resolve([]);
-    return syncLocalTrips().then(function (trips) {
-      var unsynced = getLocalTrips().some(function (trip) { return trip && (trip.syncStatus === 'pending' || trip.syncStatus === 'failed' || trip.syncStatus === 'unknown'); });
-      if (!unsynced) window.dispatchEvent(new CustomEvent('travelmate:sync-restored', { detail: { trips: visibleTrips(trips) } }));
+    if (!getLocalTrips().some(isPendingSync)) return Promise.resolve([]);
+    return syncWithRecoveryNotice();
+  }
+
+  var recoveryNotices = new WeakMap();
+  function isPendingSync(trip) {
+    return trip && (trip.syncStatus === 'pending' || trip.syncStatus === 'failed' || trip.syncStatus === 'unknown');
+  }
+
+  function syncWithRecoveryNotice() {
+    var actor = activeUserId();
+    var generation = authGeneration;
+    var pending = syncLocalTrips();
+    if (recoveryNotices.has(pending)) return recoveryNotices.get(pending);
+    function current() {
+      return !!actor && actor === activeUserId() && generation === authGeneration && navigator.onLine !== false;
+    }
+    var notice = pending.then(function (trips) {
+      if (current() && !getLocalTrips().some(isPendingSync))
+        window.dispatchEvent(new CustomEvent('travelmate:sync-restored', { detail: { trips: visibleTrips(trips) } }));
       return trips;
-    }).catch(function (error) {
-      window.dispatchEvent(new CustomEvent('travelmate:sync-error', { detail: error }));
+    }, function (error) {
+      if (current()) window.dispatchEvent(new CustomEvent('travelmate:sync-error', { detail: error }));
       throw error;
     });
+    recoveryNotices.set(pending, notice);
+    return notice;
   }
 
   function captchaToken() {
@@ -4624,14 +4641,7 @@
   }
 
   window.addEventListener('online', function () {
-    syncLocalTrips().then(function (trips) {
-      var unsynced = getLocalTrips().some(function (trip) {
-        return trip && (trip.syncStatus === 'pending' || trip.syncStatus === 'failed' || trip.syncStatus === 'unknown');
-      });
-      if (!unsynced) window.dispatchEvent(new CustomEvent('travelmate:sync-restored', { detail: { trips: visibleTrips(trips) } }));
-    }).catch(function (error) {
-      window.dispatchEvent(new CustomEvent('travelmate:sync-error', { detail: error }));
-    });
+    syncWithRecoveryNotice().catch(function () {});
   });
 
   window.TravelMateCloud = {
