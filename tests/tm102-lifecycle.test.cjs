@@ -39,6 +39,63 @@ test('Nearby never prompts on an already retired browser route',async()=>{
  await assert.rejects(Promise.resolve().then(()=>ctx.position(()=>false)),{name:'AbortError'});
  assert.equal(requests,0);
 });
+test('legacy Nearby does not send coordinates after logout or navigation with a connected panel', async () => {
+ const source = read('nearby.js');
+ const listeners = new Map();
+ let actor = 'A';
+ let generation = 1;
+ let finishPosition;
+ let providerCalls = 0;
+ const status = { classList: { add() {}, remove() {} } };
+ const ctx = {
+  AbortController, DOMException, searchSequence: 0, gpsRequestPending: false,
+  location: { href: 'https://qa.invalid/trip#places' },
+  document: { body: { dataset: { tripView: 'places' } } },
+  panel: { isConnected: true, dataset: {} }, status, results: {},
+  controls: { executeButton: {} }, gpsButton: { setAttribute() {}, removeAttribute() {} },
+  window: {
+   TravelMateCloud: { currentUserId: () => actor, currentIdentityGeneration: () => generation },
+   addEventListener: (name, listener) => listeners.set(name, listener),
+   removeEventListener: name => listeners.delete(name)
+  },
+  requestGpsConsent: async () => 'once',
+  currentPosition: () => new Promise(resolve => { finishPosition = resolve; }),
+  searchAt: async () => { providerCalls++; }, map: null,
+  lastGps: null, lastPoint: null, searchLocationContext: null
+ };
+ vm.runInNewContext(extract(source, '  function captureGpsScope', '  function requireGpsScope') +
+  extract(source, '    async function executeGpsSearch', '    async function executePlacesSearch') +
+  ';this.search=executeGpsSearch;', ctx);
+
+ const position = { coords: { latitude: 1, longitude: 2, accuracy: 20 } };
+ const first = ctx.search();
+ await new Promise(setImmediate);
+ actor = 'B';
+ generation++;
+ listeners.get('travelmate:account-context-changed')({ type: 'travelmate:account-context-changed' });
+ finishPosition(position);
+ await first;
+ assert.equal(ctx.lastGps, null);
+ assert.equal(providerCalls, 0);
+ assert.equal(listeners.size, 0);
+
+ const second = ctx.search();
+ await new Promise(setImmediate);
+ ctx.document.body.dataset.tripView = 'plan';
+ listeners.get('travelmate:viewchange')({ type: 'travelmate:viewchange' });
+ ctx.document.body.dataset.tripView = 'places';
+ finishPosition(position);
+ await second;
+ assert.equal(providerCalls, 0);
+ assert.equal(listeners.size, 0);
+
+ const current = ctx.search();
+ await new Promise(setImmediate);
+ finishPosition(position);
+ await current;
+ assert.equal(providerCalls, 1);
+ assert.equal(listeners.size, 0);
+});
 test('map script timeout clears the failed loader so a later search can recover',async()=>{
  const src=read('nearby.js'); let watchdog;let token=0;const nodes=[];
  const ctx={mapLibraryPromise:null,window:{},setTimeout(fn){watchdog=fn;return ++token;},clearTimeout(){},

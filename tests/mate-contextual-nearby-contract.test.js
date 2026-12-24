@@ -88,7 +88,7 @@ test('Mate reuses Places contextual-nearby and never requests GPS directly',()=>
   assert.match(assistant,/panel\.dispatchEvent\(new CustomEvent\('travelmate:contextual-nearby'/);
   assert.doesNotMatch(assistant,/navigator\.geolocation|getCurrentPosition\s*\(/);
   assert.match(nearby,/panel\.addEventListener\('travelmate:contextual-nearby'/);
-  assert.match(nearby,/requestGpsConsent\(panel\)/);
+  assert.match(nearby,/requestGpsConsent\(panel,\{signal:gpsScope\.signal\}\)/);
 });
 
 test('local nearby action returns before the normal Gemini path',()=>{

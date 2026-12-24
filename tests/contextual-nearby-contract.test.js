@@ -18,7 +18,7 @@ test('Contextual Nearby is explicit, consent-gated and has no passive GPS loop',
   const app=read('assets/app.js'),nearby=read('assets/nearby.js');
   assert.match(app,/data-contextual-nearby-open/);assert.match(app,/ensureNearby\(\)\.then/);
   assert.match(app,/availableMinutesUntilNextFixed\(trip,now,30\)/);assert.match(app,/data-contextual-window/);
-  assert.match(nearby,/panel\.addEventListener\('travelmate:contextual-nearby'/);assert.match(nearby,/requestGpsConsent\(panel\)/);
+  assert.match(nearby,/panel\.addEventListener\('travelmate:contextual-nearby'/);assert.match(nearby,/requestGpsConsent\(panel,\{signal:gpsScope\.signal\}\)/);
   assert.match(nearby,/helper\.buildNearbyRequest/);assert.doesNotMatch(nearby,/setInterval\([^\n]*getCurrentPosition/);
 });
 test('Contextual mood shortcuts reuse Places categories and remain explicit',()=>{
@@ -57,5 +57,5 @@ test('Mini Route stays explicit and reuses Contextual Nearby without automatic p
   const app=read('assets/app.js'),nearby=read('assets/nearby.js');
   assert.match(app,/data-contextual-mini-route/);assert.match(app,/aria-pressed=\"false\"/);assert.match(app,/miniRoute:contextualMiniRoute/);
   assert.match(nearby,/buildMiniRoute\(assessed\.filter/);assert.match(nearby,/data-contextual-mini-route-result/);
-  assert.match(nearby,/requestGpsConsent\(panel\)/);assert.doesNotMatch(nearby,/buildMiniRoute[\s\S]{0,500}saveTrip|buildMiniRoute[\s\S]{0,500}savedPlaces\.push/);
+  assert.match(nearby,/requestGpsConsent\(panel,\{signal:gpsScope\.signal\}\)/);assert.doesNotMatch(nearby,/buildMiniRoute[\s\S]{0,500}saveTrip|buildMiniRoute[\s\S]{0,500}savedPlaces\.push/);
 });
