@@ -90,8 +90,10 @@
     if (!id) return null;
     var trip=window.TravelMateTripStore?.getTrip(data.tripId,data.ownerId);
     if (!trip || String(trip.ownerId)!==String(data.ownerId) || String(trip.id)!==String(data.tripId)) return null;
-    var destinations=(trip.savedPlaces||[]).filter(function (place) { return String(place.id)===id; });
-    return destinations.length===1 && typeof destinations[0].name==='string' && destinations[0].name.trim() ? id : null;
+    var destination=window.TravelMateToday?.admittedRows?.(trip,trip.savedPlaces)?.find(function (place) {
+      return String(place.id)===id;
+    });
+    return typeof destination?.name==='string' && destination.name.trim() ? id : null;
   }
   function openExpense(view,source) {
     var navigation=window.TravelMateHistory, opened=sameLodging(view);
