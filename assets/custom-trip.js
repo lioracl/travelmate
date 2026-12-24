@@ -966,7 +966,7 @@
       observedLineage = lineage;
       // An auth callback can retire financial authority while the initial read is in flight.
       if(financeVersion === budgetSessionVersion)admitBudgetSession(session);
-      if (tripPhase !== 'LOCAL_ONLY') tripPhase = session ? 'ACTIVE' : 'LOCAL_ONLY';
+      if (tripPhase !== 'LOCAL_ONLY') tripPhase = session && navigator.onLine !== false ? 'ACTIVE' : 'LOCAL_ONLY';
       reconcileConflictAction();
       var immediateTrip = localTrip();
       var inviteToken = new URLSearchParams(location.search).get('invite');
@@ -1235,7 +1235,16 @@
   function resumeLocalTrip() {
     refreshOverviewFromStore();
     if (tripPhase !== 'LOCAL_ONLY' || !currentTripContext() || navigator.onLine === false) return;
+    var budget = window.TravelMateBudget40;
+    var budgetSlot = document.body.dataset.tripView === 'budget' &&
+      window.TravelMateBudgetRead?.snapshot()?.mode === 'unavailable' &&
+      document.querySelector('#budget[data-v121-budget-route]');
     stopTripAuth(); tripEpoch += 1; tripPhase = 'RESTORING';
+    if (budgetSlot && budget?.unmount && budget.mount) {
+      // Rebind the masked route to this epoch before the new owner projection arrives.
+      budget.unmount();
+      budget.mount(budgetSlot);
+    }
     activateTripPage();
   }
   window.addEventListener('focus', resumeLocalTrip);
