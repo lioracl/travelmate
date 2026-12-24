@@ -905,7 +905,7 @@
     saved.dataset.p40Key='remove:'+p.id;
     saved.setAttribute('aria-label',p.name+' — הסרה מהמקומות השמורים'); saved.setAttribute('aria-pressed','true'); article.append(saved);
     if(screen==='12'){
-      var placementLabel=state.activity?'עדכון השיבוץ':scheduled?'שיבוץ כפעילות חדשה':'שיבוץ בתוכנית';
+      var placementLabel=state.activity?'עדכון שעת השיבוץ':scheduled?'שיבוץ כפעילות חדשה':'שיבוץ בתוכנית';
       var placementButton=button(placementLabel,function(node){
         void openPlacement(c,p.id,node,'12');
       },'p40-button p40-saved-placement','calendar-plus');
@@ -1428,7 +1428,7 @@
       var providerActions=el('div','p40-tools');
       providerActions.append(providerDetailSave(c,p));body.append(providerActions);
     } else {
-      var actions = el('div','p40-tools'); var link=relationship(c.trip,p); var save = button('הסרה מהמקומות השמורים',function(control){changeSavedRow(c,p,true,control);},'p40-button','heart'); save.disabled=link.protected || !window.TravelMateTripStore?.updateTrip; save.setAttribute('aria-pressed','true'); var placementButton=button('הוספה לתוכנית',function(node){void openPlacement(c,p.id,node,'11');},'p40-button','calendar-plus'); placementButton.dataset.p40PlacePlacement=''; placementButton.dataset.p40Key='place-placement:'+p.id; var directionsButton=button('ניווט',function(node){open('53',node,p.id);},'p40-button','route');directionsButton.dataset.p40Directions=''; placementButton.disabled=link.protected; actions.append(save,directionsButton,placementButton); itemTools(actions,c,p,signal); body.append(actions);
+      var actions = el('div','p40-tools'); var link=relationship(c.trip,p); var save = button('הסרה מהמקומות השמורים',function(control){changeSavedRow(c,p,true,control);},'p40-button','heart'); save.disabled=link.protected || !window.TravelMateTripStore?.updateTrip; save.setAttribute('aria-pressed','true'); var placementButton=button(link.activity?'עדכון שעת השיבוץ':'הוספה לתוכנית',function(node){void openPlacement(c,p.id,node,'11');},'p40-button','calendar-plus'); placementButton.dataset.p40PlacePlacement=''; placementButton.dataset.p40Key='place-placement:'+p.id; var directionsButton=button('ניווט',function(node){open('53',node,p.id);},'p40-button','route');directionsButton.dataset.p40Directions=''; placementButton.disabled=link.protected; actions.append(save,directionsButton,placementButton); itemTools(actions,c,p,signal); body.append(actions);
     }
     var about = el('section','p40-card'); about.append(el('h2','','על המקום'),el('p','',p.description || (fromProvider ? 'המקור לא מסר תיאור למקום.' : 'לא נשמר תיאור למקום.')),el('p','p40-address',p.address || (fromProvider ? 'המקור לא מסר כתובת.' : 'כתובת לא נשמרה'))); body.append(about);
     var sources = el('section','p40-card');
