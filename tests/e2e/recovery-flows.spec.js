@@ -6,7 +6,7 @@ async function seed(page,theme){
  const trip={id:'recovery-qa',country:'Italy',city:'Rome',start:date(-1),end:date(2),days:4,budget:1000,planInitialized:true,dayNotes:{},savedPlaces:[],expenses:[],activities:[{id:'future',title:'Deterministic next activity',date:date(1),time:'12:00',duration:60,scheduleMode:'fixed',lat:'',lon:'',locationName:'Museum Rome'},{id:'flex',title:'Flexible QA',date:date(),time:'10:00',scheduleMode:'flexible'}]};
  await page.addInitScript(({trip,theme})=>{if(!localStorage.getItem('travelmate-trips'))localStorage.setItem('travelmate-trips',JSON.stringify([trip]));localStorage.removeItem('travelmate-active-user');localStorage.setItem('travelmate-theme',theme);localStorage.setItem('travelmate-eur-rates:EUR',JSON.stringify({rate:3.72,rates:{ILS:3.72,EUR:1,USD:1.17,GBP:.87},ilsRates:{ILS:1,EUR:3.72,USD:3.72/1.17,GBP:3.72/.87},source:'Deterministic QA cache',date:'2026-10-12',savedAt:Date.now()}));
  window.__qaGpsCalls=0;window.__qaGpsError=0;Object.defineProperty(navigator,'geolocation',{value:{getCurrentPosition(success,failure){window.__qaGpsCalls++;setTimeout(()=>window.__qaGpsError?failure({code:window.__qaGpsError}):success({coords:{latitude:32.1,longitude:34.8,accuracy:125}}),30)}}});
- class MapMock{constructor(options){this.el=options.container;this.el.textContent='DETERMINISTIC MAP MOCK';this.handlers={};this.center={lat:32.1,lng:34.8};this.zoom=14;}on(name,fn){this.handlers[name]=fn;if(name==='style.load')setTimeout(fn,0);}addControl(){}getStyle(){return {layers:[]}}setLayoutProperty(){}getCenter(){return this.center}getZoom(){return this.zoom}easeTo(value){this.center={lat:value.center[1],lng:value.center[0]};this.zoom=value.zoom||this.zoom;}resize(){}getBounds(){return {getSouth:()=>32.09,getNorth:()=>32.11,getWest:()=>34.79,getEast:()=>34.81}}}
+ class MapMock{constructor(options){this.el=options.container;this.el.textContent='DETERMINISTIC MAP MOCK';this.handlers={};this.center={lat:32.1,lng:34.8};this.zoom=14;}on(name,fn){this.handlers[name]=fn;if(name==='style.load'||name==='load')setTimeout(fn,0);}off(){}addControl(){}getStyle(){return {layers:[]}}setLayoutProperty(){}getCenter(){return this.center}getZoom(){return this.zoom}easeTo(value){this.center={lat:value.center[1],lng:value.center[0]};this.zoom=value.zoom||this.zoom;}resize(){}getBounds(){return {getSouth:()=>32.09,getNorth:()=>32.11,getWest:()=>34.79,getEast:()=>34.81}}}
  class MarkerMock{constructor(options){this.el=options.element||document.createElement('span');this.el.classList.add('qa-marker');}setLngLat(value){this.coords=value;return this}addTo(map){map.el.append(this.el);return this}remove(){this.el.remove()}}
  window.maplibregl={Map:MapMock,Marker:MarkerMock,NavigationControl:class{},AttributionControl:class{},getRTLTextPluginStatus:()=> 'loaded',setRTLTextPlugin:()=>Promise.resolve()};
  },{trip,theme});
@@ -53,7 +53,8 @@ for(const width of [360,390,430])for(const theme of ['light','dark']){
    class TestMap{
     constructor({container}){this.container=container;qaMaps.mounted++;}
     addControl(){}
-    on(name,fn){if(name==='style.load')queueMicrotask(fn);}
+    on(name,fn){if(name==='style.load'||name==='load')queueMicrotask(fn);}
+    off(){}
     getStyle(){return {layers:[]};}
     remove(){qaMaps.removed++;this.container.replaceChildren();}
    }
@@ -253,7 +254,8 @@ test('Controlled manual-selection handler preserves a point when reverse geocodi
   localStorage.setItem('travelmate-destination-coords:rome qa|italy',JSON.stringify({lat:32.1,lon:34.8,savedAt:Date.parse('2026-10-13T08:30:00Z')}));
   class TestMap{
    constructor({container}){this.container=container;this.pin=document.createElement('button');this.pin.textContent='QA map point';container.append(this.pin);}
-   on(name,fn){if(name==='click')this.pin.addEventListener('click',event=>fn({originalEvent:event,lngLat:{lat:32.102,lng:34.802}}));}
+   off(){}
+   on(name,fn){if(name==='load')queueMicrotask(fn);if(name==='click')this.pin.addEventListener('click',event=>fn({originalEvent:event,lngLat:{lat:32.102,lng:34.802}}));}
    addControl(){}
    getCenter(){return {lat:32.1,lng:34.8};}
    remove(){this.container.replaceChildren();}

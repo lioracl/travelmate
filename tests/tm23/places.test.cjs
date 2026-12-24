@@ -289,7 +289,7 @@ for (const value of [false,true,[],{},' ','01.2N']) test('55 | invalid map input
   assert.equal(helper.coordinates({lat:'0',lon:0}).lat,0);
 });
 function lateGuidance(when,change){
-  const src=read('assets/nearby.js'),start=src.indexOf('\n\n',src.indexOf("results.addEventListener('click',function(event){var share="));
+  const src=read('assets/nearby.js'),start=src.indexOf('    async function searchAt(');
   const middle=src.indexOf('    async function executeGpsSearch',start);
   const eventStart=src.indexOf("    panel.addEventListener('travelmate:contextual-nearby',");
   const eventEnd=src.indexOf("    mapButton.addEventListener",eventStart);
@@ -321,7 +321,10 @@ function lateGuidance(when,change){
   vm.runInNewContext(read('assets/trip-context.js'),env);
   vm.runInNewContext(src,env);
   env.applyContextualResults=env.window.TravelMateNearbyTest.applyContextualResults;
-  vm.runInNewContext(src.slice(start,middle)+src.slice(eventStart,eventEnd),env);
+  const gpsStart=src.indexOf('  function captureGpsScope('),gpsEnd=src.indexOf('  function requireGpsScope(',gpsStart);
+  assert.ok(gpsStart>=0&&gpsEnd>gpsStart);
+  Object.assign(env.window,{addEventListener(){},removeEventListener(){}});
+  vm.runInNewContext(src.slice(gpsStart,gpsEnd)+src.slice(start,middle)+src.slice(eventStart,eventEnd),env);
   const detail={trip:structuredClone(model),now,bufferMinutes:30,categories:['food']};
   mutate('initial');
   return {results,stats,env,pendingHint:()=>pendingHint,run:()=>handler({detail}),auto:()=>env.searchAt(32.1,34.8,3)};
@@ -331,10 +334,11 @@ for(const [when,change] of [['initial','trip'],['initial','switch'],['prompt','a
     const h=lateGuidance(when,change);await h.run();
     const lookup=['lookup','matrix','none'].includes(when),routed=['matrix','none'].includes(when);
     assert.deepEqual(h.stats(),{asks:+(when!=='initial'),gps:+!['initial','prompt'].includes(when),queries:+lookup,matrix:+routed,events:+(when==='none')});
-    assert.equal(h.env.currentPlaces.length,lookup?3:0);
+    const currentResults=lookup && !(when==='lookup' && change==='switch');
+    assert.equal(h.env.currentPlaces.length,currentResults?3:0);
     assert.equal(h.results.dataset.contextualRouting,when==='none'?'estimate':undefined);
     assert.equal(h.env.gpsRequestPending,false);
-    if(lookup)assert.equal(h.env.controls.resetResults.disabled,false);
+    if(currentResults)assert.equal(h.env.controls.resetResults.disabled,false);
   });
 }
 test('55 | automatic context invalidated by a rescheduled commitment during matrix lookup',async()=>{

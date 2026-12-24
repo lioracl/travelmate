@@ -59,7 +59,8 @@ test('Places preserves opening-hours data but only makes open-close claims in co
   assert.match(nearby,/statusAtMinutes\(seed\.place\.openingHours,requested,Number\(outbound\.minutes\|\|0\)\)/);assert.match(nearby,/openingState:openingStatus\.state/);assert.match(context,/options\.openingState==='closed'\?'red'/);
   assert.match(nearby,/var allLive=assessed\.length>0&&assessed\.every/);assert.match(nearby,/contextualRouting=allLive\?'live':'estimate'/);
   assert.match(nearby,/var guidedPlaces=await applyContextualResults\([^;]+scope\.current\);/);
-  assert.match(nearby,/if\(requestId!==searchSequence\s*\|\|\s*searchSignal\.aborted\)return;[\s\S]*if\(!scope\.current\(\)\)\{[\s\S]*renderContextualMiniRoute\(results,null,null\);\s*return;\s*\}\s*currentPlaces=guidedPlaces/);
+  assert.match(nearby,/requestId===searchSequence\s*&&\s*!searchSignal\.aborted\s*&&\s*\(!gpsScope\s*\|\|\s*gpsScope\.current\(\)\)/);
+  assert.match(nearby,/if\(!currentSearch\(\)\)return;[\s\S]*if\(!scope\.current\(\)\)\{[\s\S]*renderContextualMiniRoute\(results,null,null\);\s*return;\s*\}\s*currentPlaces=guidedPlaces/);
   assert.match(context,/function buildMiniRoute\(places,request,travelLookup\)/);assert.match(context,/source:best\.live\?'live':'estimate'/);
 });
 

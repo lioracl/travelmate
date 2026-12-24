@@ -11,8 +11,18 @@ function gpsHarness(){
   const consent=deferred(),status={classList:{remove(){},add(){}},textContent:''};
   const context={searchSequence:0,gpsRequestPending:false,gpsButton:{setAttribute(){},removeAttribute(){}},controls:{executeButton:{}},status,results:{},navigator:{onLine:true},panel:{dataset:{}},map:null,lastGps:null,lastPoint:null,searchLocationContext:null,calls:0,searches:0,
     requestGpsConsent:()=>consent.promise,currentPosition:async()=>{context.calls++;return{coords:{latitude:32.1,longitude:34.8,accuracy:15}}},searchAt:async()=>{context.searches++;}};
-  const source=read('assets/nearby.js').split(String.fromCharCode(10)).find(line=>line.includes('async function executeGpsSearch()'));
-  vm.runInNewContext(source+'; run=executeGpsSearch;',context);return{context,consent};
+  Object.assign(context,{
+    AbortController,location:{href:'https://qa.invalid/trip#places'},
+    document:{body:{dataset:{tripView:'places'}}},
+    window:{addEventListener(){},removeEventListener(){}},
+    isAbortError:error=>error.name==='AbortError'
+  });
+  const source=read('assets/nearby.js');
+  const a=source.indexOf('  function captureGpsScope('),b=source.indexOf('  function requireGpsScope(',a);
+  const c=source.indexOf('    var displayedGpsScope;'),d=source.indexOf('    async function executePlacesSearch(',c);
+  assert.ok(a>=0&&b>a&&c>b&&d>c);
+  vm.runInNewContext(source.slice(a,b)+source.slice(c,d)+';run=executeGpsSearch;',context);
+  return {context,consent};
 }
 test('deterministic GPS mock: repeated clicks share one active consent/search flow',async()=>{
   const {context,consent}=gpsHarness();const first=context.run();await context.run();assert.equal(context.gpsRequestPending,true);assert.equal(context.calls,0);

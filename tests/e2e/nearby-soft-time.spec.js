@@ -51,7 +51,8 @@ async function start(page,baseURL,theme,fixed,response='pois',delayedRouting=fal
     class MapMock {
       constructor({container}){this.container=container;}
       addControl(){}
-      on(name,callback){if(name==='style.load')queueMicrotask(callback);}
+      on(name,callback){if(name==='style.load'||name==='load')queueMicrotask(callback);}
+      off(){}
       getStyle(){return {layers:[]};}
       remove(){this.container.replaceChildren();}
     }

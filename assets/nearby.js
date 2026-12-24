@@ -998,10 +998,33 @@
     if(manual){canvas.className='p40-manual-map-canvas';container.append(canvas);}
     var map=new MapLibre.Map({container:canvas,style:'https://tiles.openfreemap.org/styles/liberty',
       center:[first.lon,first.lat],zoom:14,attributionControl:false});
-    signal.addEventListener('abort',function(){map.remove();},{once:true});
+    function removeMap(){
+      signal.removeEventListener('abort',removeMap);
+      map.remove();
+      if(manual)canvas.remove();
+    }
+    signal.addEventListener('abort',removeMap,{once:true});
     map.addControl(new MapLibre.NavigationControl(),'top-left');
     map.addControl(new MapLibre.AttributionControl({compact:true}),'bottom-right');
     map.on('style.load',function(){if(admitted())keepHebrewOrEnglishLabels(map);});
+    // Keep the list visible until MapLibre reports its first complete render.
+    var painted=await new Promise(function(resolve){
+      function finish(ready){
+        clearTimeout(deadline);
+        map.off('load',loaded);
+        signal.removeEventListener('abort',canceled);
+        resolve(ready);
+      }
+      function loaded(){finish(true);}
+      function canceled(){finish(false);}
+      var deadline=setTimeout(canceled,12000);
+      map.on('load',loaded);
+      signal.addEventListener('abort',canceled,{once:true});
+    });
+    if(!painted || !admitted()){
+      if(!signal.aborted)removeMap();
+      return false;
+    }
     places.forEach(function(place,index){
       var marker=document.createElement('button');
       marker.type='button';
