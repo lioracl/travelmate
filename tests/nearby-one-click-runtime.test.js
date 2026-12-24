@@ -161,7 +161,7 @@ test('late aborted guidance cannot overwrite the newer search canonical result l
  finishOld();await old;assert.equal(sandbox.currentPlaces,newPlaces);
 });
 test('GPS result arriving after a newer map search is ignored', async () => {
- const source=read('assets/nearby.js'),start=source.indexOf('    async function executeGpsSearch'),end=source.indexOf('    async function executePlacesSearch',start);
+ const source=read('assets/nearby.js'),start=source.indexOf('    var displayedGpsScope;'),end=source.indexOf('    async function executePlacesSearch',start);
  let resolveGps,searches=0;const sandbox={gpsRequestPending:false,searchSequence:1,requestGpsConsent:async()=> 'once',
  panel:{dataset:{}},status:{classList:{remove(){},add(){}},textContent:''},gpsButton:{setAttribute(){},removeAttribute(){}},controls:{executeButton:{}},results:{},
  currentPosition:()=>new Promise(resolve=>{resolveGps=resolve;}),navigator:{onLine:true},map:null,searchAt:async()=>{searches++;}};
@@ -180,7 +180,7 @@ test('GPS result arriving after a newer map search is ignored', async () => {
 });
 
 test('GPS rejection arriving after a newer map search is ignored', async () => {
- const source=read('assets/nearby.js'),start=source.indexOf('    async function executeGpsSearch'),end=source.indexOf('    async function executePlacesSearch',start);
+ const source=read('assets/nearby.js'),start=source.indexOf('    var displayedGpsScope;'),end=source.indexOf('    async function executePlacesSearch',start);
  let rejectGps,searches=0;const sandbox={gpsRequestPending:false,searchSequence:1,requestGpsConsent:async()=> 'once',
  panel:{dataset:{}},status:{classList:{remove(){},add(){}},textContent:''},gpsButton:{setAttribute(){},removeAttribute(){}},controls:{executeButton:{}},results:{},
  currentPosition:()=>new Promise((_,reject)=>{rejectGps=reject;}),navigator:{onLine:true},map:null,searchAt:async()=>{searches++;}};

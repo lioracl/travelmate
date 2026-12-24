@@ -46,13 +46,17 @@ test('legacy Nearby does not send coordinates after logout or navigation with a 
  let generation = 1;
  let finishPosition;
  let providerCalls = 0;
+ let removedMaps = 0;
  const status = { classList: { add() {}, remove() {} } };
  const ctx = {
   AbortController, DOMException, searchSequence: 0, gpsRequestPending: false,
   location: { href: 'https://qa.invalid/trip#places' },
   document: { body: { dataset: { tripView: 'places' } } },
-  panel: { isConnected: true, dataset: {} }, status, results: {},
-  controls: { executeButton: {} }, gpsButton: { setAttribute() {}, removeAttribute() {} },
+  panel: { isConnected: true, dataset: {} }, status, results: { replaceChildren() {} },
+  selectedPoint: null, manualSelectionSequence: 0, detailSelectionSequence: 0, currentSearchController: null,
+  detail: { replaceChildren() {} }, placeNameSearchInput: {}, mapSearch: {}, mapShell: {},
+  centerMarker: null, userMarker: { setLngLat() {} }, clearPoiMarkers() {},
+  controls: { executeButton: {}, resetResults: {} }, gpsButton: { setAttribute() {}, removeAttribute() {} },
   window: {
    TravelMateCloud: { currentUserId: () => actor, currentIdentityGeneration: () => generation },
    addEventListener: (name, listener) => listeners.set(name, listener),
@@ -64,7 +68,7 @@ test('legacy Nearby does not send coordinates after logout or navigation with a 
   lastGps: null, lastPoint: null, searchLocationContext: null
  };
  vm.runInNewContext(extract(source, '  function captureGpsScope', '  function requireGpsScope') +
-  extract(source, '    async function executeGpsSearch', '    async function executePlacesSearch') +
+  extract(source, '    var displayedGpsScope;', '    async function executePlacesSearch') +
   ';this.search=executeGpsSearch;', ctx);
 
  const position = { coords: { latitude: 1, longitude: 2, accuracy: 20 } };
@@ -89,11 +93,40 @@ test('legacy Nearby does not send coordinates after logout or navigation with a 
  assert.equal(providerCalls, 0);
  assert.equal(listeners.size, 0);
 
+ ctx.map = { easeTo() {}, remove() { removedMaps++; } };
  const current = ctx.search();
  await new Promise(setImmediate);
  finishPosition(position);
  await current;
  assert.equal(providerCalls, 1);
+ assert.equal(ctx.lastGps.lat, 1);
+ assert.ok(listeners.has('travelmate:account-context-changed'));
+ actor = 'A';
+ generation++;
+ listeners.get('travelmate:account-context-changed')({ type: 'travelmate:account-context-changed' });
+ assert.equal(ctx.lastGps, null);
+ assert.equal(ctx.lastPoint, null);
+ assert.equal(ctx.map, null);
+ assert.equal(removedMaps, 1);
+ assert.equal(listeners.size, 0);
+
+ let activeProviderSignal;
+ let finishProvider;
+ ctx.searchAt = (_, __, ___, request, guidance, gpsScope) => {
+  activeProviderSignal = gpsScope.signal;
+  return new Promise(resolve => { finishProvider = resolve; });
+ };
+ const inFlight = ctx.search();
+ await new Promise(setImmediate);
+ finishPosition(position);
+ await new Promise(setImmediate);
+ assert.equal(activeProviderSignal.aborted, false);
+ ctx.document.body.dataset.tripView = 'plan';
+ listeners.get('travelmate:viewchange')({ type: 'travelmate:viewchange' });
+ assert.equal(activeProviderSignal.aborted, true);
+ assert.equal(ctx.lastGps, null);
+ finishProvider();
+ await inFlight;
  assert.equal(listeners.size, 0);
 });
 test('map script timeout clears the failed loader so a later search can recover',async()=>{
