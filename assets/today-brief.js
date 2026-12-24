@@ -38,8 +38,13 @@ function activateSmartSuggestion(trigger){
 }
 function phase(x,now){var api=w.TravelMateToday;if(!api||!api.model)return{small:'היום בטיול',title:'מה חשוב עכשיו'};var m=api.model(x,now),p=String(m.phase||'').toLowerCase();if(p==='before')return{small:'לפני הטיול',title:m.daysUntilStart===1?'מחר יוצאים לדרך':'עוד '+m.daysUntilStart+' ימים יוצאים לדרך'};if(p==='after')return{small:'אחרי הטיול',title:'הטיול הסתיים — הכול נשאר כאן'};if(m.currentOrNext&&m.currentOrNext.state==='current')return{small:'עכשיו',title:t(m.currentOrNext.title)};if(m.currentOrNext&&m.currentOrNext.state==='next')return{small:'הבא היום',title:(t(m.currentOrNext.time)?t(m.currentOrNext.time)+' · ':'')+t(m.currentOrNext.title)};return{small:'היום בטיול',title:'היום פתוח וגמיש'}}
 function ensureBrief(){var day=document.querySelector('[data-trip-today]'),b=document.querySelector('[data-today-brief]');if(b)return b;if(!day)return null;b=document.createElement('section');b.className='today-brief';b.dataset.todayBrief='';b.setAttribute('aria-labelledby','today-brief-title');day.insertAdjacentElement('beforebegin',b);document.body.classList.add('today-brief-active');return b}
+var briefRender=null;
+function briefIdentity(scope){
+ return {route:scope.route,epoch:scope.epoch,generation:scope.generation,
+   actor:scope.actor,owner:scope.owner,trip:{id:scope.trip.id}};
+}
 function render(){
- var scope=tripScope(),b=ensureBrief();if(!b)return;if(!scope){b.innerHTML='';return;}
+ var scope=tripScope(),b=ensureBrief();if(!b){briefRender=null;return;}if(!scope){briefRender=null;b.innerHTML='';return;}
  var x=scope.trip,now=new Date(),p=phase(x,now),signals=[],wx=weather(),f=free(x,now),s=smart();
  var expenses=(scope.actor===scope.owner ? x.expenses||[] : []).filter(function(a){return String(a&&a.date||'').slice(0,10)===(w.TravelMateToday&&w.TravelMateToday.localDateKey?w.TravelMateToday.localDateKey(now):'')});
  if(wx)signals.push('<button type="button" data-brief-weather><i class="fa-solid fa-cloud-sun" aria-hidden="true"></i>'+e(wx)+'</button>');
@@ -54,10 +59,18 @@ function render(){
  }
  header.querySelector('small').textContent=p.small;
  header.querySelector('h2').textContent=p.title;
- while(header.nextElementSibling)header.nextElementSibling.remove();
- header.insertAdjacentHTML('afterend',(signals.length?'<div class="today-brief__signals">'+signals.join('')+'</div>':'')+rec);
+ var markup=(signals.length?'<div class="today-brief__signals">'+signals.join('')+'</div>':'')+rec;
+ var previous=briefRender, sameTrip=previous&&previous.element===b&&sameScope(previous.scope,scope);
+ if(!sameTrip||previous.markup!==markup){
+  var active=document.activeElement, focused=sameTrip&&active&&
+    ['[data-brief-weather]','a[href="#budget"]','[data-brief-smart]'].find(function(selector){return b.querySelector(selector)===active});
+  while(header.nextElementSibling)header.nextElementSibling.remove();
+  header.insertAdjacentHTML('afterend',markup);
+  if(focused)(b.querySelector(focused)||header.querySelector('[data-readiness-open]')).focus({preventScroll:true});
+  briefRender={element:b,scope:briefIdentity(scope),markup:markup};
+ }
  var recommendation=b.querySelector('[data-brief-smart]');
- if(recommendation)recommendation._todayBriefSuggestion={scope:scope,action:s.action};
+ if(recommendation)recommendation._todayBriefSuggestion={scope:briefIdentity(scope),action:s.action};
 }
 function ensureDialog(){var d=document.querySelector('[data-readiness]');if(d)return d;d=document.createElement('section');d.className='trip-readiness';d.dataset.readiness='';d.hidden=true;d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','readiness-title');d.innerHTML='<div class="trip-readiness__sheet"><header><div><small>Trip Health Check</small><h2 id="readiness-title">הטיול מוכן?</h2><p data-readiness-summary></p></div><button type="button" data-readiness-close aria-label="סגירה"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></header><ol data-readiness-list></ol><footer><small>הבדיקה משתמשת רק במידע שכבר שמור ב־TravelMate. היא לא מפעילה GPS ולא משנה את התוכנית.</small></footer></div>';document.body.appendChild(d);return d}
 function row(x){var icon=x.unknown?'fa-minus':x.ready?'fa-check':'fa-arrow-left';return'<li><span class="trip-readiness__state"><i class="fa-solid '+icon+'" aria-hidden="true"></i></span><div><strong>'+e(x.title)+'</strong><small>'+e(x.detail)+'</small></div>'+(x.href?'<a href="'+e(x.href)+'">'+e(x.action)+'</a>':'')+'</li>'}
@@ -86,7 +99,8 @@ async function open(trigger){
 }
 function retire(){
  readinessRequest++;
- var b=document.querySelector('[data-today-brief]');if(b)b.innerHTML='';
+ var b=document.querySelector('[data-today-brief]');briefRender=null;
+ if(b)b.innerHTML='';
  var d=document.querySelector('[data-readiness]');
  if(d){d.hidden=true;d._trigger=null;d.querySelector('[data-readiness-summary]').textContent='';
   d.querySelector('[data-readiness-list]').innerHTML='';}
