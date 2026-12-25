@@ -1,10 +1,10 @@
 # TravelMate Codex Visual Consolidation Readiness Brief
 
-Date: 2026-09-24  
-Target branch: `preview`  
-Baseline commit: `28d160fcabf3f8d37cd2cc7b06ccb2f423bdbfa9`  
-Release baseline: TravelMate `1.55.5`  
-PWA baseline: `travelmate-smart-v193`  
+Date: 2026-09-24\
+Target branch: `preview`\
+Baseline commit: `28d160fcabf3f8d37cd2cc7b06ccb2f423bdbfa9`\
+Release baseline: TravelMate `1.55.5`\
+PWA baseline: `travelmate-smart-v193`\
 Asset baseline: `20260924-08`
 
 ## Mission

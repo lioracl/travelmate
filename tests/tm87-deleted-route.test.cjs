@@ -24,4 +24,3 @@ for(const mode of ['guest','owner','shared']){
   const h=fixture(mode,{deleted:false});assert.equal((await h.read.verify()).id,'T');h.read.close();
  });
 }
-

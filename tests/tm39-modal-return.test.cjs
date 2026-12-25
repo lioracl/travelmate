@@ -28,4 +28,3 @@ for(const kind of ['about','settings']){
  test(kind+' does not steal focus from a newly opened dialog',()=>assert.deepEqual(behavior(kind,{foreign:true}),[]));
  test(kind+' deferred restore cannot override reopened dialog',()=>assert.deepEqual(behavior(kind,{reopen:true}),[]));
 }
-

@@ -13,4 +13,3 @@ test('old build uses retained cache instead of a contaminated current-cache alia
 test('old build with retained exact asset can still run',async()=>{const w=fixture({prior:true});assert.deepEqual(await w.request(old),{status:200,body:'OLD'});assert.deepEqual(w.network,[])});
 test('current build absent asset still fetches and caches exact request',async()=>{const w=fixture();assert.deepEqual(await w.request(current),{status:200,body:'LATEST'});assert.equal(w.network.length,1);assert.equal(w.writes.length,1)});
 test('non-build revision unaffected',async()=>{const w=fixture();assert.equal((await w.request('legacy')).status,200);assert.equal(w.network.length,1)});
-

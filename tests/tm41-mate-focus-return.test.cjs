@@ -17,4 +17,3 @@ test('Mate restores the actual eligible opener',async()=>assert.deepEqual(await 
 test('Mate rejects an inert opener and falls back to orb',async()=>assert.deepEqual(await run({hidden:true}),['orb']));
 test('Mate does not steal focus from a visible foreign modal',async()=>assert.deepEqual(await run({foreign:true}),[]));
 test('Mate cancels outdated focus restoration',async()=>assert.deepEqual(await run({stale:true}),[]));
-
