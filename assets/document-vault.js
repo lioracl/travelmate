@@ -783,7 +783,7 @@
       try { generation = cloud?.currentIdentityGeneration?.(); }
       catch (error) { return; }
       function inView() {
-        if (!isDocumentSession(requestUserId, requestEpoch)) return false;
+        if (requestEpoch !== documentSessionEpoch || !currentUser || currentUser.id !== requestUserId) return false;
         try {
           return generation === cloud?.currentIdentityGeneration?.() &&
             (new URLSearchParams(location.search).get('id') || document.body.dataset.tripId) === tripId;
