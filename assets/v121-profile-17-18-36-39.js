@@ -796,17 +796,24 @@
   }
   function setAppearance(kind, value, focusKey) {
     var owner = window.TravelMateTheme, result = null;
-    if (kind === 'theme') session.previewTheme = value; else session.previewAccent = value;
+    var key = kind === 'theme' ? 'previewTheme' : 'previewAccent';
+    var previous = session[key];
+    session[key] = value;
     try { result = kind === 'theme' ? owner?.set?.(value) : owner?.setAccent?.(value); } catch (_) {}
-    render();
-    if (result?.persisted === true) say('המראה הוחל ונשמר במכשיר בלבד. לא סונכרן לחשבון או לענן.', 'LOCAL_SAVED');
+    if (owner && result?.value !== value) {
+      session[key] = (kind === 'theme' ? owner.getPreference?.() : owner.getAccent?.()) || previous;
+    }
+    paintAppearance(session);
+    updateAppearanceControls(session);
+    if (owner && result?.value !== value) say('לא ניתן להחיל את בחירת המראה. ההגדרה הנוכחית נשמרה בתצוגה.', 'LOCAL_NOT_APPLIED');
+    else if (result?.persisted === true) say('המראה הוחל ונשמר במכשיר בלבד. לא סונכרן לחשבון או לענן.', 'LOCAL_SAVED');
     else if (owner) say('המראה הוחל לתצוגה הנוכחית אך לא נשמר במכשיר. לא בוצע סנכרון לחשבון או לענן.', 'LOCAL_NOT_SAVED');
     else say('תצוגה מקדימה זמנית בלבד. בעל הגדרות המראה אינו זמין; לא נשמר שינוי.', 'DEMO_ONLY');
     session.root.querySelector('[data-pf40-command="' + focusKey + '"]')?.focus();
   }
   function swatches(parent, compact) {
     var n = el('div', 'pf40-swatches' + (compact ? ' is-compact' : '')); n.setAttribute('aria-label', 'צבע הדגשה במכשיר');
-    accents.forEach(function (p) { var b = btn('accent-' + p[0], '', function () { setAppearance('accent', p[0], 'accent-' + p[0]); }); b.setAttribute('aria-label', p[1]); b.setAttribute('aria-pressed', String(session.previewAccent === p[0])); b.style.setProperty('--swatch', p[2]); if (session.previewAccent === p[0]) b.append(icon('check')); n.append(b); }); parent.append(n);
+    accents.forEach(function (p) { var b = btn('accent-' + p[0], '', function () { setAppearance('accent', p[0], 'accent-' + p[0]); }); b.setAttribute('aria-label', p[1]); b.setAttribute('aria-pressed', String(session.previewAccent === p[0])); b.style.setProperty('--swatch', p[2]); markSwatch(b, session.previewAccent === p[0]); n.append(b); }); parent.append(n);
   }
   function appearance(main) {
     var box = card('צבעי הממשק'), chips = el('div', 'pf40-chips');
@@ -896,14 +903,20 @@
     renderCleanups.splice(0).forEach(function (fn) { fn(); });
     if (session) session.root.querySelectorAll('input,textarea,select').forEach(function (n) { n.value = ''; n.checked = false; });
   }
-  function render() {
-    clearRender(); var s = session, root = s.root;
-    // Keep the leased physical dock out of replaceChildren, then reattach once.
-    s.dock.remove(); root.replaceChildren(); root.dataset.waveScreen = s.screen; root.dataset.previewTheme = s.previewTheme; root.dataset.previewAccent = s.previewAccent; root.dataset.actionState = 'DEMO_ONLY';
+  function paintAppearance(s) {
+    var root = s.root;
+    root.dataset.previewTheme = s.previewTheme;
+    root.dataset.previewAccent = s.previewAccent;
     root.dataset.renderTheme = s.previewTheme === 'system' ? (document.documentElement?.dataset.theme || 'light') : s.previewTheme;
     var color = accents.find(function (p) { return p[0] === s.previewAccent; }) || accents[0];
     var palette = window.TravelMateTheme?.accents?.[s.previewAccent];
     root.style.setProperty('--pf40-accent', palette ? palette.primary : color[2]);
+  }
+  function render() {
+    clearRender(); var s = session, root = s.root;
+    // Keep the leased physical dock out of replaceChildren, then reattach once.
+    s.dock.remove(); root.replaceChildren(); root.dataset.waveScreen = s.screen; root.dataset.actionState = 'DEMO_ONLY';
+    paintAppearance(s);
     // Stop completed local actions before legacy document-level feature loaders.
     ['click', 'change', 'input', 'submit'].forEach(function (type) { on(root, type, function (e) { e.stopPropagation(); }); });
     var screenHeader = header();
@@ -1006,9 +1019,39 @@
     render();
     if (focused) session.root.querySelector('[data-pf40-command="' + focused + '"]')?.focus();
   });
-  window.addEventListener('travelmate:theme-change', function () {
-    if (session && refresh() && session.previewTheme === 'system') session.root.dataset.renderTheme = document.documentElement?.dataset.theme || 'light';
-  });
+  function markSwatch(button, selected) {
+    var check = button.querySelector('.pf40-swatch-check');
+    if (selected && !check) {
+      check = icon('check');
+      check.classList.add('pf40-swatch-check');
+      button.append(check);
+    } else if (!selected && check) check.remove();
+  }
+  function updateAppearanceControls(active) {
+    active.root.querySelectorAll('button').forEach(function (button) {
+      var key = button.dataset.pf40Command, pressed;
+      if (!key) return;
+      if (key.startsWith('mode-')) pressed = key === 'mode-' + active.previewTheme;
+      else if (key.startsWith('color-') || key.startsWith('accent-')) {
+        pressed = key === 'color-' + active.previewAccent || key === 'accent-' + active.previewAccent;
+        if (key.startsWith('accent-')) markSwatch(button, pressed);
+      } else if (key === 'display-mode') {
+        var label = button.querySelector('.pf40-pill');
+        if (label) label.textContent = active.previewTheme === 'dark' ? 'כהה' : active.previewTheme === 'system' ? 'מערכת' : 'בהיר';
+      }
+      if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));
+    });
+  }
+  function syncAppearance() {
+    if (!refresh()) return;
+    var owner = window.TravelMateTheme, active = session;
+    active.previewTheme = owner?.getPreference?.() || active.previewTheme;
+    active.previewAccent = owner?.getAccent?.() || active.previewAccent;
+    paintAppearance(active);
+    if (['18', '39'].includes(active.screen)) updateAppearanceControls(active);
+  }
+  window.addEventListener('travelmate:theme-change', syncAppearance);
+  window.addEventListener('travelmate:accent-change', syncAppearance);
   window.addEventListener('pagehide', function () { sleeping = true; retireMateOpening(); clearTimeout(shortcutRetry);shortcutRetry=null;close(false, false); });
   window.addEventListener('pageshow', function (e) { if (e.persisted) { sleeping = false; window.TravelMateHomeNavigation?.closeOverlay('profile40'); } });
   window.TravelMateHomeNavigation?.bind(function () { retireMateOpening(); if (session) close(false, false); });

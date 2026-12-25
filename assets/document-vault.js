@@ -779,12 +779,19 @@
       if (!currentUser) return;
       var requestEpoch = typeof expectedEpoch === 'number' ? expectedEpoch : documentSessionEpoch;
       var requestUserId = expectedUserId || currentUser.id;
-      if (!isDocumentSession(requestUserId, requestEpoch)) return;
-      var request = ++documentReadSequence, result;
-      function currentRead() {
+      var generation;
+      try { generation = cloud?.currentIdentityGeneration?.(); }
+      catch (error) { return; }
+      function inView() {
         if (requestEpoch !== documentSessionEpoch || !currentUser || currentUser.id !== requestUserId) return false;
-        return request === documentReadSequence;
+        try {
+          return generation === cloud?.currentIdentityGeneration?.() &&
+            (new URLSearchParams(location.search).get('id') || document.body.dataset.tripId) === tripId;
+        } catch (error) { return false; }
       }
+      if (!inView()) return;
+      var request = ++documentReadSequence, result;
+      function currentRead() { return request === documentReadSequence && inView(); }
       if (window.TravelMateDocumentHealth && String(window.TravelMateDocumentHealth.tripId || '') === String(tripId)) delete window.TravelMateDocumentHealth;
       try {
         var readClient = authV2 ? (await requireDocumentAccess(requestUserId, requestEpoch)).client : client;

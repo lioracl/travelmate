@@ -10,7 +10,7 @@ const sources = Object.fromEntries(['app', 'document-vault'].map(n => [n, fs.rea
 const pause = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) { for (let i = 0; i < 2000; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 1)); } assert.fail('Synthetic operation did not reach expected stage'); }
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
-async function fixture({ signedOut = false, app = true } = {}) {
+async function fixture({ signedOut = false, app = true, holdList = false } = {}) {
   const all = {}, events = {}, calls = { picks: 0, reads: 0, uploads: [], inserts: [], encrypted: 0, resets: 0, navigation: [], errors: [] };
   class Element {
     constructor(name = '') { this.name = name; this.dataset = {}; this.style = {}; this.attributes = {}; this.children = []; this.listeners = {}; this.value = ''; this.hidden = false; this.disabled = false; this.textContent = ''; this.innerHTML = ''; this.classList = { add() {}, remove() {}, contains: () => false, toggle() {} }; }
@@ -49,18 +49,19 @@ async function fixture({ signedOut = false, app = true } = {}) {
     querySelectorAll: () => [], addEventListener: (n, fn) => (events[n] ||= []).push(fn) };
   document.body.dataset.tripId = 'synthetic';
   const store = new Map(), localStorage = { getItem: k => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
-  const gates = {}, q = { user: signedOut ? null : { id: 'A', email: 'a@example.invalid' }, rows: [], auth: null, accessDenied: false };
+  const gates = holdList ? {list: deferred()} : {};
+  const q = { generation: 1, user: signedOut ? null : { id: 'A', email: 'a@example.invalid' }, rows: [], auth: null, accessDenied: false };
   async function gate(name) { if (gates[name]) { gates[name].entered = true; await gates[name].promise; } }
   const client = { auth: { getSession: async () => ({ data: { session: q.user ? { user: q.user } : null } }), onAuthStateChange: fn => { q.auth = fn; }, signOut: async () => { q.switch(null); return {}; } },
     storage: { from: () => ({ upload: async (p, b) => { calls.uploads.push({ path: p, size: b.size }); await gate('upload'); return {}; }, remove: async () => ({}) }) },
-    from: () => { const filters = []; const query = { select() { return query; }, eq(k, v) { filters.push([k, v]); return query; }, order() { return query; }, limit() { return query; }, async insert(r) { await gate('metadata'); calls.inserts.push(r); q.rows.push({ ...r, id: String(q.rows.length + 1), created_at: "2026-10-21T00:00:00Z" }); return {}; }, then(resolve, reject) { return Promise.resolve({ data: q.rows.filter(r => filters.every(([k, v]) => r[k] === v)) }).then(resolve, reject); } }; return query; } };
+    from: () => { const filters = []; const query = { select() { return query; }, eq(k, v) { filters.push([k, v]); return query; }, async order() { await gate('list'); return query; }, limit() { return query; }, async insert(r) { await gate('metadata'); calls.inserts.push(r); q.rows.push({ ...r, id: String(q.rows.length + 1), created_at: "2026-10-21T00:00:00Z" }); return {}; }, then(resolve, reject) { return Promise.resolve({ data: q.rows.filter(r => filters.every(([k, v]) => r[k] === v)) }).then(resolve, reject); } }; return query; } };
   const subtle = { importKey: (...a) => crypto.webcrypto.subtle.importKey(...a), deriveKey: (...a) => crypto.webcrypto.subtle.deriveKey(...a), encrypt: async (...a) => { calls.encrypted++; await gate('encrypt'); return crypto.webcrypto.subtle.encrypt(...a); } };
   const windowEvents = {};
   const ctx = { document, location: { pathname: '/trip/custom/index.html', search: '?id=synthetic', href: document.baseURI, protocol: 'http:', origin: 'http://127.0.0.1:4173', hostname: '127.0.0.1', reload: () => calls.navigation.push('reload'), replace: u => calls.navigation.push(u) }, localStorage, sessionStorage: localStorage, navigator: { onLine: true }, crypto: { subtle, getRandomValues: a => crypto.webcrypto.getRandomValues(a), randomUUID: crypto.randomUUID }, URL, URLSearchParams, TextEncoder, Uint8Array, ArrayBuffer, Blob, File, Intl, Date, console: { log() {}, warn() {}, error: (...a) => calls.errors.push(a.map(String).join(' ')) },
     setTimeout: (fn, ms) => ms === 0 ? setTimeout(fn, 0) : 0, clearTimeout, setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0, matchMedia: () => ({ matches: false, addEventListener() {} }), getComputedStyle: () => ({}),
     addEventListener: (n, fn) => (windowEvents[n] ||= []).push(fn), dispatchEvent: e => { for (const fn of windowEvents[e.type] || []) fn(e); }, btoa: s => Buffer.from(s, 'binary').toString('base64'), atob: s => Buffer.from(s, 'base64').toString('binary'), CustomEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } } };
   ctx.window = ctx; ctx.TRAVELMATE_SUPABASE = { url: 'https://example.invalid', publishableKey: 'synthetic-only' };
-  ctx.TravelMateCloud = { getClient: async () => client, getPrivateStorageSession: async () => { if (q.accessDenied) throw Error('MFA_REQUIRED'); return { client, session: q.user ? { user: q.user } : null }; } };
+  ctx.TravelMateCloud = { currentIdentityGeneration: () => q.generation, getClient: async () => client, getPrivateStorageSession: async () => { if (q.accessDenied) throw Error('MFA_REQUIRED'); return { client, session: q.user ? { user: q.user } : null }; } };
   q.switch = id => { q.user = id ? { id, email: id.toLowerCase() + '@example.invalid' } : null; q.auth(id ? 'SIGNED_IN' : 'SIGNED_OUT', q.user ? { user: q.user } : null); };
   vm.createContext(ctx);
   if (app) vm.runInContext(sources.app, ctx, { filename: 'assets/app.js' });
@@ -157,6 +158,19 @@ test('native label default activation is blocked for signed-out state and allowe
     assert.equal(f.calls.picks,0);
   }
 });
+
+for (const transition of ['none', 'trip', 'identity']) {
+  test('Vault list applies only in its current view: ' + transition, async () => {
+    const f = await fixture({holdList:true});
+    await until(() => f.gate('list').entered);
+    if (transition === 'trip') f.ctx.location.search = '?id=another-synthetic-trip';
+    if (transition === 'identity') f.q.generation++;
+    f.gate('list').resolve();
+    await pause();
+    assert.equal(f.ctx.TravelMateDocumentHealth?.loaded, transition === 'none' ? true : undefined);
+    if (transition === 'none') assert.equal(f.ctx.TravelMateDocumentHealth.tripId, 'synthetic');
+  });
+}
 
 // PR 187 cross-feature coverage, complementary to its retained browser suite.
 // Real vault, crypto and expense controllers in one realm. The session and
