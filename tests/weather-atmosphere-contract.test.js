@@ -237,3 +237,57 @@ test('forecast cache refreshes missing, empty or truncated hourly data; complete
   assert.deepEqual(await run(complete),{calls:0,writes:0,source:'cache'});
   assert.deepEqual(await run({current:complete.current},false),{calls:0,writes:0,source:'cache'});
 });
+
+
+test('Screen 06 compact card retains the same decorative Weather atmosphere as the legacy card', () => {
+  const start = js.indexOf('function fillCompactUi(');
+  const end = js.indexOf('    document.querySelectorAll', start);
+  assert.ok(start >= 0 && end > start);
+  const document = {body:{dataset:{}}};
+  const context = {document, escapeText:String, weatherSvg:() => '<svg></svg>'};
+  vm.runInNewContext(js.slice(start,end) + '\nthis.fill = fillCompactUi;', context);
+  const frames = {};
+  for (const id of ['06','legacy']) {
+    document.body.dataset.screenId = id;
+    const button = {};
+    context.fill(button, {city:'Fixture city'});
+    frames[id] = button.innerHTML;
+    assert.equal((button.innerHTML.match(/class="weather-atmosphere"/g) || []).length, 1);
+    assert.match(button.innerHTML, /data-weather-atmosphere="idle" aria-hidden="true"/);
+  }
+  for (const effect of ['orb','stars','cloud','precip','mist','flash']) {
+    assert.ok(frames['06'].includes('weather-atmosphere__' + effect));
+  }
+  assert.match(frames['06'], /data-v121-weather-days/);
+  assert.doesNotMatch(frames.legacy, /data-v121-weather-days/);
+});
+
+test('Screen 06 motion lifecycle pauses restored particles and refreshes when the weather owner publishes', () => {
+  const overviewJS = fs.readFileSync(path.join(root,'assets','v121-overview-06.js'),'utf8');
+  const overviewCSS = fs.readFileSync(path.join(root,'assets','v121-overview-06.css'),'utf8');
+  assert.match(overviewCSS, /\[data-weather-top-widget\]:not\(\[data-v06-motion="running"\]\)\s*>\s*\.weather-atmosphere\s*>\s*\*\s*\{\s*animation-play-state:\s*paused/);
+  assert.match(overviewCSS, /\.weather-atmosphere\[data-weather-atmosphere="idle"\]\s*\{\s*visibility:\s*hidden/);
+  assert.match(overviewJS, /addEventListener\('travelmate:weather-context-change', syncWeatherMotion\)/);
+  const start = overviewJS.indexOf('function syncWeatherMotion(');
+  const end = overviewJS.indexOf('  // N2 admission', start);
+  const widget = {dataset:{}};
+  let modal = false;
+  const document = {
+    hidden:false,
+    body:{dataset:{tripView:'overview'},classList:{contains:() => false}},
+    querySelector:selector => selector === '[data-weather-top-widget]' ? widget : modal
+  };
+  const fixture = {document,alive:true,sleeping:false};
+  vm.runInNewContext(overviewJS.slice(start,end) + '\nthis.sync = syncWeatherMotion;', fixture);
+  fixture.sync();
+  assert.equal(widget.dataset.v06Motion, 'running');
+  for (const pause of ['modal','hidden','background','other-route','retired']) {
+    modal = pause === 'modal';
+    document.hidden = pause === 'hidden';
+    document.body.dataset.tripView = pause === 'other-route' ? 'plan' : 'overview';
+    fixture.sleeping = pause === 'background';
+    fixture.alive = pause !== 'retired';
+    fixture.sync();
+    assert.equal(widget.dataset.v06Motion, 'paused', pause);
+  }
+});

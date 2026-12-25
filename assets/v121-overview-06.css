@@ -132,6 +132,8 @@ body#v121-trip[data-screen-id='06'][data-trip-view='overview'] #main-content [da
 /* Animate the admitted forecast icon, never the loading placeholder. */
 body#v121-trip[data-screen-id="06"] [data-weather-top-widget] .weather-top-icon svg{animation:v06-weather-drift 4s ease-in-out infinite;animation-play-state:paused}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top-widget][data-weather-atmosphere]:not([data-weather-atmosphere="idle"])[data-v06-motion="running"] .weather-top-icon svg{animation-play-state:running}
+body#v121-trip[data-screen-id="06"] [data-weather-top-widget] > .weather-atmosphere[data-weather-atmosphere="idle"] { visibility: hidden; }
+body#v121-trip[data-screen-id="06"] [data-weather-top-widget]:not([data-v06-motion="running"]) > .weather-atmosphere > * { animation-play-state: paused; }
 @keyframes v06-weather-drift{50%{transform:translateY(-3px) rotate(3deg)}}
 @media(prefers-reduced-motion:reduce){body#v121-trip[data-screen-id="06"] [data-weather-top-widget] .weather-top-icon svg{animation:none}}
 body#v121-trip[data-screen-id="06"] #overview .v06-japan-flag{display:inline-block;width:20px;height:20px;border-radius:50%;background:radial-gradient(circle,#bc002d 0 32%,#fff 34%);flex:none}

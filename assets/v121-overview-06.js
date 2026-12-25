@@ -701,6 +701,7 @@
     if (orb) (dockView && host ? host : document.body).appendChild(orb);
   });
   document.addEventListener('visibilitychange', syncWeatherMotion);
+  window.addEventListener('travelmate:weather-context-change', syncWeatherMotion);
   window.addEventListener('pagehide', function () { sleeping = true; leavingForAllTrips = null; syncWeatherMotion(); });
   window.addEventListener('pageshow', function () { sleeping = false; syncWeatherMotion(); });
   // Observe only class changes that can cover the compact card, not every
