@@ -303,6 +303,7 @@
     var c = context();
     if (identity && !same(identity,c)) { dispose(); return; }
     if (id === '08') { closeSub(true); return; }
+    var keepMapTarget=id==='10' && (screen==='11' || screen==='53' || (screen==='64' && mapFilterOrigin));
     mapFilterOrigin=id==='64' && screen==='10';
     if(id!=='10' && !mapFilterOrigin)mapResults=false;
     else if(id==='10' && !mapFiltersChosen && category!=='all')mapCategories.add(category);
@@ -322,7 +323,8 @@
     }
     if(id!=='65'){placementOrigin='11';placementOpenerKey=null;}
     placeViewVersion++;
-    screen = id; selectedId = ['11','53','65'].includes(id) ? String(placeId) : null;
+    screen = id;
+    if (!keepMapTarget && !mapFilterOrigin) selectedId = ['11','53','65'].includes(id) ? String(placeId) : null;
     if (!overlay && window.TravelMateHistory) {
       overlay = true;
       window.TravelMateHistory.pushOverlay('places40',function(){closeSub(true,true);});
@@ -936,9 +938,13 @@
     calendarRows=new AbortController();
     list.replaceChildren();
     var items = rowsFor(c); if(sortOrder==='name')items.sort(function(a,b){return a.name.localeCompare(b.name,'he');});
-    if(screen==='10'&&!mapResults)items=items.slice(0,1);
+    var targeted=screen==='10' && !mapResults && selectedId!=null && !reviewMap();
+    if (targeted) {
+      var target=uniquePlace(c,selectedId);
+      items=target ? items.filter(function(item){return String(item.id)===String(target.id);}) : [];
+    } else if(screen==='10'&&!mapResults)items=items.slice(0,1);
     items.forEach(function(p){list.append(row(p,c,calendarRows.signal));});
-    if (!items.length) { var empty = el('div','p40-empty'); empty.append(icon('location-dot'),el('h2','',places(c).length ? 'לא נמצאו מקומות מתאימים' : 'עדיין אין מקומות להצגה'),el('p','',c ? 'מוצגים רק מקומות שנשמרו בטיול. חיפוש חדש ברשת אינו זמין בתצוגה זו.' : 'נתוני הטיול אינם זמינים כעת. לא מוצגים נתונים לדוגמה.')); list.append(empty); }
+    if (!items.length) { var empty = el('div','p40-empty'); empty.append(icon('location-dot'),el('h2','',targeted ? 'המקום שנבחר אינו זמין בתצוגה זו' : places(c).length ? 'לא נמצאו מקומות מתאימים' : 'עדיין אין מקומות להצגה'),el('p','',c ? 'מוצגים רק מקומות שנשמרו בטיול. חיפוש חדש ברשת אינו זמין בתצוגה זו.' : 'נתוני הטיול אינם זמינים כעת. לא מוצגים נתונים לדוגמה.')); list.append(empty); }
     var count = root.querySelector('[data-p40-count]'); if (count) count.textContent = items.length+' מקומות שמורים';
   }
   function resultList(body) { var list = el('section','p40-results'); list.dataset.p40Results = ''; list.setAttribute('aria-label','מקומות שמורים בטיול'); body.append(list); }
