@@ -139,6 +139,10 @@ body#v121-trip[data-screen-id="06"] [data-weather-top-widget] > .weather-atmosph
 body#v121-trip[data-screen-id="06"] [data-weather-top-widget]:not([data-v06-motion="running"]) > .weather-atmosphere > * { animation-play-state: paused; }
 @keyframes v06-weather-drift{50%{transform:translateY(-3px) rotate(3deg)}}
 @media(prefers-reduced-motion:reduce){body#v121-trip[data-screen-id="06"] [data-weather-top-widget] .weather-top-icon svg{animation:none}}
+@media (prefers-reduced-motion: reduce) {
+  body#v121-trip[data-screen-id="06"] [data-weather-top-widget] :is(.weather-atmosphere,.weather-atmosphere > *) { animation: none; transition: none; }
+  body#v121-trip[data-screen-id="06"] [data-weather-top-widget] .weather-atmosphere__flash { opacity: 0; }
+}
 body#v121-trip[data-screen-id="06"] #overview .v06-japan-flag{display:inline-block;width:20px;height:20px;border-radius:50%;background:radial-gradient(circle,#bc002d 0 32%,#fff 34%);flex:none}
 
 /* Screen 06 owner feedback: alert icon is red, independent of the shared icon palette. */
