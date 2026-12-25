@@ -9,7 +9,7 @@
     var provider = providers.create(win), synth = provider.synth, Recognition = provider.Recognition, Utterance = provider.Utterance;
     var recognition = null, utterance = null, parts = [], index = 0, generation = 0, timer = 0, processing = false, owner = '';
     var listeners = new Set(), phase = 'idle', message = '', stopping = false, sessionScope = scope();
-    function scope() { var user = ''; try { user = win.localStorage.getItem('travelmate-active-user') || ''; } catch (error) {} return [user, win.location && win.location.pathname || '', win.location && win.location.search || ''].join('|'); }
+    function scope() { var user = ''; try { user = (win.TravelMateCloud && win.TravelMateCloud.currentUserId ? win.TravelMateCloud.currentUserId() : win.localStorage.getItem('travelmate-active-user')) || ''; } catch (error) {} return [user, win.location && win.location.pathname || '', win.location && win.location.search || ''].join('|'); }
     function preferences() { return settings && settings.getVoicePreferences ? settings.getVoicePreferences() : { enabled: false, style: 'auto', voiceURI: '' }; }
     function voices() { try { return synth && synth.getVoices ? synth.getVoices().filter(function (voice) { return voice.localService === true; }) : []; } catch (error) { return []; } }
     function base() {

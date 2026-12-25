@@ -10,29 +10,31 @@ function read(relative) { return fs.readFileSync(path.join(root, relative), 'utf
 
 const html = read('trip/custom/index.html');
 const custom = read('assets/custom-trip.js');
+const native = read('assets/v121-overview-06.js');
 const css = read('assets/trip-redesign.css');
 
 test('Overview V2 exposes exactly four control-center status cards', () => {
-  const section = html.match(/<section class="trip-overview-summary overview-control-center"[\s\S]*?<\/section>/);
+  const section = html.match(/<section class="trip-overview-summary overview-control-center"[^>]*>[\s\S]*?<\/section>/);
   assert.ok(section, 'Overview control center must exist');
   const cards = Array.from(section[0].matchAll(/data-overview-(next|budget|lodging|attention)(?:>|\s)/g), m => m[1]);
-  assert.deepEqual(cards, ['next', 'budget', 'lodging', 'attention']);
+  assert.deepEqual(cards, ['budget', 'next', 'attention', 'lodging']);
 });
 
 test('Overview V2 uses lightweight trip data instead of eager-loading heavy features', () => {
   assert.match(custom, /function renderOverviewControlCenter\(trip\)/);
-  assert.match(custom, /function nextOverviewItem\(trip\)/);
+  assert.match(custom, /function nextOverviewItem\(trip, now\)/);
   assert.match(custom, /function overviewLodging\(trip\)/);
-  assert.match(custom, /function spentInEuros\(trip\)/);
+  assert.match(custom, /function renderOverviewBudget\(root,trip\)/);
   assert.doesNotMatch(custom, /TravelMateFeatures\.load\('budget'\)/);
   assert.doesNotMatch(custom, /TravelMateFeatures\.load\('plan'\)/);
 });
 
 test('Overview budget summary supports limited and unlimited modes', () => {
-  assert.match(custom, /trip\.budgetUnlimited === true/);
-  assert.match(custom, /budgetTitle\.textContent = 'ללא הגבלה'/);
-  assert.match(custom, /נותרו/);
-  assert.match(custom, /הוצאות נרשמו/);
+  assert.match(custom, /model\.mode==='unlimited'/);
+  assert.match(custom, /model\.mode==='unset'/);
+  assert.match(custom, /Number\.isFinite\(model\.limit\)/);
+  assert.match(custom, /ownerBudgetCurrent\(\) && reader\?\.snapshot\(\)/);
+  assert.match(custom, /model\.ownerId!==trip\.ownerId \|\| model\.tripId!==String\(trip\.id\)/);
 });
 
 test('Overview does not recycle a past item as the next activity', () => {
@@ -54,15 +56,15 @@ test('Overview refreshes from canonical trip-store updates', () => {
   assert.match(custom, /travelmate:places-updated/);
 });
 
-test('Overview quick actions prioritize plan, currency, documents, sharing and places', () => {
-  const block = html.match(/<section class="trip-home-actions"[\s\S]*?<\/section>/);
-  assert.ok(block);
-  assert.match(block[0], />להתחיל לתכנן</);
-  assert.match(block[0], />המרת מטבע</);
-  assert.match(block[0], />להעלות מסמכים</);
-  assert.match(block[0], />לשתף את הטיול</);
-  assert.match(block[0], />למצוא מקום</);
-  assert.doesNotMatch(block[0], /מידע נוסף על היעד/);
+test('Native Overview exposes admitted destinations instead of obsolete quick-action duplicates', () => {
+  assert.match(html, /data-v121-view="plan"/);
+  assert.match(html, /data-v121-view="places"/);
+  assert.match(html, /data-v121-view="budget"/);
+  assert.match(html, /data-view="documents"/);
+  assert.match(html, /data-v121-more-launch/);
+  assert.match(custom, /dataset\.overviewConverterOpen/);
+  assert.match(custom, /prepareOverviewConverter\(shortcut\)/);
+  assert.match(native, /data-a63-open="46"/);
 });
 
 test('Overview V2 control center is responsive and feature scoped', () => {

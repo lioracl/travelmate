@@ -45,7 +45,7 @@ test('reminder runtime is core-loaded, consent driven and cacheable offline',()=
   assert.match(sw,/\.\/assets\/fixed-reminders\.css/);
   assert.match(sw,/\.\/assets\/fixed-reminders\.js/);
   assert.match(sw,/notificationclick/);
-  assert.match(source,/function onReminderClick\(button\)[\s\S]*requestPermission\(\)\.then/);
+  assert.match(source,/async function onReminderClick\(button\)[\s\S]*var permission=turnOn\?await requestPermission\(\):null/);
   assert.doesNotMatch(source,/function start\(\)[^{]*\{[^}]*requestPermission/);
   assert.equal((css.match(/!important/g)||[]).length,0);
 });
@@ -74,11 +74,13 @@ test('owner binding, permission provenance and notification click stay fail-clos
   const source=read('assets/fixed-reminders.js'),sw=read('sw.js');
   assert.match(source,/travelMateTripReady/);
   assert.match(source,/activeTripIdentity/);
-  assert.match(source,/getCachedTrips\?cloud\.getCachedTrips\(\):trips/);
-  assert.match(source,/turnOn&&!futureFixed\(record\)[\s\S]*return[\s\S]*requestPermission\(\)\.then/);
+  assert.match(source,/getCachedTrips\?cloud\.getCachedTrips\(\):\(store\.getTrips\?store\.getTrips\(\):\[\]\)/);
+  assert.match(source,/turnOn&&!futureFixed\(record\)[\s\S]*?return\}\s*var scope=button\.editScope\|\|window\.TravelMateTripStore\.captureEditScope\(trip\);\s*if\(!scope\.current\(trip\)\)return;[\s\S]*?turnOn\?await requestPermission\(\):null/);
   assert.equal((source.match(/Notification\.requestPermission/g)||[]).length,1);
-  assert.match(source,/TravelMateTripStore[\s\S]*updateTrip/);
-  assert.match(source,/ownerId:trip\.ownerId/);
+  assert.match(source,/TravelMateTripStore\.saveTripFields\(draft,trip,\[field\],scope\.options\)/);
+  assert.match(source,/if\(!scope\.admitted\(saved\)\|\|!scope\.current\(currentTrip\(\)\)\)return;/);
+  assert.match(source,/\|\|!trip\.ownerId\)return Promise\.resolve\(false\)/);
+  assert.match(source,/url\.searchParams\.set\('owner',String\(trip\.ownerId\)\)/);
   assert.match(sw,/function reminderNotificationTarget\(raw\)/);
   assert.match(sw,/target\.origin!==self\.location\.origin/);
   assert.match(sw,/target\.pathname\.slice\(base\.pathname\.length\)/);

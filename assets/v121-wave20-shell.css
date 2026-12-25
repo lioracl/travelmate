@@ -1,0 +1,61 @@
+[data-feature-status] {
+  position: fixed;
+  z-index: 2147483000;
+  inset: auto 1rem calc(1rem + env(safe-area-inset-bottom)) auto;
+  max-width: min(24rem, calc(100vw - 2rem));
+  box-sizing: border-box;
+  padding: 1rem;
+  border: 1px solid #94a3b8;
+  border-radius: 1rem;
+  background: #fff;
+  color: #172033;
+  box-shadow: 0 8px 28px #0003;
+  font: inherit;
+}
+[data-feature-status] p { margin: 0 0 .75rem; }
+[data-feature-status-close] { font: inherit; padding: .4rem 1rem; cursor: pointer; }
+[data-feature-status-close]:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+html[data-theme="dark"] [data-feature-status] { background: #172033; color: #fff; }
+
+/* One existing physical dock follows completed Plan and its activity screens. */
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock { position: fixed; z-index: 40; bottom: 0; left: 50%; transform: translateX(-50%); display: grid; grid-template-columns: repeat(5,1fr); width: 100%; max-width: 430px; height: 78px; padding: 16px 5px max(8px,env(safe-area-inset-bottom)); border: 1px solid #dfebfb; border-radius: 26px 26px 0 0; background: white; color: #6481a9; }
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock > button,body#v121-trip[data-screen-id="06"][data-trip-view="plan"] [data-v121-orb-host] { display: grid; justify-items: center; align-content: end; gap: 6px; min-height: 44px; border: 0; background: transparent; color: inherit; font-size: 11px; }
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock i { font-size: 20px; }
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock [aria-current] { color: #087cff; }
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb { position: absolute; inset: -20px auto auto 50%; transform: translateX(-50%); width: 64px; height: 64px; padding: 0; border: 4px solid #e1f5ff; border-radius: 50%; box-shadow: 0 4px 18px #439eff55; background: radial-gradient(at 28% 15%,#a0eeff 0,transparent 32%),radial-gradient(at 22% 75%,#9a51ff,transparent 50%),radial-gradient(at 80% 78%,#04d1ff,transparent 45%),linear-gradient(140deg,#078fe9,#0848ce 55%,#279cff); }
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb::before,body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb::after { content: none; }
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb > :not(.v06-orb) { display: none; }
+@media (prefers-reduced-motion: reduce) { body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb { animation: none; } }
+
+body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock .ai-orb{display:grid}
+/* The diagnostic network meter is outside the frozen product presentation. */
+body.home-page .network-usage-meter,body#v121-trip[data-screen-id="06"] .network-usage-meter{display:none}
+body#v121-trip [data-v121-orb-host]:has(.ai-orb[aria-current="page"]){color:#087cff}
+
+
+/* Keep native Plan controls outside the system bars while retaining the web geometry. */
+html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] #plan .v121-plan-native[data-wave-screen="07"] {
+  margin-block: var(--tm-safe-top, 0px) var(--tm-safe-bottom, 0px);
+}
+html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v06-dock {
+  bottom: var(--tm-safe-bottom, 0px);
+}
+html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v121-plan-native[data-wave-screen="07"] .v121-plan-menu[open] {
+  inset-block-start: calc(12px + var(--tm-safe-top, 0px));
+}
+
+@media (max-height: 600px) {
+  html[data-native-shell] body#v121-trip[data-screen-id="06"][data-trip-view="plan"] .v121-plan-native[data-wave-screen="07"] .v121-plan-menu[open] {
+    max-block-size: calc(100dvh - var(--tm-safe-top, 0px) - var(--tm-safe-bottom, 0px) - 90px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Apply the existing native inset variables to the active Home shell. */
+html[data-native-shell] body.home-page .v121-home {
+  padding-block: var(--tm-safe-top, 0px) calc(100px + var(--tm-safe-bottom, 0px));
+}
+html[data-native-shell] body.home-page .v121-home .v121-home-dock {
+  bottom: var(--tm-safe-bottom, 0px);
+}

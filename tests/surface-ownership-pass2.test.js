@@ -45,9 +45,8 @@ test('destination scrim has a single theme owner and canvas resolves on the trip
 test('Budget feature does not inject duplicate currency UI into the Overview summary',()=>{
  assert.match(read('assets/trip-experience.js'),/querySelectorAll\('\.budget-card:not\(\.overview-status-card\)'\)/);
 });
-test('surface cleanup does not increase the audited important debt',()=>{
- const files=fs.readdirSync(path.join(root,'assets')).filter(p=>p.endsWith('.css'));
- const count=files.reduce((n,p)=>n+(read('assets/'+p).match(/!important/g)||[]).length,0);assert.ok(count<=252,'important count '+count);
+test('surface cleanup does not increase the audited important debt per asset',()=>{
+ require('./css-surface-budget.cjs').assertWithinBudget(root);
 });
 
 test("standalone currency uses primary material and embedded currency stays flat",()=>{const css=read("assets/trip-experience.css");assert.match(css,/\.currency-insight\{[^}]*background:var\(--tm-card-bg\)/);assert.match(css,/\.currency-insight\.compact\{background:transparent/);assert.match(css,/font-weight:900;color:var\(--tm-card-heading\)/)});

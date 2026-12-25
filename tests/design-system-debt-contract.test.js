@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const cssFiles = {
@@ -440,7 +441,7 @@ test('Phase 7 keeps shared frame, Mate and Transport ownership out of Theme', ()
 });
 
 
-test('Phase 8 keeps Group, Memories and Currency semantic ownership out of Theme', () => {
+test('Phase 8 keeps Group, Memories and Currency semantic ownership out of Theme', async () => {
   const theme = read(cssFiles.theme);
   const glass = read(cssFiles.readableGlass);
   const collaboration = read(cssFiles.collaboration);
@@ -452,9 +453,56 @@ test('Phase 8 keeps Group, Memories and Currency semantic ownership out of Theme
   assert.match(experience, /Phase 8 — Currency theme semantics without Theme escalation/);
   assert.match(glass, /:not\(\.message-sender\):not\(\.collaboration-live\)/);
   assert.doesNotMatch(theme, /group-message|collaboration-live|group-privacy|memory-file-picker|album-actions|trip-summary-text|currency-insight|data-fee-edit/);
-  assert.match(app, /Promise\.all\(\(feature\.styles\|\|\[\]\)\.map\(loadStyle\)\)\.then\(function\(results\)\{/);
-  assert.match(app, /if\(results\.some\(function\(result\)\{return result===false\}\)\)return false/);
-  assert.match(app, /return loadSequence\(feature\.scripts\|\|\[\]\)/);
+  function section(start,next){
+    const from=app.indexOf(start),to=app.indexOf(next,from+start.length);
+    assert.ok(from>=0&&to>from);
+    return app.slice(from,to);
+  }
+  const calls=[], ready=[];
+  const window={dispatchEvent:event=>ready.push(event.detail.view)};
+  const styleGate=Promise.withResolvers();
+  let failGroupStyle=true;
+  const ctx={
+    window,document:{body:{dataset:{}},querySelector:()=>null,getElementById:()=>({})},
+    readyFeatures:{},featureLoads:{},
+    CustomEvent:class {constructor(type,init){this.type=type;this.detail=init.detail;}},
+    loadStyle(file){
+      calls.push('style:'+file);
+      return file==='collaboration.css'&&failGroupStyle?styleGate.promise:Promise.resolve(true);
+    },
+    async loadScript(file){
+      calls.push('script:'+file);
+      if(file==='budget-expense-service.js')window.TravelMateExpenseService={};
+      return true;
+    }
+  };
+  vm.runInNewContext(
+    section('  var dynamicSectionViews=', '  function assetUrl(')+
+    section('  function loadExpenseService(', '  function loadTodayActivities(')+
+    section('  function loadFeatureAssets(', '  function ensureLazyNavigation('),ctx
+  );
+  const rejected=ctx.loadFeatureAssets('group');
+  assert.deepEqual(calls,['style:collaboration.css','style:chat-place-sharing.css','style:place-directions.css']);
+  styleGate.resolve(false);
+  assert.equal(await rejected,false);
+  assert.deepEqual(ready,[]);
+  assert.ok(calls.every(entry=>entry.startsWith('style:')));
+
+  failGroupStyle=false;
+  calls.length=0;
+  assert.equal(await ctx.loadFeatureAssets('group'),true);
+  assert.deepEqual(calls,['style:collaboration.css','style:chat-place-sharing.css','style:place-directions.css',
+    'script:place-directions.js','script:collaboration.js']);
+  calls.length=0;
+  assert.equal(await ctx.loadFeatureAssets('memories'),true);
+  assert.deepEqual(calls,['style:trip-experience.css','style:trip-replay.css','script:trip-context.js',
+    'script:trip-analytics.js','script:currency-metadata.js','script:budget-expense-service.js',
+    'script:trip-experience.js','script:trip-replay.js']);
+  calls.length=0;
+  assert.equal(await ctx.loadFeatureAssets('budget'),true);
+  assert.deepEqual(calls,['style:trip-experience.css','script:currency-metadata.js',
+    'script:budget-expense-service.js','script:trip-experience.js']);
+  assert.deepEqual(ready,['group','memories','budget']);
 });
 
 

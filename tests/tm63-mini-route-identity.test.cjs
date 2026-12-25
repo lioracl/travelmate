@@ -1,0 +1,11 @@
+﻿'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const src=fs.readFileSync('assets/trip-context.js','utf8'), sandbox={window:{}};
+vm.runInNewContext(src,sandbox);const helper=sandbox.window.TravelMateTripContext;
+const route=(places,next)=>helper.buildMiniRoute(places,{lat:32.1,lon:34.8,availableMinutes:120,routeStops:2,nextFixedActivity:next},()=>({minutes:5,source:'live'}));
+const place=(id,source,lat)=>({id,source,lat,lon:34.8});
+test('Mini Route admits distinct providers sharing a raw id',()=>{assert.equal(route([place('7','OpenStreetMap',32.101),place('7','Wikipedia',32.102)]).stops.length,2)});
+test('Mini Route rejects same provider duplicate',()=>{assert.equal(route([place('7','OpenStreetMap',32.101),place(7,'OpenStreetMap',32.102)]),null)});
+test('Mini Route does not collapse malformed identifiers at different locations',()=>{assert.equal(route([place(false,'',32.101),place(false,'',32.102)]).stops.length,2)});
+test('Mini Route deduplicates malformed identifiers at identical coordinates',()=>{assert.equal(route([place({},'',32.101),place({},'',32.101)]),null)});
+test('Unknown onward leg fails closed without a live route',()=>{assert.equal(helper.buildMiniRoute([place('a','',32.101),place('b','',32.102)],{lat:32.1,lon:34.8,availableMinutes:120,routeStops:2,nextFixedActivity:{record:{lat:'',lon:''}}}),null)});

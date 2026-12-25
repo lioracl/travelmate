@@ -1,10 +1,10 @@
 (function(){
 'use strict';
-var scheduled=0,observer=null,preparedDays=Object.create(null),liveTransitionMap=Object.create(null),liveTransitionTripId='',openingStatusMap=Object.create(null),openingStatusTripId='';
+var scheduled=0,observer=null,preparedDays=new WeakSet(),openingStatusMap=Object.create(null),openingStatusTripId='';
 function context(){return window.TravelMateTripContext||null}
 function currentTrip(){
-  var store=window.TravelMateTripStore,id=new URLSearchParams(location.search).get('id');
-  return store&&store.getTrip?store.getTrip(id):null
+  var route=new URLSearchParams(location.search);
+  return window.TravelMateTripStore?.getRouteTrip?.(route.get('id'),route.get('owner'))||null
 }
 function localDateKey(value){
   var helper=context();
@@ -43,14 +43,27 @@ function dayModeLabel(mode){
 function dayModeOverride(trip,date){
   var helper=context();return helper&&helper.explicitDayMode?helper.explicitDayMode(trip,date):''
 }
-function saveDayMode(trip,date,value){
-  if(!trip||!date)return;
-  var baseline=JSON.parse(JSON.stringify(trip)),draft=JSON.parse(JSON.stringify(trip));
+async function saveDayMode(trip,date,select){
+  var store=window.TravelMateTripStore;
+  if(!trip||!date||!(store&&store.saveTripFields)||select.disabled)return;
+  var scope=select.editScope||store.captureEditScope(trip),value=select.value;
+  if(!scope.current(trip))return;
+  var draft=JSON.parse(JSON.stringify(trip));
   draft.dayModes=Object.assign({},draft.dayModes||{});
   if(value==='auto')delete draft.dayModes[date];else draft.dayModes[date]=value;
-  var store=window.TravelMateTripStore;
-  if(store&&store.saveTripFields)store.saveTripFields(draft,baseline,['dayModes'],{userId:String(localStorage.getItem('travelmate-active-user')||'')});
-  schedule()
+  select.disabled=true;
+  try{
+    var saved=await store.saveTripFields(draft,trip,['dayModes'],scope.options);
+    if(!scope.current(currentTrip()))return;
+    if(!scope.admitted(saved))throw new Error('TRIP_SAVE_UNCONFIRMED');
+    delete select.dataset.unsavedMode;
+    schedule();
+  }catch(error){
+    if(scope.current(currentTrip())){
+      select.dataset.unsavedMode=value;
+      if(window.showDayToast)window.showDayToast('בחירת אופי היום טרם נשמרה.');
+    }
+  }finally{select.disabled=false;}
 }
 function ensureToolbar(plan,trip){
   var toolbar=plan.querySelector('.planner-toolbar'),actions=toolbar&&toolbar.querySelector('.planner-toolbar-actions');
@@ -68,7 +81,7 @@ function ensureToolbar(plan,trip){
     var card=plan.querySelector('.generated-day[data-day-date="'+key+'"]');
     if(!card)return;
     if(card.classList.contains('day-collapsed')){var badge=card.querySelector('.badge');if(badge)badge.click()}
-    card.scrollIntoView({behavior:'smooth',block:'start'})
+    markDateSelection(key);card.scrollIntoView({behavior:'smooth',block:'start'})
   })
 }
 function makeToggle(row,actions){
@@ -142,11 +155,14 @@ function addSecondaryDetails(row,record){
   if(!details.childNodes.length)return;
   row.appendChild(details)
 }
+function setPlanText(node,text){if(node&&node.textContent!==text)node.textContent=text}
 function addStatus(row,label,type){
   var host=row.querySelector('.activity-copy,.saved-place-content');if(!host)return;
-  var existing=host.querySelector('.tm-plan-state-badge');if(existing)existing.remove();
+  var existing=host.querySelector('.tm-plan-state-badge'),className='tm-plan-state-badge '+(type==='now'?'is-now':'is-next');
+  if(label&&existing?.className===className&&existing.textContent===label)return;
+  if(existing)existing.remove();
   if(!label)return;
-  var badge=document.createElement('span');badge.className='tm-plan-state-badge '+(type==='now'?'is-now':'is-next');badge.textContent=label;host.appendChild(badge)
+  var badge=document.createElement('span');badge.className=className;badge.textContent=label;host.appendChild(badge)
 }
 function statusMap(trip){
   var map=Object.create(null),today=localDateKey(new Date());
@@ -167,6 +183,9 @@ function statusMap(trip){
 function transitionMap(trip){
   var helper=context(),map=Object.create(null);
   if(!helper||typeof helper.transitionAssessmentsForDate!=='function'||!trip)return map;
+  var snapshot=window.TravelMatePlanLiveRouting?.getSnapshot();
+  var authorized=snapshot && snapshot.tripId===String(trip.id) && snapshot.ownerId===String(trip.ownerId||'');
+  if(trip.ownerId && trip.ownerId!==window.TravelMateCloud?.currentUserId?.() && !authorized)return map;
   var dates=new Set();
   (trip.activities||[]).forEach(function(record){if(record&&record.date)dates.add(String(record.date))});
   (trip.savedPlaces||[]).forEach(function(record){if(record&&record.date)dates.add(String(record.date))});
@@ -174,7 +193,7 @@ function transitionMap(trip){
     var current=helper.transitionAssessmentsForDate(trip,date);
     Object.keys(current||{}).forEach(function(key){map[key]=current[key]})
   });
-  if(String(trip.id||'')===String(liveTransitionTripId||''))Object.keys(liveTransitionMap||{}).forEach(function(key){map[key]=liveTransitionMap[key]});
+  if(authorized)Object.assign(map,snapshot.transitions);
   return map
 }
 function travelModeLabel(mode){
@@ -183,26 +202,31 @@ function travelModeLabel(mode){
 }
 function addTransition(row,transition){
   var host=row.querySelector('.activity-copy,.saved-place-content');if(!host)return;
-  var existing=host.querySelector('.tm-plan-transition');if(existing)existing.remove();
+  var existing=host.querySelector('.tm-plan-transition');
   row.classList.toggle('tm-plan-travel-risk',Boolean(transition&&transition.risk));
-  if(!transition)return;
-  var line=document.createElement('span');
-  line.className='tm-plan-transition'+(transition.risk?' is-risk':' is-ok');
-  line.dataset.transitionSource=transition.source||'estimate';
+  if(!transition){if(existing)existing.remove();return}
+  var className='tm-plan-transition'+(transition.risk?' is-risk':' is-ok'),source=transition.source||'estimate';
   var prefix=transition.source==='live'?'\u05de\u05e1\u05dc\u05d5\u05dc \u05d7\u05d9':transition.source==='manual'?'זמן מעבר':'הערכת מעבר';
   var text=prefix+' · כ־'+transition.travelMinutes+' דק׳ · '+travelModeLabel(transition.mode)+(transition.bufferMinutes?' + '+transition.bufferMinutes+' דק׳ מרווח':'');
   if(transition.risk)text+=' · חסרות כ־'+transition.shortfallMinutes+' דק׳';
   else if(transition.latestDepartureTime)text+=' · כדאי לצאת עד '+transition.latestDepartureTime;
   else text+=' · נשארו '+transition.gapMinutes+' דק׳ בין הפעילויות';
+  if(existing?.className===className&&existing.dataset.transitionSource===source&&existing.querySelector('span')?.textContent===text)return;
+  if(existing)existing.remove();
+  var line=document.createElement('span');line.className=className;line.dataset.transitionSource=source;
   line.innerHTML='<i class="fa-solid '+(transition.risk?'fa-triangle-exclamation':'fa-route')+'" aria-hidden="true"></i><span></span>';
   line.querySelector('span').textContent=text;
   host.appendChild(line)
 }
 function addOpeningStatus(row,status){
-  var host=row.querySelector('.activity-copy,.saved-place-content'),existing=row.querySelector('.tm-plan-opening-status');if(existing)existing.remove();
-  row.removeAttribute('data-plan-opening-status');if(!host||!status)return;row.dataset.planOpeningStatus=status.state||'unknown';
-  if(status.state!=='closed'&&status.state!=='closing')return;
-  var line=document.createElement('span');line.className='tm-plan-opening-status '+(status.state==='closed'?'is-closed':'is-closing');
+  var host=row.querySelector('.activity-copy,.saved-place-content'),existing=row.querySelector('.tm-plan-opening-status');
+  if(!host||!status){if(existing)existing.remove();row.removeAttribute('data-plan-opening-status');return}
+  if(row.dataset.planOpeningStatus!==(status.state||'unknown'))row.dataset.planOpeningStatus=status.state||'unknown';
+  if(status.state!=='closed'&&status.state!=='closing'){if(existing)existing.remove();return}
+  var className='tm-plan-opening-status '+(status.state==='closed'?'is-closed':'is-closing');
+  if(existing?.className===className)return;
+  if(existing)existing.remove();
+  var line=document.createElement('span');line.className=className;
   line.innerHTML='<i class="fa-solid '+(status.state==='closed'?'fa-door-closed':'fa-clock')+'" aria-hidden="true"></i><span></span>';
   line.querySelector('span').textContent=status.state==='closed'?'\u05dc\u05e4\u05d9 OpenStreetMap: \u05e6\u05e4\u05d5\u05d9 \u05dc\u05d4\u05d9\u05d5\u05ea \u05e1\u05d2\u05d5\u05e8 \u05d1\u05d6\u05de\u05df \u05d4\u05d4\u05d2\u05e2\u05d4':'\u05dc\u05e4\u05d9 OpenStreetMap: \u05e2\u05e9\u05d5\u05d9 \u05dc\u05d4\u05d9\u05e1\u05d2\u05e8 \u05d1\u05de\u05d4\u05dc\u05da \u05d4\u05e4\u05e2\u05d9\u05dc\u05d5\u05ea';
   host.appendChild(line)
@@ -233,14 +257,14 @@ function enhanceDay(card,index,trip,today,transitions){
   card.classList.toggle('tm-plan-day-current',date===today&&String(trip.start||'')<=today&&String(trip.end||'')>=today);
   card.classList.toggle('tm-plan-day-future',date>today);card.classList.toggle('tm-plan-day-past',date<today);
   var heading=card.querySelector('.day-heading'),summary=heading&&heading.querySelector('.day-summary');
-  if(summary)summary.textContent=total?(done+' מתוך '+total+' הושלמו'+(done<total?' · '+(total-done)+' נותרו':'')):'אין פעילויות ביום הזה';
+  setPlanText(summary,total?(done+' מתוך '+total+' הושלמו'+(done<total?' · '+(total-done)+' נותרו':'')):'אין פעילויות ביום הזה');
   if(heading){
     var meta=heading.querySelector('.tm-plan-day-kind');if(!meta){meta=document.createElement('span');meta.className='tm-plan-day-kind';heading.querySelector('div').appendChild(meta)}
-    meta.textContent=date===today&&card.classList.contains('tm-plan-day-current')?'היום':date<today?'עבר':'עתידי';
+    setPlanText(meta,date===today&&card.classList.contains('tm-plan-day-current')?'היום':date<today?'עבר':'עתידי');
     var mode=dayMode(trip,date),modeText=dayModeLabel(mode),modeBadge=heading.querySelector('.tm-plan-day-mode');
     if(modeText){
       if(!modeBadge){modeBadge=document.createElement('span');modeBadge.className='tm-plan-day-mode';heading.querySelector('div').appendChild(modeBadge)}
-      modeBadge.textContent=modeText;modeBadge.dataset.dayMode=mode
+      setPlanText(modeBadge,modeText);modeBadge.dataset.dayMode=mode
     }else if(modeBadge)modeBadge.remove();
     var modeSelect=heading.querySelector('.tm-plan-day-mode-select');
     if(!modeSelect){
@@ -250,23 +274,25 @@ function enhanceDay(card,index,trip,today,transitions){
       modeSelect.innerHTML='<option value="auto">אופי יום · אוטומטי</option><option value="flexible">אופי יום · גמיש</option><option value="balanced">אופי יום · מאוזן</option><option value="scheduled">אופי יום · מתוזמן</option>';
       modeSelect.addEventListener('click',function(event){event.stopPropagation()});
       modeSelect.addEventListener('keydown',function(event){event.stopPropagation()});
-      modeSelect.addEventListener('change',function(event){event.stopPropagation();saveDayMode(currentTrip()||trip,date,modeSelect.value)});
+      modeSelect.addEventListener('change',function(event){event.stopPropagation();saveDayMode(currentTrip(),date,modeSelect)});
       heading.appendChild(modeSelect)
     }
-    modeSelect.value=dayModeOverride(trip,date)||'auto';
+    if (modeSelect.editScope && !modeSelect.editScope.current(trip)) delete modeSelect.dataset.unsavedMode;
+    modeSelect.editScope=window.TravelMateTripStore.captureEditScope(trip);
+    if (!modeSelect.disabled) modeSelect.value=modeSelect.dataset.unsavedMode || dayModeOverride(trip,date)||'auto';
     var dayTransitions=transitions||{},riskCount=Object.keys(dayTransitions).filter(function(key){return dayTransitions[key]&&dayTransitions[key].date===date&&dayTransitions[key].risk}).length;
     var riskBadge=heading.querySelector('.tm-plan-day-travel-risk');
     if(riskCount){
       if(!riskBadge){riskBadge=document.createElement('span');riskBadge.className='tm-plan-day-travel-risk';heading.querySelector('div').appendChild(riskBadge)}
-      riskBadge.textContent='סיכון מעבר · '+riskCount
+      setPlanText(riskBadge,'סיכון מעבר · '+riskCount)
     }else if(riskBadge)riskBadge.remove()
   }
   var content=card.querySelector(':scope > div'),empty=content&&content.querySelector('.tm-plan-empty-day');
   if(!total&&content){
     if(!empty){empty=document.createElement('div');empty.className='tm-plan-empty-day';empty.innerHTML='<span>אין פעילויות ביום הזה</span><button type="button" data-plan-empty-add="'+date+'"><i class="fa-solid fa-plus" aria-hidden="true"></i> הוסף פעילות</button>';var note=content.querySelector('.day-note');content.insertBefore(empty,note||null)}
   }else if(empty)empty.remove();
-  if(!preparedDays[date]&&date>=today){
-    preparedDays[date]=true;
+  if(!preparedDays.has(card)&&date>=today){
+    preparedDays.add(card);
     var activeTrip=String(trip.start||'')<=today&&String(trip.end||'')>=today;
     var focus=activeTrip?today:(String(trip.start||'')>today?String(trip.start):'');
     var shouldCollapse=Boolean(focus&&date!==focus&&card.dataset.planExplicitOpen!=='true');
@@ -305,7 +331,7 @@ function ensureNextBanner(plan,trip){
       var item=banner._planFocus;if(!item)return;
       if(window.TravelMatePlanner)window.TravelMatePlanner.openDay(item.date);
       var rows=plan.querySelectorAll(item.kind==='place'?'[data-saved-place-id]':'[data-activity-id]'),row=[].slice.call(rows).find(function(node){return String(item.kind==='place'?node.dataset.savedPlaceId:node.dataset.activityId)===String(item.id)});
-      if(!row)return;apply();setExpanded(row,true);row.scrollIntoView({behavior:'smooth',block:'center'});var toggle=row.querySelector('[data-plan-details-toggle]');if(toggle)toggle.focus({preventScroll:true})
+      if(!row)return;markDateSelection(item.date);apply();setExpanded(row,true);row.scrollIntoView({behavior:'smooth',block:'center'});var toggle=row.querySelector('[data-plan-details-toggle]');if(toggle)toggle.focus({preventScroll:true})
     }
   }
   banner.hidden=!focus;banner._planFocus=focus;if(!focus)return;
@@ -313,10 +339,71 @@ function ensureNextBanner(plan,trip){
   if(banner.dataset.signature===signature)return;banner.dataset.signature=signature;
   banner.querySelector('[data-plan-next-label]').textContent=label;banner.querySelector('[data-plan-next-title]').textContent=focus.title;banner.querySelector('[data-plan-next-time]').textContent=time
 }
+
+var dateSelection=null,dateEpoch=0,dateProvider=null,datePlannerScopes=new WeakMap();
+function dateScope(trip){
+  var cloud=window.TravelMateCloud,actor=String(cloud&&cloud.currentUserId?cloud.currentUserId():localStorage.getItem('travelmate-active-user')||'');
+  if(cloud!==dateProvider){dateProvider=cloud;dateEpoch+=1;dateSelection=null}
+  var status=cloud&&cloud.localStorageStatus?cloud.localStorageStatus():null;
+  if(!trip||!actor||String(trip.ownerId||'')!==actor||status&&status.state!=='READY')return '';
+  return JSON.stringify([actor,String(trip.id||''),String(trip.start||''),String(trip.end||''),Number(trip.days||0),cloud&&cloud.currentIdentityGeneration?cloud.currentIdentityGeneration():null,dateEpoch])
+}
+function clearDateSelection(){
+  dateEpoch+=1;dateSelection=null;
+  var strip=document.querySelector('#plan [data-plan-date-navigation]');if(strip)strip.remove()
+}
+function selectPlanDate(button){
+  var plan=document.getElementById('plan'),trip=currentTrip(),scope=dateScope(trip),date=button.dataset.planDateSelect;
+  if(document.body.dataset.tripView!=='plan'||!plan||!button.isConnected||!dateSelection||!scope||scope!==dateSelection.scope||button.closest('[data-plan-date-navigation]').dataset.scope!==scope||dateSelection.dates.indexOf(date)<0)return;
+  var card=[].find.call(plan.querySelectorAll('.generated-day[data-day-date]'),function(node){return node.dataset.dayDate===date});
+  if(!card||date<String(trip.start)||date>String(trip.end))return;
+  var planner=window.TravelMatePlanner;if(!planner||planner!==dateSelection.planner||typeof planner.openDay!=='function')return;
+  var past=[].find.call(plan.querySelectorAll('[data-open-past-day]'),function(node){return node.dataset.openPastDay===date});
+  if(past&&!card.classList.contains('past-trip-day-open'))past.click();
+  if(!planner.openDay(date))return;
+  dateSelection.date=date;ensureDateSelection(plan,trip);
+  card=[].find.call(plan.querySelectorAll('.generated-day[data-day-date]'),function(node){return node.dataset.dayDate===date});
+  if(card)card.scrollIntoView({block:'start',behavior:'auto'})
+}
+function markDateSelection(date){
+  var trip=currentTrip(),plan=document.getElementById('plan'),scope=dateScope(trip);if(!plan||!dateSelection||scope!==dateSelection.scope||dateSelection.dates.indexOf(date)<0)return;
+  dateSelection.date=date;ensureDateSelection(plan,trip)
+}
+function ensureDateSelection(plan,trip){
+  var scope=dateScope(trip),strip=plan.querySelector('[data-plan-date-navigation]'),dates=[].map.call(plan.querySelectorAll('.generated-day[data-day-date]'),function(node){return String(node.dataset.dayDate||'')}).filter(function(date,index,all){return /^\d{4}-\d{2}-\d{2}$/.test(date)&&date>=String(trip.start||'')&&date<=String(trip.end||'')&&all.indexOf(date)===index}).sort();
+  var planner=window.TravelMatePlanner,ready=Boolean(planner&&typeof planner.openDay==='function');
+  if(ready){var bound=datePlannerScopes.get(planner);if(bound&&bound!==scope)scope='';else if(scope&&!bound)datePlannerScopes.set(planner,scope)}
+  if(!scope||!dates.length){if(strip)strip.remove();dateSelection=null;return}
+  var signature=JSON.stringify(dates);
+  if(!dateSelection||dateSelection.scope!==scope||dateSelection.signature!==signature||dateSelection.planner!==window.TravelMatePlanner){
+    var today=localDateKey(new Date());dateSelection={scope:scope,signature:signature,dates:dates,planner:window.TravelMatePlanner,date:dates.indexOf(today)>=0?today:dates[0]}
+  }
+  if(!strip||strip.dataset.scope!==scope||strip.dataset.planDateSignature!==signature){
+    if(strip)strip.remove();strip=document.createElement('nav');strip.className='tm-plan-dates';strip.dataset.planDateNavigation='';strip.dataset.scope=scope;strip.dataset.planDateSignature=signature;strip.setAttribute('aria-label','בחירת יום בטיול');
+    dates.forEach(function(date){
+      var value=new Date(date+'T12:00:00'),button=document.createElement('button');button.type='button';button.className='tm-plan-date';button.dataset.planDateSelect=date;
+      button.setAttribute('aria-label',value.toLocaleDateString('he-IL',{weekday:'long',day:'numeric',month:'long',year:'numeric'}));
+      [value.toLocaleDateString('he-IL',{weekday:'short'}),String(value.getDate()),value.toLocaleDateString('he-IL',{month:'short'})].forEach(function(text,index){var label=document.createElement(index===1?'strong':'span');label.textContent=text;button.appendChild(label)});
+      button.addEventListener('click',function(){selectPlanDate(button)});strip.appendChild(button)
+    });
+    strip.addEventListener('keydown',function(event){
+      var buttons=[].slice.call(strip.querySelectorAll('[data-plan-date-select]')),index=buttons.indexOf(document.activeElement),next=index;
+      if(index<0)return;
+      var rtl=getComputedStyle(strip).direction==='rtl';
+      if(event.key==='ArrowLeft')next=index+(rtl?1:-1);else if(event.key==='ArrowRight')next=index+(rtl?-1:1);else if(event.key==='Home')next=0;else if(event.key==='End')next=buttons.length-1;else return;
+      event.preventDefault();buttons[Math.max(0,Math.min(buttons.length-1,next))].focus()
+    });
+    var banner=plan.querySelector('[data-plan-next]'),toolbar=plan.querySelector('.planner-toolbar');
+    if(toolbar)toolbar.before(strip);else if(banner)banner.before(strip);else plan.prepend(strip)
+  }
+  strip.querySelectorAll('[data-plan-date-select]').forEach(function(button){var active=button.dataset.planDateSelect===dateSelection.date;button.classList.toggle('primary',active);button.setAttribute('aria-pressed',String(active));button.disabled=!ready})
+}
+['travelmate:account-context-changed','travelmate:home-auth','travelmate:trip-write-forbidden'].forEach(function(name){window.addEventListener(name,clearDateSelection)});
+
 function apply(){
   if(document.body.dataset.tripView!=='plan')return;
-  var plan=document.getElementById('plan'),trip=currentTrip();if(!plan||!trip)return;
-  plan.dataset.planUxReady='true';ensureToolbar(plan,trip);ensureNextBanner(plan,trip);
+  var plan=document.getElementById('plan'),trip=currentTrip();if(!plan)return;if(!trip){var strip=plan.querySelector('[data-plan-date-navigation]');if(strip)strip.remove();return}
+  plan.dataset.planUxReady='true';ensureToolbar(plan,trip);ensureNextBanner(plan,trip);ensureDateSelection(plan,trip);
   var today=localDateKey(new Date()),statuses=statusMap(trip),transitions=transitionMap(trip);
   [].slice.call(plan.querySelectorAll('.generated-day')).forEach(function(card,index){enhanceDay(card,index,trip,today,transitions)});
   plan.querySelectorAll('.planned-activity,.saved-place').forEach(function(row){enhanceRow(row,trip,statuses,transitions)});
@@ -348,9 +435,18 @@ document.addEventListener('click',function(event){
   if(emptyAdd){var emptyCard=emptyAdd.closest('.generated-day'),headerAdd=emptyCard&&emptyCard.querySelector('.day-add[data-add-date]');if(headerAdd)headerAdd.click();return}
   if(event.target.closest('[data-add-date]'))return;
   var dayToggle=event.target.closest('[data-toggle-day]');
-  if(dayToggle)setTimeout(function(){collapseOtherOpenDays(dayToggle.dataset.toggleDay)},0)
+  if(dayToggle)setTimeout(function(){collapseOtherOpenDays(dayToggle.dataset.toggleDay);var card=dayToggle.closest('.generated-day');if(card&&!card.classList.contains('day-collapsed'))markDateSelection(dayToggle.dataset.toggleDay)},0);
+  var pastToggle=event.target.closest('[data-open-past-day]');if(pastToggle)markDateSelection(pastToggle.dataset.openPastDay)
 });
-window.addEventListener('travelmate:plan-live-routing',function(event){var detail=event.detail||{},trip=currentTrip();if(!trip||String(detail.tripId||'')!==String(trip.id||''))return;liveTransitionTripId=String(detail.tripId||'');liveTransitionMap=detail.transitions||Object.create(null);schedule()});
+window.addEventListener('travelmate:plan-live-routing',schedule);
+window.addEventListener('travelmate:plan-live-routing-retired',function(){
+  var plan=document.getElementById('plan');
+  if(plan){
+    plan.querySelectorAll('.tm-plan-transition,.tm-plan-day-travel-risk').forEach(function(node){node.remove()});
+    plan.querySelectorAll('.tm-plan-travel-risk').forEach(function(row){row.classList.remove('tm-plan-travel-risk')});
+  }
+  schedule()
+});
 window.addEventListener('travelmate:plan-opening-hours',function(event){var detail=event.detail||{},trip=currentTrip();if(!trip||String(detail.tripId||'')!==String(trip.id||''))return;openingStatusTripId=String(detail.tripId||'');openingStatusMap=detail.statuses||Object.create(null);schedule()});
 document.addEventListener('travelmate:planner-rendered',schedule);
 document.addEventListener('travelmate:places-updated',schedule);

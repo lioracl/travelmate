@@ -99,8 +99,52 @@ test('account modal close and reopen call the canonical CAPTCHA lifecycle',async
  vm.createContext(context);vm.runInContext(source.slice(source.indexOf('  async function openAccountModal('),source.indexOf('  accountOpenButtons.forEach')),context);
  await context.openAccountModal();context.closeAccountModal();await context.openAccountModal();assert.deepEqual(calls,['resume','pause','resume']);
 });
-for(const outcome of ['reject','error','success'])test('resend '+outcome+' restores button or preserves success cooldown',async()=>{
- const source=fs.readFileSync('assets/home.js','utf8');const start=source.indexOf("  accountPanel.querySelector('[data-cloud-resend]')"),end=source.indexOf("  accountPanel.querySelector('[data-cloud-signout]')",start);let handler;const timers=[],messages=[];
- const context={accountPanel:{querySelector:()=>({addEventListener:(_,fn)=>{handler=fn;}})},authForm:{elements:{email:{reportValidity:()=>true,value:'qa@example.invalid'}}},cloud:{authRedirectUrl:()=>'',resendSignup:async()=>{if(outcome==='reject')throw Object.assign(Error('captcha'),{code:'CAPTCHA_REQUIRED'});return{error:outcome==='error'?Error('network'):null};}},setMessage:(...args)=>messages.push(args),authMessage:e=>e.message,setTimeout:fn=>timers.push(fn)};
- vm.runInNewContext(source.slice(start,end),context);const button={disabled:false};await handler({currentTarget:button});assert.equal(button.disabled,outcome==='success');assert.equal(timers.length,outcome==='success'?1:0);if(outcome==='success'){timers[0]();assert.equal(button.disabled,false);}else assert.equal(messages.at(-1)[1],true);
+function resendHarness(outcome, demonstration = false) {
+ const source = fs.readFileSync('assets/home.js','utf8');
+ const guards = source.indexOf('  function beginAccountFeedback(');
+ const guardEnd = source.indexOf("  authForm.addEventListener('submit'", guards);
+ const start = source.indexOf("  accountPanel.querySelector('[data-cloud-resend]')");
+ const end = source.indexOf("  accountPanel.querySelector('[data-cloud-signout]')", start);
+ assert.ok(guards >= 0 && guards < guardEnd && guardEnd < start && start < end);
+ const timers = [], messages = [], message = {textContent:''};
+ let handler, requests = 0;
+ const context = {
+  window:{TravelMateWave60PreviewEnabled:demonstration, location:{search:'?screen=23'}},
+  URLSearchParams, accountBackdrop:{}, v121AuthMode:'signin', sessionGeneration:0, message,
+  accountPanel:{querySelector:()=>({addEventListener:(_,fn)=>{handler=fn;}})},
+  authForm:{elements:{email:{reportValidity:()=>true,value:'qa@example.invalid'}}},
+  cloud:{authRedirectUrl:()=>'', resendSignup:async()=>{
+   requests++;
+   if (outcome==='reject') throw Object.assign(Error('captcha'),{code:'CAPTCHA_REQUIRED'});
+   return {error:outcome==='error'?Error('network'):null};
+  }},
+  setMessage:(...args)=>{message.textContent=args[0];messages.push(args);},
+  authMessage:error=>error.message, setTimeout:fn=>timers.push(fn)
+ };
+ vm.runInNewContext(source.slice(guards, guardEnd) + '\n' + source.slice(start, end), context);
+ const button = {disabled:false};
+ return {run:()=>handler({currentTarget:button}), button, timers, messages, requests:()=>requests};
+}
+
+for (const outcome of ['reject','error','success']) test('resend '+outcome+' restores button or preserves success cooldown',async()=>{
+ const h = resendHarness(outcome);
+ await h.run();
+ assert.equal(h.requests(),1);
+ assert.equal(h.button.disabled,outcome==='success');
+ assert.equal(h.timers.length,outcome==='success'?1:0);
+ if (outcome==='success') {
+  h.timers[0]();
+  assert.equal(h.button.disabled,false);
+ } else {
+  assert.equal(h.messages.at(-1)[1],true);
+ }
+});
+
+test('resend stays blocked in the synthetic sign-in demonstration',async()=>{
+ const h = resendHarness('success',true);
+ await h.run();
+ assert.equal(h.requests(),0);
+ assert.equal(h.button.disabled,false);
+ assert.equal(h.timers.length,0);
+ assert.equal(h.messages.length,1);
 });

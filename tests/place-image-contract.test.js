@@ -28,7 +28,7 @@ test('POIs without OSM media metadata get a geospatially bounded Wikipedia image
   const nearby = read('assets/nearby.js');
   assert.match(nearby, /async function fetchNamedPlaceThumbnail\(place\)/);
   assert.match(nearby, /generator:'search'/);
-  assert.match(nearby, /distance\(Number\(place\.lat\), Number\(place\.lon\).*<= 1200/);
+  assert.match(nearby, /distance\(lat, lon, osmCoordinate\(point\.lat,90\), osmCoordinate\(point\.lon,180\)\) <= 1200/);
   assert.match(nearby, /if \(!media\.image\) \{ var namedMedia = await fetchNamedPlaceThumbnail\(place\); if \(namedMedia\) Object\.assign\(media, namedMedia\); \}/);
 });
 

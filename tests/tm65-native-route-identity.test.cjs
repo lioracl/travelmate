@@ -1,0 +1,13 @@
+﻿'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const w={};vm.runInNewContext(fs.readFileSync('assets/trip-context.js','utf8'),{window:w});
+const src=fs.readFileSync('assets/v121-plan-activity.js','utf8');
+const ctx={window:w};vm.createContext(ctx);
+vm.runInContext(src.slice(src.indexOf(' function routeInfo('),src.indexOf(' function photo('))+src.slice(src.indexOf(' function uniquePlanRecord('),src.indexOf(' function planPhotoUrl('))+src.slice(src.indexOf(' function belongsToPlan('),src.indexOf(' function linkedPlanPlace(')),ctx);
+const date='2026-12-20';
+const row=(id,time,extra={})=>({id,date,time,title:String(id),duration:30,lat:32.1,lon:34.8,...extra});
+const trip=(activities,savedPlaces=[])=>({id:'T',ownerId:'A',activities,savedPlaces});
+test('Native Plan route refuses ambiguous preceding record rather than showing its label or duration',()=>{const a=row('a','10:00'),b=row('b','11:00');const result=ctx.routeInfo(trip([a,b,row('a','09:00',{ownerId:'B'})]),b);assert.equal(result.from,null)});
+test('Native Plan route refuses malformed preceding identity',()=>{const a=row(false,'10:00'),b=row('b','11:00');assert.equal(ctx.routeInfo(trip([a,b]),b).from,null)});
+test('Native Plan route refuses a malformed destination identity',()=>{const a=row('a','10:00'),b=row(false,'11:00');assert.equal(ctx.routeInfo(trip([a,b]),b).from,null)});
+test('Native Plan route preserves valid cross-kind same id and travel estimate',()=>{const a=row('same','10:00'),b=row('same','11:00');const result=ctx.routeInfo(trip([b],[a]),b);assert.equal(result.from,'same');assert.notEqual(result.from,null)});

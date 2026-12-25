@@ -1,0 +1,210 @@
+/* Screen 03: approved date-range layout within the existing Wizard dialog. */
+#modal-destination .wizard-dates-03[hidden]{display:none}
+#modal-destination .wizard-dates-03{display:grid;gap:14px;direction:rtl;color:#091b40}
+#modal-destination .wizard-dates-stage{margin:0;color:#3775ad;font-size:13px;font-weight:700;text-align:center}
+#modal-destination[data-wizard-stage="dates"][data-wizard-hero="japan"] .wizard-destination-header{padding:18px;border-radius:20px;background-image:linear-gradient(180deg,#ffffffc9,#ffffffd9),url("wizard-03-japan.webp");background-size:cover;background-position:center 38%}
+#modal-destination[data-wizard-stage="dates"][data-wizard-hero="japan"] .wizard-dates-destination-icon{background:url("wizard-03-japan.webp") center/cover;color:transparent}
+#modal-destination[data-wizard-stage="dates"][data-wizard-hero="japan"] .wizard-dates-destination-icon i{visibility:hidden}
+#modal-destination .wizard-dates-destination{display:flex;align-items:center;gap:14px;width:100%;min-height:76px;padding:10px 14px;border:1px solid #dcebf5;border-radius:20px;background:#fff;text-align:right;font:inherit;color:inherit;cursor:pointer}
+#modal-destination .wizard-dates-destination>span:nth-child(2){display:grid;gap:3px;flex:1}
+#modal-destination .wizard-dates-destination strong{font-size:19px}
+#modal-destination .wizard-dates-destination small{color:#728099}
+#modal-destination .wizard-dates-destination-icon{display:grid;place-items:center;width:50px;height:50px;border-radius:14px;background:#e4f2ff;color:#1672d8}
+#modal-destination .wizard-dates-calendar{padding:15px;border:1px solid #deebf4;border-radius:22px;background:#fff;box-shadow:0 5px 15px #183b5a0d}
+#modal-destination .wizard-dates-calendar-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;font-size:20px}
+#modal-destination .wizard-dates-calendar-heading button{width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:#274c7e;font:inherit;cursor:pointer}
+#modal-destination .wizard-dates-weekdays,#modal-destination .wizard-dates-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center}
+#modal-destination .wizard-dates-weekdays{color:#6f7e98;font-size:12px;font-weight:700}
+#modal-destination .wizard-dates-days{gap:2px}
+#modal-destination .wizard-dates-days button,#modal-destination .wizard-dates-days span{display:grid;place-items:center;min-width:0;min-height:44px;border:0;border-radius:50%;background:transparent;color:#12294c;font:inherit}
+#modal-destination .wizard-dates-days button{cursor:pointer}
+#modal-destination .wizard-dates-days button.is-in-range{border-radius:8px;background:#d9edff}
+#modal-destination .wizard-dates-days button.is-edge{border-radius:50%;background:#0877ed;color:#fff}
+#modal-destination .wizard-dates-days button:disabled{color:#a4afbf;cursor:not-allowed}
+#modal-destination .wizard-dates-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:14px 4px;border:1px solid #deebf4;border-radius:20px;background:#fff;text-align:center}
+#modal-destination .wizard-dates-summary>*{display:grid;align-content:center;gap:5px;min-width:0;padding:2px 6px}
+#modal-destination .wizard-dates-summary>*+*{border-inline-start:1px solid #e7edf3}
+#modal-destination .wizard-dates-summary span{color:#687792;font-size:13px}
+#modal-destination .wizard-dates-summary span i{color:#1685dc;margin-inline-end:4px}
+#modal-destination .wizard-dates-summary input{box-sizing:border-box;width:100%;min-height:44px;border:1px solid #cfe0f2;border-radius:9px;background:#fff;color:#102c57;font:inherit;font-size:13px}
+#modal-destination .wizard-dates-summary strong{font-size:17px}
+#modal-destination .wizard-duration-nights{display:block;font-size:0.8em;line-height:1.2}
+#modal-destination .wizard-dates-flexible{display:flex;align-items:center;gap:14px;min-height:68px;padding:10px 14px;border:1px solid #deebf4;border-radius:18px;background:#fff}
+#modal-destination .wizard-dates-flexible input{width:38px;height:22px;accent-color:#1884ef}
+#modal-destination .wizard-dates-flexible span{display:grid;gap:4px}
+#modal-destination .wizard-dates-flexible small{color:#728099;font-size:12px}
+#modal-destination .wizard-dates-flexible>i{margin-inline-start:auto;padding:10px;border-radius:12px;background:#e6f3ff;color:#1685dc;font-size:20px}
+#modal-destination .wizard-dates-season{display:flex;align-items:center;gap:14px;min-height:72px;padding:10px 14px;border:1px solid #deebf4;border-radius:18px;background:#fff;color:#091b40}
+#modal-destination .wizard-dates-season>span:nth-child(2){display:grid;gap:4px;flex:1}
+#modal-destination .wizard-dates-season small{color:#728099;font-size:12px}
+#modal-destination .wizard-dates-season-icon{display:grid;place-items:center;width:54px;height:54px;border-radius:14px;background:#ffecf1;color:#e75f8a;font-size:24px}
+#modal-destination .wizard-dates-season>i{color:#728099}
+#modal-destination .wizard-dates-status{min-height:1.4em;margin:0;color:#a03d33}
+#modal-destination .wizard-dates-continue{min-height:56px;border:0;border-radius:18px;background:#1069ed;color:#fff;font:inherit;font-size:22px;font-weight:700;cursor:pointer}
+#modal-destination .wizard-dates-continue:disabled{opacity:.5;cursor:not-allowed}
+#modal-destination .wizard-dates-03 :is(button,input):focus-visible{outline:3px solid #1379ef;outline-offset:3px}
+@media(max-width:430px){#modal-destination .wizard-dates-03{gap:9px}#modal-destination .wizard-dates-calendar{padding:9px}#modal-destination .wizard-dates-summary{padding:9px 2px}#modal-destination .wizard-dates-summary input{font-size:11px}}
+
+/* C5: preserve calendar controls and make their surfaces theme aware. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] :is(.wizard-dates-destination,.wizard-dates-calendar,.wizard-dates-summary,.wizard-dates-flexible,.wizard-dates-season) {background:var(--tm-w-card);border-color:var(--tm-w-line);color:var(--tm-w-ink)}
+html body.home-page #modal-destination[data-wizard-stage="dates"] :is(.wizard-dates-summary input,.wizard-dates-calendar-heading button,.wizard-dates-days button) {background:var(--tm-w-card);border-color:var(--tm-w-line);color:var(--tm-w-ink);-webkit-text-fill-color:currentColor}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-days button.is-in-range {background:var(--tm-w-soft)}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-days button.is-edge {background:#086bfa;color:#fff}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-days button:disabled {color:var(--tm-w-muted);opacity:.6}
+html body.home-page #modal-destination[data-wizard-stage="dates"] :is(small,.wizard-dates-stage,.wizard-dates-weekdays,.wizard-dates-summary span) {color:var(--tm-w-muted);-webkit-text-fill-color:currentColor}
+/* Keep calendar rows in normal flow; continuation never covers a date cell. */
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="dates"] .destination-modal{height:calc(var(--tm-shell-height) - 16px);max-height:calc(var(--tm-shell-height) - 16px)}
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="dates"] .wizard-dates-03{grid-auto-rows:max-content;align-content:start}
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="dates"] .wizard-dates-continue{position:static;inset:auto;margin-top:8px}
+
+/* Approved departure / return / duration accents; keep native editable dates. */
+#modal-destination .wizard-dates-summary span i{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:8px;background:#e3f1ff;color:#1685dc;-webkit-text-fill-color:currentColor;line-height:1}
+#modal-destination .wizard-dates-summary>label:nth-child(2) i{background:#ffedf2;color:#d84e76}
+#modal-destination .wizard-dates-summary>div i{background:#f1e7fc;color:#9446cb}
+
+/* Keep the entire calendar above the scroll edge, including six-week months. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] .destination-modal > .wizard-destination-header {padding-block:4px;row-gap:3px}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-destination-header .modal-close span {font-size:20px}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-03 {gap:6px}
+#modal-destination .wizard-dates-03 .wizard-dates-destination {min-height:60px;padding-block:5px}
+#modal-destination .wizard-dates-03 .wizard-dates-calendar {padding-block:6px}
+#modal-destination .wizard-dates-03 .wizard-dates-calendar-heading {margin-bottom:3px}
+#modal-destination .wizard-dates-03 .wizard-dates-days :is(button,span) {min-height:40px}
+
+/* The shared progress indicator announces the active step. Keep the calendar in the flow. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-stage{display:none}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-destination-header .modal-close span{font-size:18px}
+#modal-destination .wizard-dates-03 .wizard-dates-summary{padding-block:6px}
+#modal-destination .wizard-dates-03 :is(.wizard-dates-flexible,.wizard-dates-season){min-height:54px;padding-block:5px}
+#modal-destination .wizard-dates-03 .wizard-dates-continue{min-height:48px}
+
+/* Keep the calendar scrollable without covering date fields with the primary action. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] .destination-modal > .wizard-dates-03:not([hidden]) {
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-content: stretch;
+  overflow: hidden;
+}
+#modal-destination .wizard-dates-content {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 4px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-03 .wizard-dates-continue {
+  position: static;
+  margin: 0;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-status:empty {
+  min-height: 0;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-calendar-heading {
+  margin-block-end: 0;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-days {
+  row-gap: 0;
+}
+
+/* Fit the complete date step at the approved height, keeping short viewports scrollable. */
+html body.home-page #modal-destination.modal-backdrop[data-wizard-stage="dates"] .destination-modal {
+  padding: 4px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-destination-header h2 {
+  margin-block-start: 2px;
+  font-size: 24px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-destination-header p {
+  font-size: 13px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-draft-notice {
+  margin-block: 0;
+  font-size: 11px;
+}
+#modal-destination .wizard-dates-content {
+  gap: 4px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-destination {
+  min-height: 48px;
+  padding-block: 3px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-destination-icon {
+  width: 40px;
+  height: 40px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-calendar {
+  padding-block: 3px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-days :is(button,span) {
+  min-height: 32px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-summary {
+  padding-block: 3px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-summary>* {
+  gap: 2px;
+}
+#modal-destination .wizard-dates-03 :is(.wizard-dates-flexible,.wizard-dates-season) {
+  min-height: 46px;
+  padding-block: 3px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-season-icon {
+  width: 38px;
+  height: 38px;
+  font-size: 20px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-flexible>i {
+  padding: 6px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .destination-modal[data-v12-pilot="destination"] .tm121-dock {
+  margin-block-start: 2px;
+  padding-block: 2px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .tm121-dock [data-pilot-action="mate"] .tm121-mate-orb {
+  width: 38px;
+  height: 38px;
+}
+html body.home-page #modal-destination[data-wizard-stage="dates"] [data-mate-availability] {
+  margin-block: 0;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+html body.home-page #modal-destination[data-wizard-stage="dates"] .destination-modal > .wizard-dates-03:not([hidden]) {
+  padding-block: 0;
+  gap: 4px;
+}
+#modal-destination .wizard-dates-03 .wizard-dates-status:empty {
+  display: none;
+}
+
+@media (max-width: 375px) {
+  html body.home-page #modal-destination[data-wizard-stage="dates"] .destination-modal > .wizard-destination-header {
+    row-gap: 0;
+  }
+  #modal-destination .wizard-dates-content {
+    gap: 3px;
+  }
+  #modal-destination .wizard-dates-03 .wizard-dates-calendar {
+    padding-block: 0;
+  }
+}
+
+/* Night V2 G04: approved switch presentation; native checkbox and draft owner retained. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]{appearance:none;position:relative;box-sizing:border-box;flex:0 0 40px;inline-size:40px;block-size:24px;min-block-size:24px;min-inline-size:40px;padding:0;margin:0;border:0;border-radius:999px;background:#b5c3d1;cursor:pointer;order:2}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]::before{content:"";position:absolute;inline-size:18px;block-size:18px;inset-block-start:3px;inset-inline-end:3px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #102d4d35}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]:checked{background:#0879ef}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]:checked::before{inset-inline-end:19px}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]:focus-visible{outline:2px solid #1478dd;outline-offset:3px}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]:disabled{cursor:default;opacity:.55}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>span{order:1;flex:1;min-inline-size:0}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>i{order:0;margin-inline-start:0}
+html[data-theme="dark"] body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>input[type="checkbox"]:not(:checked){background:#647d94}
+
+/* Never compress the flexible-date explanation below its actual wrapped content. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-content{grid-auto-rows:max-content}
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible{gap:8px}
+
+/* Preserve the approved blue calendar glyph instead of inherited theme text fill. */
+html body.home-page #modal-destination[data-wizard-stage="dates"] .wizard-dates-flexible>i{-webkit-text-fill-color:currentColor}

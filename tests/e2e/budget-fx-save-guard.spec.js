@@ -1,80 +1,103 @@
-const { test, expect } = require('@playwright/test');
+'use strict';
+const {test,expect}=require('@playwright/test');
+const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
 
-// FX data is a controlled mock, never a live quote. All external requests are blocked.
-async function seed(page, theme, currency, quoted) {
-  await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
-  await page.addInitScript(({ theme, currency, quoted }) => {
-    localStorage.setItem('travelmate-theme', theme);
-    if (!localStorage.getItem('travelmate-trips')) localStorage.setItem('travelmate-trips', JSON.stringify([{
-      id: 'qa-budget-fx', country: currency === 'EUR' ? 'Italy' : 'Czechia',
-      city: 'Controlled Budget QA', start: '2026-10-11', end: '2026-10-15', days: 5,
-      type: 'סולו', budget: 500, budgetUnlimited: true, budgetFx: { previous: true },
-      activities: [], expenses: [], savedPlaces: [], planInitialized: true
-    }]));
-    if (quoted) localStorage.setItem('travelmate-eur-rates:' + currency, JSON.stringify({
-      rate: 3.7, rates: { EUR: 1, CZK: 25, ILS: 3.7 },
-      ilsRates: { ILS: 1, EUR: 3.7, CZK: 3.7 / 25 },
-      source: 'Controlled FX mock', sourceUrl: 'https://example.invalid/fx',
-      date: '2026-10-11', savedAt: 1
-    }));
-  }, { theme, currency, quoted });
-  await page.goto('/trip/custom/index.html?id=qa-budget-fx&view=budget', { waitUntil: 'domcontentloaded' });
-  const form = page.locator('[data-total-budget-form]');
-  await expect(form).toHaveCount(1);
-  if (await form.isHidden()) await page.locator('.budget-settings-toggle').click();
+const id='qa-budget-fx', ownerId='budget-fx-QA-A';
+const initialFx={enteredAmount:500,enteredCurrency:'EUR',storedCurrency:'EUR',source:'identity',stale:false};
+const instant='2026-10-13T09:00:00Z';
+const quote={currency:'CZK',base:'EUR',rates:{EUR:1,CZK:25,ILS:3.7},
+  source:'Controlled FX mock',sourceUrl:'https://example.invalid/fx',date:'2026-10-11'};
+
+async function seed(page,baseURL,theme,currency,quoted){
+  const trip={id,ownerId,country:currency==='EUR'?'Italy':'Czechia',city:'Controlled Budget QA',start:'2026-10-11',
+    end:'2026-10-15',days:5,type:'solo',budget:500,budgetSpecified:false,budgetUnlimited:true,budgetFx:initialFx,
+    budgetCurrency:currency,activities:[],expenses:[],savedPlaces:[],planInitialized:true};
+  await page.route('**/*',request=>new URL(request.request().url()).origin===baseURL?request.continue():request.abort());
+  await seedOwnedTrip(page,{origin:baseURL,trip,foreign:{...trip,ownerId:'budget-fx-QA-B'},quote:quoted?quote:undefined,instant});
+  await page.addInitScript(theme=>localStorage.setItem('travelmate-theme',theme),theme);
+  await page.goto('/trip/custom/index.html?'+new URLSearchParams({id,owner:ownerId,view:'budget'}),{waitUntil:'domcontentloaded'});
+  await expect.poll(()=>page.evaluate(()=>TravelMateCloud.currentUserId())).toBe(ownerId);
+  const settings=page.getByRole('button',{name:'אפשרויות תקציב',exact:true});
+  await expect(settings).toBeVisible();
+  if(quoted)await expect.poll(()=>page.evaluate(()=>TravelMateBudgetRead.snapshot()?.fxQuoteStatus)).toBe('current');
+  await settings.click();
+  const form=page.locator('.b40 form').filter({has:page.locator('[data-b40-field="budgetMode"]')});
   await expect(form).toBeVisible();
-  await form.locator('label:has([name="budgetMode"][value="limited"])').click();
+  await form.locator('[data-b40-field="budgetMode"]').selectOption('amount');
   return form;
 }
-async function canonical(page) {
-  return page.evaluate(() => window.TravelMateTripStore.getTrip('qa-budget-fx'));
+
+function canonical(page){
+  return page.evaluate(({ownerId,id})=>JSON.parse(localStorage.getItem('travelmate-trips-user:'+ownerId)||'[]')
+    .find(row=>row.id===id),{ownerId,id});
 }
-for (const width of [360, 390, 430]) for (const theme of ['light', 'dark']) {
-  test.describe(width + ' RTL ' + theme, () => {
-    test.use({ viewport: { width, height: 844 } });
-    test('missing foreign quote preserves canonical data; unlimited works offline', async ({ page }) => {
-      const errors = []; page.on('pageerror', e => errors.push(String(e)));
-      const form = await seed(page, theme, 'CZK', false);
-      await form.locator('[name="total"]').fill('250');
-      await form.locator('[type="submit"]').click();
-      await expect(page.locator('.trip-experience-toast')).toContainText('התקציב הקודם לא השתנה');
-      let saved = await canonical(page);
-      expect(saved.budget).toBe(500); expect(saved.budgetUnlimited).toBe(true);
-      expect(saved.budgetFx).toEqual({ previous: true });
-      await form.locator('label:has([name="budgetMode"][value="unlimited"])').click();
-      await form.locator('[type="submit"]').click();
-      saved = await canonical(page);
-      expect(saved.budget).toBe(500); expect(saved.budgetUnlimited).toBe(true);
-      expect(saved.budgetFx).toEqual({ previous: true });
+
+for(const width of [360,390,430])for(const theme of ['light','dark']){
+  test.describe(width+' RTL '+theme,()=>{
+    test.use({viewport:{width,height:844}});
+
+    test('missing foreign quote preserves canonical data; unlimited works offline',async({page,baseURL,context})=>{
+      const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+      const form=await seed(page,baseURL,theme,'CZK',false);
+      const input=form.locator('[data-b40-field="budgetAmount"]');
+      const submit=form.getByRole('button',{name:'שמירת התקציב',exact:true});
+      await input.fill('250');
+      await submit.click();
+      await expect(page.locator('#b40-status')).toContainText('דורשת שער המרה מאומת');
+      const before=await canonical(page);
+      expect(before).toMatchObject({budget:500,budgetUnlimited:true,budgetFx:initialFx});
+      await context.setOffline(true);
+      await form.locator('[data-b40-field="budgetMode"]').selectOption('unlimited');
+      await submit.click();
+      await expect(form).toHaveCount(0);
+      expect(await canonical(page)).toMatchObject({budget:500,budgetUnlimited:true,budgetFx:initialFx});
       expect(errors).toEqual([]);
     });
-    test('cached quote saves EUR with source/date and survives canonical reload', async ({ page }) => {
-      const errors = []; page.on('pageerror', e => errors.push(String(e)));
-      const form = await seed(page, theme, 'CZK', true);
-      await expect(page.locator('[data-converter-source]')).toContainText('שער שמור מהמכשיר');
-      await form.locator('[name="total"]').fill('250');
-      await form.locator('[type="submit"]').click();
-      const saved = await canonical(page);
-      expect(saved.budget).toBe(10); expect(saved.budgetUnlimited).toBe(false);
-      expect(saved.budgetFx).toMatchObject({ enteredAmount: 250, enteredCurrency: 'CZK', storedCurrency: 'EUR', eurToEnteredCurrencyRate: 25, source: 'Controlled FX mock', rateDate: '2026-10-11', stale: true });
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await expect(page.locator('[data-total-budget-form]')).toHaveCount(1);
-      expect((await canonical(page)).budgetFx).toEqual(saved.budgetFx);
+
+    test('cached quote saves EUR with source/date and survives canonical reload',async({page,baseURL})=>{
+      const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+      const form=await seed(page,baseURL,theme,'CZK',true);
+      const input=form.locator('[data-b40-field="budgetAmount"]');
+      const submit=form.getByRole('button',{name:'שמירת התקציב',exact:true});
+      const date='2026-10-01';
+      await page.evaluate(date=>{
+        const key='travelmate-eur-rates:CZK';
+        const cache=JSON.parse(localStorage.getItem(key));
+        localStorage.setItem(key,JSON.stringify({...cache,date}));
+      },date);
+      await expect.poll(()=>page.evaluate(()=>TravelMateBudgetRead.snapshot()?.fxQuoteStatus)).toBe('stale');
+      await input.fill('250');
+      await submit.click();
+      await expect(page.locator('#b40-status')).toContainText('דורשת שער המרה מאומת');
+      expect(await canonical(page)).toMatchObject({budget:500,budgetUnlimited:true,budgetFx:initialFx});
+      await page.evaluate(date=>{
+        const key='travelmate-eur-rates:CZK';
+        localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)),date}));
+      },quote.date);
+      await expect.poll(()=>page.evaluate(()=>TravelMateBudgetRead.snapshot()?.fxQuoteStatus)).toBe('current');
+      await submit.click();
+      await expect.poll(()=>canonical(page)).toMatchObject({budget:10,budgetUnlimited:false,budgetFx:{
+        enteredAmount:250,enteredCurrency:'CZK',storedCurrency:'EUR',eurToEnteredCurrencyRate:25,
+        source:quote.source,rateDate:quote.date,stale:false
+      }});
+      const saved=await canonical(page);
+      await page.reload({waitUntil:'domcontentloaded'});
+      await expect.poll(()=>canonical(page)).toMatchObject({budget:10,budgetFx:saved.budgetFx});
       expect(errors).toEqual([]);
     });
-    test('EUR identity offline uses keyboard submit and preserves RTL geometry', async ({ page }) => {
-      const form = await seed(page, theme, 'EUR', false);
-      const input = form.locator('[name="total"]');
-      await input.fill('125'); await input.focus(); await page.keyboard.press('Enter');
-      expect((await canonical(page)).budget).toBe(125);
-      expect((await canonical(page)).budgetFx.source).toBe('identity');
-      await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
-      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2)).toBe(true);
-      const snapshot = await input.ariaSnapshot();
-      expect(snapshot).toContain('spinbutton');
-      await input.focus(); await page.keyboard.press('Tab');
-      await expect(form.locator('[type="submit"]')).toBeFocused();
+
+    test('EUR identity offline uses keyboard submit and preserves RTL geometry',async({page,baseURL,context})=>{
+      const form=await seed(page,baseURL,theme,'EUR',false);
+      const input=form.locator('[data-b40-field="budgetAmount"]');
+      await expect(page.locator('html')).toHaveAttribute('dir','rtl');
+      await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2)).toBe(true);
+      expect(await input.ariaSnapshot()).toContain('spinbutton');
+      await input.focus();await page.keyboard.press('Tab');
+      await expect(form.getByRole('button',{name:'שמירת התקציב',exact:true})).toBeFocused();
+      await context.setOffline(true);
+      await input.fill('125');await input.focus();await page.keyboard.press('Enter');
+      await expect.poll(()=>canonical(page)).toMatchObject({budget:125,budgetFx:{source:'identity',stale:false}});
     });
   });
 }

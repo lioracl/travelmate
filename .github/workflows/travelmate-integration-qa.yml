@@ -2,70 +2,196 @@ name: TravelMate Integration QA
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Validation scope
+        type: choice
+        required: true
+        default: smoke
+        options:
+          - smoke
+          - full
   push:
     branches:
       - 'integration/**'
-      - 'codex/mate-voice-recovery-20261015'
-      - 'codex/mate-voice-2262-ota-recovery-20261015'
+      - development
   pull_request:
     branches:
       - preview
 
+defaults:
+  run:
+    shell: bash
+
 permissions:
   contents: read
 
+env:
+  TM98_CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  TM98_HOSTED_CI: '1'
+  PLAYWRIGHT_BASE_URL: http://127.0.0.1:4173
+
 jobs:
-  playwright:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  node:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+          ref: ${{ env.TM98_CI_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-
+          node-version: '24.19.0'
       - name: Verify syntax, distribution and whitespace
         run: |
-          find assets tools tests -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
-          node tools/classify-distribution.mjs "${{ github.event.pull_request.head.sha || github.sha }}"
+          mkdir -p qa-evidence
+          find assets tools tests -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0 | xargs -0 -n1 node --check
+          node tools/classify-distribution.mjs "$TM98_CI_SHA"
           git diff --check HEAD^
-
       - name: Run contract and regression tests
-        run: node --test tests/*.test.js
-
-      - name: Install Playwright
-        run: |
-          npm install --no-save @playwright/test@1.55.0
-          npx playwright install --with-deps chromium
-
-      - name: Start static server
-        run: |
-          python3 -m http.server 4173 --bind 127.0.0.1 > /tmp/travelmate-http.log 2>&1 &
-          for i in {1..30}; do
-            curl -fsS http://127.0.0.1:4173/ >/dev/null && exit 0
-            sleep 1
-          done
-          cat /tmp/travelmate-http.log
-          exit 1
-
-      - name: Run integration QA
-        env:
-          PLAYWRIGHT_BASE_URL: http://127.0.0.1:4173
-        run: npx playwright test tests/e2e --workers=2 --retries=0 --reporter=line
-
-      - name: Upload Playwright artifacts
+        run: node --test --test-reporter=tap tests/*.test.js | tee qa-evidence/node.tap
+      - name: Upload Node evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: travelmate-playwright-report
+          name: tm98-node
+          path: qa-evidence/
+          retention-days: 7
+
+  protected-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TM98_CI_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - name: Verify packaged Chrome sandbox
+        run: |
+          mkdir -p qa-evidence
+          npm install --no-save --package-lock=false @playwright/test@1.55.0
+          timeout --kill-after=10s 60s node tools/qa/tm98-ci-smoke.cjs qa-evidence/smoke.json |& tee qa-evidence/smoke.log
+      - name: Upload protected smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tm98-protected-smoke
+          path: qa-evidence/
+          retention-days: 7
+
+  browser:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
+    needs: protected-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TM98_CI_SHA }}
+          # Only shard 1 contains the exact historical Preview migration case.
+          fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tm98-protected-smoke
+          path: qualified-smoke
+      - name: Verify browser environment and shard inventory
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p qa-evidence
+          npm install --no-save --package-lock=false @playwright/test@1.55.0
+          timeout --kill-after=10s 60s node tools/qa/tm98-ci-smoke.cjs qa-evidence/smoke.json qualified-smoke/smoke.json |& tee qa-evidence/smoke.log
+          node tools/qa/tm98-ci-evidence.cjs files "$SHARD" > qa-evidence/files.txt
+          mapfile -t filters < qa-evidence/files.txt
+          TM98_EVENT_FILE=qa-evidence/plan.ndjson timeout --kill-after=10s 60s node node_modules/playwright/cli.js test --list --retries=0 --forbid-only --reporter=./tools/qa/tm98-ci-reporter.cjs "${filters[@]}"
+          node tools/qa/tm98-ci-evidence.cjs verify "$SHARD" qa-evidence/plan.ndjson
+          if [[ "$SHARD" == 1 ]]; then
+            git rev-parse --verify '7edd763b9132fac91b3287aaa593d2f107e4dbe6^{commit}' > qa-evidence/preview-history.txt
+          fi
+      - name: Run selected browser files
+        env:
+          TM98_EVENT_FILE: qa-evidence/browser.ndjson
+          PLAYWRIGHT_JSON_OUTPUT_FILE: qa-evidence/playwright.json
+        run: |
+          python3 -m http.server 4173 --bind 127.0.0.1 > qa-evidence/http.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+          for i in {1..15}; do
+            curl -fsS "$PLAYWRIGHT_BASE_URL/" >/dev/null && break
+            sleep 1
+          done
+          curl -fsS "$PLAYWRIGHT_BASE_URL/" >/dev/null
+          mapfile -t filters < qa-evidence/files.txt
+          set +e
+          timeout --kill-after=20s 22m node node_modules/playwright/cli.js test --workers=1 --retries=0 --forbid-only --global-timeout=1260000 --reporter=./tools/qa/tm98-ci-reporter.cjs,json,line "${filters[@]}" |& tee qa-evidence/browser.log
+          result=${PIPESTATUS[0]}
+          printf '%s\n' "$result" > qa-evidence/browser-exit.txt
+          exit "$result"
+      - name: Upload shard accounting
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tm98-browser-${{ matrix.shard }}
           path: |
-            test-results
-            playwright-report
-          if-no-files-found: ignore
+            qa-evidence/smoke.json
+            qa-evidence/files.txt
+            qa-evidence/*.ndjson
+            qa-evidence/browser-exit.txt
+          retention-days: 7
+      - name: Upload browser diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tm98-diagnostics-${{ matrix.shard }}
+          path: |
+            qa-evidence/
+            test-results/
+          retention-days: 7
+
+  integration-verdict:
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
+    needs: [node, protected-smoke, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TM98_CI_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tm98-browser-*
+          path: qa-download
+      - name: Reconcile all original browser cases
+        if: always()
+        env:
+          NODE_RESULT: ${{ needs.node.result }}
+          SMOKE_RESULT: ${{ needs.protected-smoke.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: |
+          node tools/qa/tm98-ci-evidence.cjs aggregate qa-download integration-browser-verdict.json
+          test "$NODE_RESULT" = success && test "$SMOKE_RESULT" = success && test "$BROWSER_RESULT" = success
+      - name: Upload exact-SHA verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tm98-integration-verdict
+          path: integration-browser-verdict.json
           retention-days: 7

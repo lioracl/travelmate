@@ -37,6 +37,10 @@ test('group access is revalidated after reconnect, focus and visibility return w
 });
 
 test('access revalidation purges a revoked shared trip even if Realtime was missed', () => {
-  assert.match(source, /state\.members = await cloud\.listTripMembers/);
-  assert.match(source, /if \(!me\)[\s\S]*cloud\.removeLocalTrip\(state\.trip\.id, state\.trip\.ownerId\)/);
+  const revalidate=source.slice(source.indexOf('  async function revalidateAccess('),source.indexOf('  async function startRealtime('));
+  const members=source.slice(source.indexOf('  async function loadMembers('),source.indexOf('  function markSharingDock('));
+  const revoke=source.slice(source.indexOf('  function revokeMembership('),source.indexOf('  async function refreshViewerAccess('));
+  assert.match(revalidate,/var check = loadMembers\(link\);[\s\S]*return await check/);
+  assert.match(members,/await cloud\.listTripMembers\(link\.owner, link\.trip\);\s*if \(!connectionCurrent\(link\)\) return false;\s*var member = memberIn\(members, link\);\s*if \(!member\) \{ revokeMembership\(link\); return false; \}/);
+  assert.match(revoke,/if \(!connectionCurrent\(link\)\) return;[\s\S]*if \(link\.actor === link\.owner\) return;\s*cloud\.removeLocalTrip\(state\.trip\.id, state\.trip\.ownerId\)/);
 });

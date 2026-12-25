@@ -1,5 +1,89 @@
 (function(){
 'use strict';
+// Capture the existing route resolver and identity once. Async consumers recheck this same context.
+var membershipWatches=new Map();
+function watchRouteMembership(cloud,key,owner,id,retire){
+  var group=membershipWatches.get(key);
+  if(!group||group.cloud!==cloud){
+    group={cloud:cloud,listeners:new Map(),unsubscribe:null};
+    membershipWatches.set(key,group);
+    group.ready=Promise.resolve().then(function(){
+      return cloud.subscribeToSharedTrip(owner,id,{membershipOnly:true,onMembersChange:function(){
+        Array.from(group.listeners.keys()).forEach(function(listener){listener()})
+      }})
+    }).then(function(unsubscribe){
+      if(typeof unsubscribe!=='function')throw new Error('Membership observation unavailable');
+      if(group.listeners.size)group.unsubscribe=unsubscribe;else unsubscribe()
+    })
+  }
+  group.listeners.set(retire,(group.listeners.get(retire)||0)+1);
+  return {ready:group.ready,close:function(){
+    var remaining=group.listeners.get(retire)-1;
+    if(remaining)group.listeners.set(retire,remaining);else group.listeners.delete(retire);
+    if(!group.listeners.size){
+      if(membershipWatches.get(key)===group)membershipWatches.delete(key);
+      if(group.unsubscribe){group.unsubscribe();group.unsubscribe=null}
+    }
+  }}
+}
+function captureRouteRead(win,onRetire){
+  try{return routeRead(win,onRetire)}catch(error){return null}
+}
+function routeRead(win,onRetire){
+  var cloud=win.TravelMateCloud,store=win.TravelMateTripStore,location=win.location;
+  if(!location||!cloud?.currentUserId||!store?.getRouteTrip)return null;
+  var route=location.pathname+location.search,params=new URLSearchParams(location.search);
+  var id=params.get('id'),requested=params.get('owner'),actor=String(cloud.currentUserId()||'');
+  if(!id||params.getAll('id').length!==1||params.getAll('owner').length>1||params.has('invite'))return null;
+  var owner=requested===null?actor:requested,generation=cloud.currentIdentityGeneration?.();
+  if(Boolean(actor)!==Boolean(owner)||actor&&!Number.isSafeInteger(generation))return null;
+  var page=win.TravelMateNext25Source,epoch=page?.snapshot()?.epoch,expires=actor?0:Infinity;
+  var key=JSON.stringify([actor,generation,owner,id,epoch,route]),watch=null,closed=false,pendingProof=null;
+  function lookup(){
+    if(closed||win.location.pathname+win.location.search!==route||win.TravelMateCloud!==cloud||win.TravelMateTripStore!==store||
+       String(cloud.currentUserId()||'')!==actor||cloud.currentIdentityGeneration?.()!==generation||win.TravelMateNext25Source!==page)return null;
+    var storage=cloud.localStorageStatus?.();
+    if(storage?.state!=='READY'||String(storage.userId||'')!==actor||owner!==actor&&win.navigator.onLine===false)return null;
+    if(page){
+      var current=page.snapshot();
+      if(!current||current.epoch!==epoch||String(current.tripId)!==id||String(current.ownerId||'')!==owner||String(current.userId||'')!==actor)return null;
+    }
+    var trip=store.getRouteTrip(id,requested);
+    return trip&&String(trip.id)===id&&String(trip.ownerId||'')===owner&&!trip.deleted&&!trip.deletedAt&&!trip.deleted_at&&!trip.deletePending?trip:null;
+  }
+  function current(){try{return Date.now()<expires?lookup():null}catch(error){return null}}
+  async function verifyCurrent(){
+    try{
+      if(!lookup())return null;
+      if(actor){
+        var session=await cloud.getSession();
+        var validUntil=Number(session?.expires_at)*1000;
+        if(session?.user?.id!==actor||!Number.isFinite(validUntil)||validUntil<=Date.now()||!lookup()){expires=0;return null}
+        if(owner!==actor){
+          if(!watch)watch=watchRouteMembership(cloud,key,owner,id,onRetire);
+          await watch.ready;
+          if(!lookup()||Date.now()>=validUntil)return null;
+          var rows=await cloud.listTripMembers(owner,id);
+          var matches=Array.isArray(rows)?rows.filter(function(row){return row?.user_id===actor}):[];
+          if(matches.length!==1||!['viewer','editor'].includes(matches[0].role)){expires=0;return null}
+        }
+        expires=validUntil;
+      }
+      return current()
+    }catch(error){expires=0;return null}
+  }
+  return {
+    key:key,
+    close:function(){closed=true;if(watch){watch.close();watch=null}},
+    expiresAt:function(){return expires},
+    current:current,
+    verify:function(){
+      // Join only a pending proof. The next settled read must verify again.
+      if(!pendingProof)pendingProof=verifyCurrent().finally(function(){pendingProof=null});
+      return pendingProof;
+    }
+  }
+}
 function localDateKey(value){
   var date=value instanceof Date?value:new Date(value||Date.now());
   return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-')
@@ -17,10 +101,17 @@ function scheduleMode(item){
   if(raw==='flexible'||raw==='free')return'flexible';
   return'planned'
 }
+function validScheduleId(value){return typeof value==='string'?value.trim()!=='':Number.isSafeInteger(value)}
+function scheduleRows(trip,kind){var rows=kind==='activity'?trip?.activities:trip?.savedPlaces;return Array.isArray(rows)?rows:[]}
+function currentScheduleRow(trip,item){
+  return trip && item && !item.deleted && !item.deletedAt && !item.deleted_at && !item.deletePending &&
+    (item.ownerId==null || (validScheduleId(item.ownerId)&&String(item.ownerId)===String(trip.ownerId))) &&
+    (item.tripId==null || (validScheduleId(item.tripId)&&String(item.tripId)===String(trip.id)));
+}
 function recordsForDate(trip,date){
-  return (trip&&trip.activities||[]).map(function(item){return{kind:'activity',record:item}})
-    .concat((trip&&trip.savedPlaces||[]).map(function(item){return{kind:'place',record:item}}))
-    .filter(function(entry){return String(entry.record.date||'')===String(date||'')})
+  return scheduleRows(trip,'activity').map(function(item){return{kind:'activity',record:item}})
+    .concat(scheduleRows(trip,'place').map(function(item){return{kind:'place',record:item}}))
+    .filter(function(entry){return currentScheduleRow(trip,entry.record)&&String(entry.record.date||'')===String(date||'')})
 }
 function explicitDayMode(trip,date){
   var value=String(trip&&trip.dayModes&&trip.dayModes[date]||'').toLowerCase();
@@ -39,7 +130,9 @@ function dayMode(trip,date){
 }
 function coordinates(record){
   var rawLat=record&&(record.lat!==undefined?record.lat:record.latitude),rawLon=record&&(record.lon!==undefined?record.lon:record.lng!==undefined?record.lng:record.longitude);
-  if(rawLat===null||rawLat===undefined||rawLon===null||rawLon===undefined||String(rawLat).trim()===''||String(rawLon).trim()==='')return null;
+  if(![rawLat,rawLon].every(function(value){
+    return typeof value==='number'||(typeof value==='string'&&value.trim()!=='')
+  }))return null;
   var lat=Number(rawLat),lon=Number(rawLon);
   if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)return null;
   return{lat:lat,lon:lon}
@@ -64,11 +157,19 @@ function travelModeInfo(record,distance){
 function travelMode(record,distance){return travelModeInfo(record,distance).mode}
 function travelModeLabel(value){var mode=normalizeTravelMode(value)||String(value||'');return TRAVEL_MODE_LABELS[mode]||'\u05ea\u05d7\u05d1\u05d5\u05e8\u05d4 \u05e6\u05d9\u05d1\u05d5\u05e8\u05d9\u05ea'}
 function travelProfile(mode){return mode==='walk'?{speed:4.5,overhead:2}:mode==='bike'?{speed:14,overhead:3}:mode==='drive'?{speed:24,overhead:5}:mode==='taxi'?{speed:22,overhead:7}:mode==='metro'?{speed:28,overhead:7}:mode==='rail'?{speed:45,overhead:10}:{speed:16,overhead:8}}
+function nonnegativeMinutes(value){
+  if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return null;
+  var n=Number(value);
+  return Number.isFinite(n)&&n>=0?n:null;
+}
+function arrivalBuffer(record,options){
+  return nonnegativeMinutes(record?.arrivalBufferMinutes)??nonnegativeMinutes(options?.bufferMinutes)??10;
+}
 function estimateTravelMinutes(previous,next){
-  var explicit=Number(next&&(next.travelMinutesBefore||next.transitionMinutes||next.travelMinutes));
+  var explicit=nonnegativeMinutes(next?.travelMinutesBefore)??nonnegativeMinutes(next?.transitionMinutes)??nonnegativeMinutes(next?.travelMinutes);
   var distance=distanceKm(previous,next),modeInfo=travelModeInfo(next,distance),mode=modeInfo.mode;
-  if(Number.isFinite(explicit)&&explicit>0){
-    return Object.freeze({minutes:Math.max(1,Math.round(explicit)),mode:mode,modeSource:modeInfo.source,source:'manual',distanceKm:distance})
+  if(explicit!==null){
+    return Object.freeze({minutes:Math.round(explicit),mode:mode,modeSource:modeInfo.source,source:'manual',distanceKm:distance})
   }
   if(distance===null)return null;
   var profile=travelProfile(mode),routeDistance=Math.max(.05,distance*1.25),estimated=Math.max(3,Math.ceil(routeDistance/profile.speed*60+profile.overhead));
@@ -79,19 +180,31 @@ function clockTime(totalMinutes){
   var total=Math.round(Number(totalMinutes)),hours=Math.floor(total/60)%24,mins=total%60;
   return String(hours).padStart(2,'0')+':'+String(mins).padStart(2,'0')
 }
+function civilDay(value){
+  var stamp=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value?stamp:NaN;
+}
+// Older planner rows without a duration occupy the standard one-hour slot.
+function scheduledDuration(record){return record.duration==null?60:nonnegativeMinutes(record.duration)}
 function transitionAssessment(previous,next,options){
   options=options||{};
   var previousStart=minutes(previous&&previous.time),nextStart=minutes(next&&next.time);
   if(previousStart===null||nextStart===null)return null;
-  var duration=Math.max(0,Number(previous&&previous.duration||60));
+  if(previous.date || next.date){
+    var offset=(civilDay(next.date)-civilDay(previous.date))/60000;
+    if(!Number.isFinite(offset) || offset<0)return null;
+    nextStart+=offset;
+  }
+  var duration=scheduledDuration(previous);
+  if(duration===null)return null;
   var gap=nextStart-(previousStart+duration);
   var fallback=estimateTravelMinutes(previous,next),supplied=options.travelEstimate,estimate=null;
-  if(supplied&&Number.isFinite(Number(supplied.minutes))&&Number(supplied.minutes)>0){
-    var suppliedDistance=Number(supplied.distanceKm);
-    estimate=Object.freeze({minutes:Math.max(1,Math.round(Number(supplied.minutes))),mode:normalizeTravelMode(supplied.mode)||(fallback&&fallback.mode)||'transit',modeSource:String(supplied.modeSource||(fallback&&fallback.modeSource)||'inferred'),source:String(supplied.source||'live'),distanceKm:Number.isFinite(suppliedDistance)&&suppliedDistance>=0?suppliedDistance:(fallback&&fallback.distanceKm),provider:String(supplied.provider||'')})
+  if(supplied&&nonnegativeMinutes(supplied.minutes)!==null){
+    var suppliedDistance=nonnegativeMinutes(supplied.distanceKm);
+    estimate=Object.freeze({minutes:Math.round(Number(supplied.minutes)),mode:normalizeTravelMode(supplied.mode)||(fallback&&fallback.mode)||'transit',modeSource:String(supplied.modeSource||(fallback&&fallback.modeSource)||'inferred'),source:String(supplied.source||'live'),distanceKm:suppliedDistance??fallback?.distanceKm??null,provider:String(supplied.provider||'')})
   }else estimate=fallback;
   if(!estimate)return null;
-  var configured=Number(next&&next.arrivalBufferMinutes),buffer=Number.isFinite(configured)&&configured>=0?configured:Number.isFinite(Number(options.bufferMinutes))?Math.max(0,Number(options.bufferMinutes)):10;
+  var buffer=arrivalBuffer(next,options);
   var required=estimate.minutes+buffer,shortfall=Math.max(0,required-gap),leaveBy=nextStart-required;
   return Object.freeze({
     gapMinutes:gap,
@@ -109,17 +222,29 @@ function transitionAssessment(previous,next,options){
     provider:estimate.provider||''
   })
 }
+function transitionPairsForDate(trip,date){
+  var frontier=null,pairs=[],counts={activity:new Map(),place:new Map()};
+  ['activity','place'].forEach(function(kind){
+    scheduleRows(trip,kind).forEach(function(row){
+      if(row&&row.id!=null){var key=String(row.id);counts[kind].set(key,(counts[kind].get(key)||0)+1)}
+    })
+  });
+  function routeIdentity(entry){return validScheduleId(entry.record.id)&&counts[entry.kind].get(String(entry.record.id))===1}
+  // Ambiguous commitments still occupy time, but cannot identify a route endpoint.
+  for(var next of scheduledEntries(trip,civilDay(date))){
+    if(next.start>=1440)break;
+    if(frontier && frontier.duration!==null && next.start>=frontier.end && next.start>=0 && frontier.end>=0&&routeIdentity(frontier)&&routeIdentity(next)){
+      pairs.push({from:frontier,to:next});
+    }
+    if(!frontier || next.end>=frontier.end)frontier=next;
+  }
+  return pairs;
+}
 function transitionAssessmentsForDate(trip,date,options){
   options=options||{};
-  var entries=recordsForDate(trip,date).map(function(entry){
-    return{kind:entry.kind,record:entry.record,start:minutes(entry.record.time)}
-  }).filter(function(entry){
-    var mode=scheduleMode(entry.record);
-    return entry.record.done!==true&&entry.start!==null&&mode!=='flexible'&&mode!=='window'
-  }).sort(function(a,b){return a.start-b.start});
   var map=Object.create(null);
-  for(var index=1;index<entries.length;index+=1){
-    var previous=entries[index-1],next=entries[index],live=typeof options.travelLookup==='function'?options.travelLookup(previous.record,next.record):null,assessment=transitionAssessment(previous.record,next.record,live?Object.assign({},options,{travelEstimate:live}):options);
+  for(var pair of transitionPairsForDate(trip,date)){
+    var previous=pair.from,next=pair.to,live=typeof options.travelLookup==='function'?options.travelLookup(previous.record,next.record,previous.kind,next.kind):null,assessment=transitionAssessment(previous.record,next.record,live?Object.assign({},options,{travelEstimate:live}):options);
     if(!assessment||assessment.overlap)continue;
     map[next.kind+':'+String(next.record.id)]=Object.freeze({
       date:String(date),
@@ -144,52 +269,59 @@ function transitionAssessmentsForDate(trip,date,options){
   }
   return map
 }
+function scheduledEntries(trip,dayStamp){
+  var entries=[];
+  function include(record,kind){
+    if(!currentScheduleRow(trip,record)||record.done===true)return;
+    var mode=scheduleMode(record),time=minutes(record.time);
+    if(mode==='flexible'||mode==='window'||time===null)return;
+    var offset=(civilDay(record.date)-dayStamp)/60000;
+    if(!Number.isFinite(offset)||offset>1440)return;
+    var start=offset+time;
+    var duration=scheduledDuration(record);
+    var end=duration===null?offset+1440:start+duration;
+    if(offset < -1440 && end < 0)return;
+    entries.push({record:record,kind:kind,start:start,end:end,duration:duration});
+  }
+  scheduleRows(trip,'activity').forEach(function(record){include(record,'activity')});
+  scheduleRows(trip,'place').forEach(function(record){include(record,'place')});
+  return entries.sort(function(a,b){return a.start-b.start;});
+}
 function freeTimeWindowsForDate(trip,date,options){
   options=options||{};
   var dayStart=minutes(options.startTime||'09:00'),dayEnd=minutes(options.endTime||'22:00');
-  var minimum=Math.max(15,Number(options.minimumMinutes||45));
-  var buffer=Number.isFinite(Number(options.bufferMinutes))?Math.max(0,Number(options.bufferMinutes)):10;
-  if(dayStart===null||dayEnd===null||dayEnd<=dayStart)return[];
-  var entries=recordsForDate(trip,date).map(function(entry){
-    var start=minutes(entry.record.time),mode=scheduleMode(entry.record);
-    return{kind:entry.kind,record:entry.record,start:start,end:start===null?null:start+Math.max(0,Number(entry.record.duration||60)),mode:mode}
-  }).filter(function(entry){
-    return entry.record.done!==true&&entry.start!==null&&entry.mode!=='flexible'&&entry.mode!=='window'
-  }).sort(function(a,b){return a.start-b.start});
-  var windows=[],cursor=dayStart,previous=null;
-  entries.forEach(function(entry){
-    if(entry.end<=dayStart||entry.start>=dayEnd)return;
-    var gapEnd=Math.min(entry.start,dayEnd);
-    if(previous){
-      var assessment=transitionAssessment(previous.record,entry.record,{bufferMinutes:buffer});
-      if(assessment&&!assessment.overlap)gapEnd=Math.min(gapEnd,entry.start-assessment.requiredMinutes)
-    }
-    var start=Math.max(cursor,dayStart),duration=gapEnd-start;
-    if(duration>=minimum){
-      windows.push(Object.freeze({
-        date:String(date||''),
-        startTime:clockTime(start),
-        endTime:clockTime(gapEnd),
-        durationMinutes:Math.round(duration),
-        beforeId:previous?String(previous.record.id||''):'',
-        afterId:String(entry.record.id||'')
-      }))
-    }
-    cursor=Math.max(cursor,entry.end);
-    previous=entry
-  });
-  var tailStart=Math.max(cursor,dayStart),tailDuration=dayEnd-tailStart;
-  if(tailDuration>=minimum){
-    windows.push(Object.freeze({
-      date:String(date||''),
-      startTime:clockTime(tailStart),
-      endTime:clockTime(dayEnd),
-      durationMinutes:Math.round(tailDuration),
-      beforeId:previous?String(previous.record.id||''):'',
-      afterId:''
-    }))
+  var minimum=Math.max(15,nonnegativeMinutes(options.minimumMinutes)??45);
+  var dayStamp=civilDay(date);
+  if(dayStart===null||dayEnd===null||dayEnd<=dayStart||!Number.isFinite(dayStamp))return [];
+  var entries=scheduledEntries(trip,dayStamp);
+  var windows=[],previous=null,priorDayOrigin=null;
+  function append(end,next,origin){
+    var start=Math.max(dayStart,previous?previous.end:dayStart);
+    if(end-start<minimum)return;
+    windows.push(Object.freeze({date:date,startTime:clockTime(start),endTime:clockTime(end),
+      durationMinutes:Math.round(end-start),beforeId:origin?String(origin.record.id||''):'',
+      afterId:next?String(next.record.id||''):''}));
   }
-  return windows
+  for(var entry of entries){
+    if(entry.start<0&&entry.end<=0){
+      // This entry does not occupy today's schedule, but a known route from it may still matter.
+      if(!priorDayOrigin||entry.end>priorDayOrigin.end)priorDayOrigin=entry;
+      continue;
+    }
+    if(!previous||entry.start>=previous.end){
+      var origin=previous||(entry.start<1440?priorDayOrigin:null);
+      var travel=estimateTravelMinutes(origin&&origin.record,entry.record);
+      var reserve=travel?travel.minutes+arrivalBuffer(entry.record,options):nonnegativeMinutes(entry.record.arrivalBufferMinutes)??0;
+      var cutoff=entry.start-reserve;
+      if(entry.start>=dayEnd&&cutoff>=dayEnd)break;
+      // Unknown travel still prevents promising a gap between applicable commitments.
+      if(travel||!previous)append(cutoff,entry,travel?origin:previous);
+    }
+    if(entry.start>=dayEnd)return windows;
+    if(!previous||entry.end>previous.end)previous=entry;
+  }
+  append(dayEnd,null,previous);
+  return windows;
 }
 function nextFixedActivity(trip,now){
   var moment=now instanceof Date?now:new Date(now||Date.now()),today=localDateKey(moment),current=moment.getHours()*60+moment.getMinutes();
@@ -204,7 +336,22 @@ function availableMinutesUntilNextFixed(trip,now,bufferMinutes){
   var moment=now instanceof Date?now:new Date(now||Date.now()),next=nextFixedActivity(trip,moment);
   if(!next)return null;
   var current=moment.getHours()*60+moment.getMinutes();
-  return Math.max(0,next.start-current-Number(bufferMinutes||30))
+  // Nearby's independent reserve and the activity's arrival lead overlap.
+  // Use the longer one, without adding them or discarding an explicit zero.
+  var reserve=Math.max(nonnegativeMinutes(bufferMinutes)??30,nonnegativeMinutes(next.record.arrivalBufferMinutes)??0);
+  return Math.max(0,next.start-current-reserve)
+}
+function availableMinutesForNearby(trip,now,windows){
+  var moment=now instanceof Date?now:new Date(now||Date.now());
+  if(!Number.isFinite(moment.getTime()))return null;
+  var start=clockTime(moment.getHours()*60+moment.getMinutes());
+  var gaps=windows||freeTimeWindowsForDate(trip,localDateKey(moment),{
+    startTime:start,endTime:'22:00',minimumMinutes:15,bufferMinutes:10
+  });
+  var current=gaps.find(function(gap){return gap.startTime===start});
+  var available=nonnegativeMinutes(current?.durationMinutes)??0;
+  var beforeFixed=availableMinutesUntilNextFixed(trip,moment);
+  return beforeFixed===null?available:Math.min(available,beforeFixed)
 }
 function clampNearbyDuration(value){
   var duration=Number(value);
@@ -277,19 +424,41 @@ function requestedMiniRouteStops(value){
   var twoOnly=/(?:\b(?:2|two)\s+(?:nearby\s+)?(?:places?|stops?)\b|(?:שני(?:ים)?|שתי)\s+(?:מקומות?|תחנות?))/i.test(text)&&!/(?:\b(?:3|three)\b|שלוש(?:ה)?)/i.test(text);
   return twoOnly?2:3
 }
+// A duration stored on a scheduled stop belongs to its original approach, not to an arbitrary POI.
+function nearbyDestination(point){
+  if(!point)return null;
+  var {travelMinutesBefore,transitionMinutes,travelMinutes,...destination}=point;
+  return destination;
+}
 function buildMiniRoute(places,request,travelLookup){
-  request=request||{};var available=Number(request.availableMinutes),target=Math.min(3,Math.max(2,Math.round(Number(request.routeStops||3)))),origin={lat:Number(request.lat),lon:Number(request.lon)};
-  if(!Number.isFinite(available)||available<60||!coordinates(origin))return null;
-  var pool=(Array.isArray(places)?places:[]).filter(function(place){return coordinates(place)}).slice(0,6),next=request.nextFixedActivity&&request.nextFixedActivity.record;
+  request=request||{};var available=Number(request.availableMinutes),target=Math.min(3,Math.max(2,Math.round(Number(request.routeStops||3)))),origin=coordinates(request);
+  if(!Number.isFinite(available)||available<60||!origin)return null;
+  var seen=new Set(), next=request.nextFixedActivity&&request.nextFixedActivity.record;
+  var pool=(Array.isArray(places)?places:[]).filter(function(place){
+    var point=coordinates(place);
+    if(!point)return false;
+    var validId=typeof place.id==='string' ? place.id.trim()!=='' : Number.isSafeInteger(place.id);
+    var provider=typeof place.source==='string' ? place.source.trim().toLowerCase() : '';
+    var key=validId ? JSON.stringify(['id',provider,String(place.id)]) : JSON.stringify(['point',point.lat,point.lon]);
+    if(seen.has(key))return false;
+    seen.add(key);
+    return true;
+  }).slice(0,6);
+  function travelLeg(from,to){
+    var supplied=typeof travelLookup==='function' && travelLookup(from,to);
+    var minutes=supplied ? nonnegativeMinutes(supplied.minutes) : null;
+    return minutes===null ? estimateTravelMinutes(from,nearbyDestination(to)) : {minutes:minutes,source:supplied.source};
+  }
   function evaluate(sequence){
     var previous=origin,legs=[],travel=0,live=true;
     for(var i=0;i<sequence.length;i+=1){
-      var leg=typeof travelLookup==='function'?(travelLookup(previous,sequence[i])||estimateTravelMinutes(previous,sequence[i])):estimateTravelMinutes(previous,sequence[i]);
+      var leg=travelLeg(previous,sequence[i]);
       if(!leg)return null;if(leg.source!=='live')live=false;legs.push(leg.minutes);travel+=leg.minutes;previous=sequence[i]
     }
-    var onward=next?(typeof travelLookup==='function'?(travelLookup(previous,next)||estimateTravelMinutes(previous,next)):estimateTravelMinutes(previous,next)):null;
+    var onward=next?travelLeg(previous,next):null;
+    if(next&&!onward)return null;
     if(onward&&onward.source!=='live')live=false;
-    var onwardMinutes=onward?Number(onward.minutes||0):0,visitBudget=available-travel-onwardMinutes,visit=Math.min(45,Math.floor((visitBudget/sequence.length)/5)*5);
+    var onwardMinutes=onward?onward.minutes:0,visitBudget=available-travel-onwardMinutes,visit=Math.min(45,Math.floor((visitBudget/sequence.length)/5)*5);
     if(visit<30)return null;
     var total=travel+onwardMinutes+visit*sequence.length;
     return{sequence:sequence.slice(),legs:legs,onwardMinutes:onwardMinutes,visitMinutes:visit,totalTravelMinutes:travel+onwardMinutes,totalEstimatedMinutes:total,score:travel+onwardMinutes,live:live}
@@ -301,21 +470,25 @@ function buildMiniRoute(places,request,travelLookup){
 
 function classifyNearbyTimeFit(options){
   options=options||{};
-  var available=options.availableMinutes===null||options.availableMinutes===undefined?null:Number(options.availableMinutes),outbound=Number(options.outboundMinutes),onward=Number(options.onwardMinutes||0),known=options.travelKnown!==false&&Number.isFinite(outbound)&&outbound>=0&&Number.isFinite(onward)&&onward>=0;
+  var available=options.availableMinutes==null?null:Number(options.availableMinutes);
+  var outbound=nonnegativeMinutes(options.outboundMinutes);
+  var onward=options.onwardMinutes===undefined?0:nonnegativeMinutes(options.onwardMinutes);
+  var known=options.travelKnown!==false && outbound!==null && onward!==null;
   var usable=available!==null&&Number.isFinite(available)&&known?Math.max(0,available-outbound-onward):null;
   var status=options.openingState==='closed'?'red':known&&usable!==null&&usable<30?'red':!known||options.openingState==='unknown'?'yellow':usable===null?'green':usable<45?'yellow':'green';
   return Object.freeze({status:status,usableMinutes:usable,constrained:available!==null&&Number.isFinite(available),travelKnown:known})
 }
 function buildNearbyRequest(options){
-  options=options||{};var position=options.position||{},lat=Number(position.lat),lon=Number(position.lon);
-  if(!Number.isFinite(lat)||!Number.isFinite(lon))return null;
+  options=options||{};
+  var origin=coordinates(options.position);
+  if(!origin)return null;
   var now=options.now instanceof Date?options.now:new Date(options.now||Date.now()),trip=options.trip||null,miniRoute=Boolean(options.miniRoute),routeStops=miniRoute?Math.min(3,Math.max(2,Math.round(Number(options.routeStops||3)))):0;
   var untilFixed=availableMinutesUntilNextFixed(trip,now,options.bufferMinutes),available=options.availableMinutes!==null&&options.availableMinutes!==undefined&&options.availableMinutes!==''&&Number.isFinite(Number(options.availableMinutes))?Number(options.availableMinutes):untilFixed;
   if(untilFixed!==null&&Number.isFinite(Number(untilFixed))&&Number.isFinite(Number(available)))available=Math.min(Number(available),Number(untilFixed));
   return Object.freeze({
     userInvoked:true,
-    lat:lat,
-    lon:lon,
+    lat:origin.lat,
+    lon:origin.lon,
     requestedAt:now.toISOString(),
     timeFit:miniRoute||options.timeFit!==false,
     availableMinutes:available,
@@ -328,6 +501,7 @@ function buildNearbyRequest(options){
   })
 }
 window.TravelMateTripContext=Object.freeze({
+  captureRouteRead:captureRouteRead,
   localDateKey:localDateKey,
   scheduleMode:scheduleMode,
   recordsForDate:recordsForDate,
@@ -343,9 +517,11 @@ window.TravelMateTripContext=Object.freeze({
   clockTime:clockTime,
   transitionAssessment:transitionAssessment,
   transitionAssessmentsForDate:transitionAssessmentsForDate,
+  transitionPairsForDate:transitionPairsForDate,
   freeTimeWindowsForDate:freeTimeWindowsForDate,
   nextFixedActivity:nextFixedActivity,
   availableMinutesUntilNextFixed:availableMinutesUntilNextFixed,
+  availableMinutesForNearby:availableMinutesForNearby,
   clampNearbyDuration:clampNearbyDuration,
   parseNearbyDuration:parseNearbyDuration,
   nearbyPreferencePreset:nearbyPreferencePreset,
@@ -353,6 +529,7 @@ window.TravelMateTripContext=Object.freeze({
   parseMateNearbyIntent:parseMateNearbyIntent,
   classifyNearbyTimeFit:classifyNearbyTimeFit,
   buildNearbyRequest:buildNearbyRequest,
+  nearbyDestination:nearbyDestination,
   buildMiniRoute:buildMiniRoute
 })
 })();

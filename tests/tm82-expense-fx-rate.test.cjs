@@ -1,0 +1,6 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const src=fs.readFileSync('assets/trip-experience.js','utf8');
+function fixture(rate,amount=100){const state={expenses:[{amount,currency:'USD'}],rates:{USD:rate}},ctx={state};vm.runInNewContext(src.split('\n').filter(l=>l.includes('function pendingExpenseConversions(')||l.includes('function expenseInEuros(')).join('\n'),ctx);return {state,ctx};}
+for(const rate of [Infinity,'Infinity',-2,true,[],[4],{},Number.MIN_VALUE,0,undefined])test('Legacy expense rate '+String(rate)+' remains pending, never becomes a priced sum',()=>{const {state,ctx}=fixture(rate);assert.equal(ctx.pendingExpenseConversions(),true);assert.equal(ctx.expenseInEuros(state.expenses[0]),0);assert.equal(state.expenses[0].amount,100);});
+for(const rate of [4,'4'])test('Valid FX '+String(rate)+' retains exact original amount and correct conversion',()=>{const {state,ctx}=fixture(rate);assert.equal(ctx.pendingExpenseConversions(),false);assert.equal(ctx.expenseInEuros(state.expenses[0]),25);assert.equal(state.expenses[0].amount,100);});
+test('Zero foreign expense needs no rate or synthetic total',()=>{const {state,ctx}=fixture(Infinity,0);assert.equal(ctx.pendingExpenseConversions(),false);assert.equal(ctx.expenseInEuros(state.expenses[0]),0)});

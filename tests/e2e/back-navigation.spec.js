@@ -1,4 +1,6 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect , ciUse } = require('./tm98-ci-fixture.cjs');
+test.use(ciUse);
+test.describe.configure({retries:0});
 
 const trip = {
   id: 'qa-back',
@@ -90,5 +92,5 @@ test('direct non-Overview entry backs into Overview and cannot leave without the
   expect(new URL(page.url()).pathname).toBe(path);
 
   const exit = page.locator('.mobile-trip-back,.hero-back').first();
-  await expect(exit).toHaveAttribute('href', '../../index.html');
+  await expect(exit).toHaveAttribute('href', '../../index.html?screen=01');
 });

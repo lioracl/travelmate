@@ -1,0 +1,28 @@
+.v121-smart-page{position:fixed;inset:0;z-index:1450;max-width:430px;margin:auto;background:#edf7ff;overflow:auto;color:#254156;font-family:Rubik,Arial,sans-serif;padding-bottom:90px}.v121-smart-page header{padding:14px 18px 24px;color:white;background:linear-gradient(0deg,#1a3659dc,#5ba4dc88);min-height:110px;background-size:cover;background-position:center}.v121-smart-page header>button{float:left;display:grid;place-items:center;width:44px;height:44px;margin-left:-6px;margin-inline-start:8px;padding:0;border:1px solid #dce9f7;border-radius:50%;background:white;color:#214e76;font-size:16px;line-height:1}.v121-smart-page h1{font-size:23px;margin:12px 0 5px}.v121-smart-page small{font-size:11px}.v121-smart-page article{background:white;border:1px solid #e1ebf0;border-radius:22px;margin:16px;padding:20px}.v121-smart-page h2{font-size:17px}.v121-smart-page p{font-size:13px;line-height:1.7}.v121-smart-page article section{background:#edf8ff;padding:14px;border-radius:12px;margin:10px 0}.v121-smart-page article button{display:block;width:100%;border:1px solid #d3e7f7;border-radius:12px;background:#147ff0;color:white;font:inherit;font-size:13px;padding:13px;margin-top:12px}.v121-smart-page article button:last-child{background:white;color:#305570}.v121-smart-note{background:#e4f4ff;color:#5484a6;margin:16px;padding:15px;border-radius:14px}.v121-smart-page button:focus-visible{outline:3px solid #08b8ff;outline-offset:3px}
+.v121-smart-page{padding-bottom:calc(112px + env(safe-area-inset-bottom));scroll-padding-bottom:calc(112px + env(safe-area-inset-bottom));box-sizing:border-box}
+.v121-smart-page *{box-sizing:border-box}
+.v121-smart-comparison {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+.v121-smart-comparison>div{display:grid;gap:5px;text-align:center;padding:12px;border:1px solid #d5e6f2;border-radius:14px;background:#fff;min-width:0}
+.v121-smart-comparison bdi{font-size:20px;color:#1879cf}
+.v121-smart-proposal h3{font-size:15px;margin:0;overflow-wrap:anywhere}
+.v121-smart-proposal h3 i,.v121-smart-page article button i{margin-inline-end:8px}
+html[data-theme="dark"] .v121-smart-page{background:#14243a;color:#e7f3ff;color-scheme:dark}
+html[data-theme="dark"] .v121-smart-page article{background:#1c314c;border-color:#35516c}
+html[data-theme="dark"] .v121-smart-page article section,html[data-theme="dark"] .v121-smart-note{background:#203954;color:#bed2e6}
+html[data-theme="dark"] .v121-smart-comparison>div{background:#14243a;border-color:#45617c}
+html[data-theme="dark"] .v121-smart-comparison bdi{color:#80c4ff}
+@media(prefers-reduced-motion:reduce){.v121-smart-page *{scroll-behavior:auto;transition:none;animation:none}}
+
+/* Keep the existing MATE owner above its originating Smart28 overlay. */
+body#v121-trip:has(.v121-smart-page) #travelmate-ai-panel.v121-mate { z-index:1451; }
+
+.v121-smart-page[data-wave-screen="28"] header{min-height:136px;display:grid;align-content:start;grid-template-columns:minmax(0,1fr) 44px;gap:4px 12px;padding:8px 12px 12px}
+.v121-smart-page[data-wave-screen="28"] header>button{grid-column:2;grid-row:1;margin:0;align-self:start}
+.v121-smart-page[data-wave-screen="28"] header>:is(h1,small){grid-column:1/-1;margin:0 6px;line-height:1.35;overflow-wrap:anywhere}
+.v121-smart-page[data-wave-screen="28"] .v121-smart-proposal h3 i{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:#dceeff;color:#1769aa}
+.v121-smart-page[data-wave-screen="28"] article>button{min-height:44px}
+
+.v121-smart-page[data-wave-screen="28"] .v121-smart-trip-controls {grid-column:1;grid-row:1;justify-self:start;display:flex;align-items:center;direction:ltr;gap:12px}
+html[data-theme] body#v121-trip .v121-smart-trip-controls > button:not([hidden]) {display:grid;place-items:center;position:relative;inset:auto;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;padding:0;border-radius:50%;--tm-core-radius-md:50%;--tm-core-control-h:44px}
+html[data-theme] body#v121-trip .v121-smart-trip-controls > [data-trip-profile-avatar]:not([hidden]) {background:#177ce2;color:#fff;order:-1}
+html[data-theme] body#v121-trip .v121-smart-trip-controls > .trip-notification-mobile:not([hidden]) {background:#f7fbff;color:#21517d;border:1px solid #dce9f2}

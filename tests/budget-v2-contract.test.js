@@ -40,7 +40,7 @@ test('Budget V2 exposes real overrun instead of zero remaining', () => {
   assert.match(js, /חריגה מהתקציב/);
   assert.match(js, /budget-overrun-active/);
   assert.match(js, /meterPercent = Math\.min\(100, Math\.max\(0, usedPercent\)\)/);
-  assert.match(customTrip, /חריגה של/);
+  assert.match(customTrip, /is-over-budget',!!model && model\.remaining!==null && model\.remaining<0/);
   assert.match(customTrip, /is-over-budget/);
 });
 
@@ -168,61 +168,26 @@ test('completed trips stop projecting future daily spend', () => {
 
 test('currency source exposes a stale-cache fallback contract', () => {
   assert.match(js, /function applyCachedRates\(cached, stale\)/);
-  assert.match(js, /applyCachedRates\(cached, true\)/);
-  assert.match(js, /state\.rateStale = Boolean\(stale\)/);
+  assert.match(js, /present\(cached, true\)/);
+  assert.match(js, /state\.rateStale = Boolean\(cached && stale\)/);
   assert.match(js, /שער שמור מהמכשיר/);
 });
 
 
 
-test('stale currency cache remains usable when every live provider fails', async () => {
-  function extractFunction(name) {
-    const match = js.match(new RegExp('  (?:async )?function ' + name + '\\([^]*?\\n  \\}'));
-    assert.ok(match, 'expected to extract ' + name);
-    return match[0];
-  }
-
-  const cached = {
-    rate: 3.45,
-    rates: { ILS: 3.45, CZK: 24.5, USD: 1.17 },
-    ilsRates: { ILS: 1, EUR: 3.45, CZK: 3.45 / 24.5, USD: 3.45 / 1.17 },
-    source: 'Cached test rates',
-    sourceUrl: 'https://example.com/rates',
-    date: '2026-09-26',
-    savedAt: Date.now() - 24 * 60 * 60 * 1000
-  };
-  const context = {
-    state: {
-      localCurrency: 'CZK',
-      rates: {},
-      ilsRates: { ILS: 1 },
-      rate: null,
-      rateDate: '',
-      rateSource: '',
-      rateSourceUrl: '',
-      rateStale: false
-    },
-    readJson: () => cached,
-    fetchRateJson: async () => { throw new Error('offline'); },
-    renderCurrency: () => { context.currencyRenders += 1; },
-    renderCurrencyConverter: () => { context.converterRenders += 1; },
-    writeJson: () => {},
-    currencyRenders: 0,
-    converterRenders: 0
-  };
-
-  vm.runInNewContext(
-    extractFunction('applyCachedRates') + '\n' +
-    extractFunction('loadRate') + '\n' +
-    'loadPromise = loadRate();',
-    context
-  );
-  await context.loadPromise;
-
-  assert.equal(context.state.rate, 3.45);
-  assert.equal(context.state.rates.CZK, 24.5);
-  assert.equal(context.state.rateStale, true);
-  assert.equal(context.state.rateSource, 'Cached test rates');
-  assert.equal(context.currencyRenders, 1);
-  assert.equal(context.converterRenders, 1);
+test('prior currency cache remains an estimate, never a new priced budget when providers fail', async t => {
+  const {openBudget,quote,fixed}=require('./tm22/budget-runtime.cjs');
+  const f=await openBudget(t,{quote:{...quote,date:'2026-12-16',savedAt:fixed-86400000}});
+  let attempts=0;
+  f.win.document.currentScript={dataset:{travelmateFxOnly:'true'}};
+  f.win.fetch=async()=>{attempts++;throw Error('synthetic offline provider');};
+  f.load('assets/trip-experience.js');
+  await f.win.TravelMateFx.refreshBudget();
+  const snap=f.reader.snapshot();
+  assert.equal(attempts,3);
+  assert.equal(snap.fxQuoteStatus,'estimated');
+  assert.equal(snap.fxEstimate.rates.CZK,quote.rates.CZK);
+  assert.equal(snap.quote,null);
+  f.configure();await f.submit();
+  assert.equal(f.server.writes.length,0);
 });

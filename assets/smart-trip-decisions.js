@@ -13,7 +13,7 @@
     return Number.isFinite(number) ? number : null;
   }
   function minute(value) {
-    var match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || ''));
+    var match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(value || ''));
     return match ? Number(match[1]) * 60 + Number(match[2]) : null;
   }
   function clock(value) {
@@ -29,11 +29,25 @@
     return /^(fixed|booked|reservation)$/.test(value) ? 'fixed' : /^(flexible|free)$/.test(value) ? 'flexible' : /^(window|time-window|time_window)$/.test(value) ? 'window' : 'planned';
   }
   function records(trip, date, context) {
-    return (trip.activities || []).map(function (item) { return { kind: 'activity', record: item }; })
-      .concat((trip.savedPlaces || []).map(function (item) { return { kind: 'place', record: item }; }))
-      .filter(function (entry) { return entry.record && entry.record.done !== true && String(entry.record.date || '') === date && minute(entry.record.time) !== null; })
-      .map(function (entry) { return { kind: entry.kind, record: entry.record, start: minute(entry.record.time), scheduleMode: mode(entry.record, context) }; })
-      .sort(function (a, b) { return a.start - b.start || String(a.record.id || '').localeCompare(String(b.record.id || '')); });
+    var selectedDay = Date.parse(date + 'T00:00:00Z'), result = [];
+    function collect(record, kind) {
+      if (!record || record.done === true) return;
+      var start = minute(record.time), timing = mode(record, context);
+      if (start === null) return;
+      if (record.date !== date) {
+        if (timing !== 'fixed' || !(record.date < date)) return;
+        var priorDay = Date.parse(record.date + 'T00:00:00Z');
+        if (!Number.isFinite(priorDay) || !Number.isFinite(selectedDay) ||
+            new Date(priorDay).toISOString().slice(0, 10) !== record.date) return;
+        // Compare calendar dates in minutes independently of local DST transitions.
+        start += (priorDay - selectedDay) / 60000;
+        if (start + (finite(record.duration) ?? 60) <= 0) return;
+      }
+      result.push({kind:kind,record:record,start:start,scheduleMode:timing});
+    }
+    (trip.activities || []).forEach(function (record) { collect(record, 'activity'); });
+    (trip.savedPlaces || []).forEach(function (record) { collect(record, 'place'); });
+    return result.sort(function (a, b) { return a.start - b.start || String(a.record.id || '').localeCompare(String(b.record.id || '')); });
   }
   function analyze(options) {
     options = options || {};
@@ -41,9 +55,18 @@
     if (!trip || !trip.id) return Object.freeze({ date: '', recommendations: Object.freeze([]), alternatives: Object.freeze([]) });
     var now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
     if (!Number.isFinite(now.getTime())) return Object.freeze({ date: '', recommendations: Object.freeze([]), alternatives: Object.freeze([]) });
-    var date = String(options.date || localDate(now)), current = now.getHours() * 60 + now.getMinutes();
-    var context = options.context || {}, entries = records(trip, date, context), findings = [];
-    var fixed = entries.filter(function (entry) { return entry.scheduleMode === 'fixed'; });
+    var today = localDate(now), date = String(options.date || today), isToday = date === today;
+    // A day selected from Plan is a calendar date, not a snapshot of today's clock.
+    if (!isToday) {
+      var stamp = Date.parse(date + 'T00:00:00Z');
+      if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0,10) !== date || date < today)
+        return Object.freeze({date:date,recommendations:Object.freeze([]),alternatives:Object.freeze([])});
+    }
+    var current = isToday ? now.getHours() * 60 + now.getMinutes() : 0;
+    var horizon = isToday ? current + 180 : 1439;
+    var context = options.context || {}, schedule = records(trip, date, context), findings = [];
+    var entries = schedule.filter(function (entry) { return entry.start >= 0; });
+    var fixed = schedule.filter(function (entry) { return entry.scheduleMode === 'fixed'; });
     function add(key, priority, title, reason, source, confidence, action, anchorId) {
       if (findings.some(function (item) { return item.key === key; })) return;
       findings.push(Object.freeze({
@@ -52,14 +75,17 @@
         advisory: true, action: Object.freeze(action)
       }));
     }
-    for (var i = 1; i < fixed.length; i += 1) {
-      var previous = fixed[i - 1], next = fixed[i];
-      if (previous.start + Math.max(0, finite(previous.record.duration) === null ? 60 : finite(previous.record.duration)) > next.start) {
+    var occupiedUntil = -1;
+    for (var i = 0; i < fixed.length; i += 1) {
+      var next = fixed[i];
+      if (next.start >= 0 && next.start < occupiedUntil) {
         add('overlap:' + String(next.record.id), 100, 'שתי התחייבויות חופפות', 'הזמנים הקבועים בתוכנית חופפים. נדרש תיקון ידני; TravelMate לא ישנה הזמנות.', 'trip:explicit-fixed-times', 'high', { type: 'open-plan', href: '#plan' }, next.record.id);
       }
+      var duration = finite(next.record.duration);
+      occupiedUntil = Math.max(occupiedUntil, next.start + Math.max(0, duration === null ? 60 : duration));
     }
     var nextFixed = fixed.find(function (entry) { return entry.start >= current; }) || null;
-    if (nextFixed) {
+    if (isToday && nextFixed) {
       var route = options.routingById && options.routingById[String(nextFixed.record.id)] || null;
       var routeMinutes = finite(route && route.minutes);
       if (routeMinutes !== null && routeMinutes < 0) routeMinutes = null;
@@ -73,10 +99,14 @@
     }
     var opening = options.openingById || {};
     entries.forEach(function (entry) {
-      if (entry.start < current - 15 || entry.start > current + 180) return;
-      var evidence = opening[String(entry.record.id)];
+      if (entry.start < current - 15 || entry.start > horizon) return;
+      var recordKey = entry.kind + ':' + String(entry.record.id);
+      var assessed = options.openingByKey?.[recordKey];
+      var evidence = options.openingByKey ?
+        assessed?.confidence === 'parsed' && { status: assessed.state, source: assessed.source } :
+        opening[String(entry.record.id)];
       if (!evidence || !/^(closed|closing)$/.test(String(evidence.status || '')) || !evidence.source) return;
-      add('opening:' + String(entry.record.id), 90, evidence.status === 'closed' ? 'המקום מסומן כסגור' : 'המקום עשוי להיסגר בקרוב', 'בדוק את שעות הפתיחה המעודכנות לפני היציאה. המידע עשוי להשתנות.', 'opening:' + String(evidence.source), 'medium', { type: 'open-plan', href: '#plan' }, entry.record.id);
+      add('opening:' + (options.openingByKey ? recordKey : String(entry.record.id)), 90, evidence.status === 'closed' ? 'המקום מסומן כסגור' : 'המקום עשוי להיסגר בקרוב', 'בדוק את שעות הפתיחה המעודכנות לפני היציאה. המידע עשוי להשתנות.', 'opening:' + String(evidence.source), 'medium', { type: 'open-plan', href: '#plan' }, entry.record.id);
     });
     var weather = options.weather || {}, weatherByKey = options.weatherByKey && typeof options.weatherByKey === 'object' ? options.weatherByKey : {};
     function wetWeather(evidence) {
@@ -84,47 +114,73 @@
       var code = finite(evidence.weatherCode), rain = finite(evidence.precipitationProbability);
       return (code !== null && ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95)) || (rain !== null && rain >= 60);
     }
-    var outdoor = entries.find(function (entry) {
-      return entry.start >= current && entry.start <= current + 180 && /^(parks|park|beaches|beach|viewpoints|viewpoint|hiking|trail)$/.test(String(entry.record.category || '').toLowerCase());
-    });
-    if (outdoor) {
+    for (var outdoor of entries) {
+      if (outdoor.start < current || outdoor.start > horizon ||
+          !/^(parks|park|beaches|beach|viewpoints|viewpoint|hiking|trail)$/.test(String(outdoor.record.category || '').toLowerCase())) continue;
       var weatherKey = outdoor.kind + ':' + String(outdoor.record.id), hourlyWeather = weatherByKey[weatherKey] || null;
-      if (hourlyWeather && hourlyWeather.ready === true) {
-        if (wetWeather(hourlyWeather)) add('weather:' + String(outdoor.record.id), 65, 'גשם צפוי בזמן הפעילות', 'התחזית לשעת הפעילות מצביעה על גשם או מזג אוויר רטוב. כדאי להכין חלופה מקורה.', 'weather:' + String(hourlyWeather.source || 'hourly'), 'medium', { type: 'open-places', href: '#places' }, outdoor.record.id);
-      } else if (outdoor.start <= current + 60 && wetWeather(weather)) {
+      var hasHourlyRainEvidence = hourlyWeather?.ready === true &&
+        (Number.isFinite(hourlyWeather.weatherCode) || Number.isFinite(hourlyWeather.precipitationProbability));
+      if (hasHourlyRainEvidence) {
+        if (!wetWeather(hourlyWeather)) continue;
+        add('weather:' + String(outdoor.record.id), 65, 'גשם צפוי בזמן הפעילות', 'התחזית לשעת הפעילות מצביעה על גשם או מזג אוויר רטוב. כדאי להכין חלופה מקורה.', 'weather:' + String(hourlyWeather.source || 'hourly'), 'medium', { type: 'open-places', href: '#places' }, outdoor.record.id);
+      } else if (isToday && outdoor.start <= current + 60 && wetWeather(weather)) {
         add('weather:' + String(outdoor.record.id), 65, 'מזג האוויר עלול להפריע לפעילות', 'מזג האוויר הנוכחי עלול להשפיע על פעילות שמתחילה בקרוב. כדאי להכין חלופה מקורה.', 'weather:' + String(weather.source || 'current'), 'low', { type: 'open-places', href: '#places' }, outdoor.record.id);
-      }
+      } else continue;
+      break;
     }
-    if (context && typeof context.transitionAssessmentsForDate === 'function') {
-      var assessments = context.transitionAssessmentsForDate(trip, date, { bufferMinutes: 10 }) || {};
-      var liveTransitions = options.transitionById && typeof options.transitionById === 'object' ? options.transitionById : {};
-      Object.keys(assessments).forEach(function (key) {
-        var assessment = assessments[key], live = liveTransitions[key];
-        if (live && String(live.date || '') === date && live.source === 'live') assessment = live;
-        if (!assessment || !assessment.risk) return;
-        var destination = entries.find(function (entry) { return entry.kind + ':' + String(entry.record.id) === key; });
-        if (!destination || destination.start < current || destination.start > current + 180) return;
-        add('transition:' + key, 85, 'מרווח מעבר צפוף', 'המעבר בתוכנית קצר בכ־' + Math.round(assessment.shortfallMinutes || 0) + ' דקות מהנדרש לפי הנתונים הזמינים.', 'routing:' + String(assessment.source || 'estimate'), assessment.source === 'live' ? 'high' : 'medium', { type: 'open-plan', href: '#plan' }, destination.record.id);
-      });
+    var liveTransitions = isToday && options.transitionById && typeof options.transitionById === 'object' ? options.transitionById : {};
+    function plannedTransitions(candidate) {
+      return context.transitionAssessmentsForDate?.(candidate, date, {bufferMinutes:10,
+        travelLookup:function (from, to, fromKind, toKind) {
+          var leg = liveTransitions[toKind + ':' + String(to.id)];
+          // A moved time can reuse travel duration only if the original leg still exists.
+          if (leg?.source !== 'live' || leg.date !== date || leg.fromKind !== fromKind ||
+              leg.fromId !== String(from.id) || leg.toKind !== toKind || leg.toId !== String(to.id) ||
+              !Number.isFinite(leg.travelMinutes) || leg.travelMinutes < 0) return null;
+          return {minutes:leg.travelMinutes,mode:leg.mode,modeSource:leg.modeSource,
+            source:leg.source,provider:leg.provider,distanceKm:leg.distanceKm};
+        }
+      }) || {};
     }
+    var assessments = plannedTransitions(trip);
+    if (typeof context.transitionPairsForDate !== 'function') {
+      // Older analysis callers supply assessed rows instead of the canonical pair resolver.
+      assessments = Object.fromEntries(Object.entries(assessments).map(function ([key, assessment]) {
+        var live = liveTransitions[key];
+        return [key, live?.date === date && live.source === 'live' ? live : assessment];
+      }));
+    }
+    Object.keys(assessments).forEach(function (key) {
+      var assessment = assessments[key];
+      if (!assessment?.risk) return;
+      var destination = entries.find(function (entry) { return entry.kind + ':' + String(entry.record.id) === key; });
+      if (!destination || destination.start < current || destination.start > horizon) return;
+      add('transition:' + key, 85, 'מרווח מעבר צפוף', 'המעבר בתוכנית קצר בכ־' + Math.round(assessment.shortfallMinutes || 0) + ' דקות מהנדרש לפי הנתונים הזמינים.', 'routing:' + String(assessment.source || 'estimate'), assessment.source === 'live' ? 'high' : 'medium', { type: 'open-plan', href: '#plan' }, destination.record.id);
+    });
     if (context && typeof context.freeTimeWindowsForDate === 'function') {
-      var windows = context.freeTimeWindowsForDate(trip, date, { startTime: clock(current), endTime: '22:00', minimumMinutes: 45, bufferMinutes: 10 }) || [];
-      var available = windows.find(function (window) { return finite(window.durationMinutes) !== null && window.durationMinutes >= 45; });
-      if (available) add('free:' + String(available.startTime), 40, 'נפתח חלון זמן פנוי', 'יש כ־' + Math.round(available.durationMinutes) + ' דקות פנויות לפי התוכנית. אפשר לחפש מקום בלי להפעיל מסנן זמן.', 'trip:planned-window', 'medium', { type: 'open-places', href: '#places' }, '');
+      var start = isToday ? clock(current) : '09:00';
+      var windows = context.freeTimeWindowsForDate(trip, date, { startTime: start, endTime: '22:00', minimumMinutes: 45, bufferMinutes: 10 }) || [];
+      var currentDay = typeof context.availableMinutesForNearby === 'function' && date === localDate(now);
+      var available = currentDay ? null
+        : windows.find(function (window) { return finite(window.durationMinutes) !== null && window.durationMinutes >= 45; });
+      var freeMinutes = currentDay ? context.availableMinutesForNearby(trip, now, windows) : finite(available?.durationMinutes);
+      var fit = freeMinutes === null ? null : context.classifyNearbyTimeFit?.({ availableMinutes: freeMinutes, outboundMinutes: 0 });
+      if (freeMinutes !== null && (fit ? fit.status === 'green' : freeMinutes >= 45))
+        add('free:' + String(currentDay ? start : available.startTime), 40, 'נפתח חלון זמן פנוי', 'יש כ־' + Math.round(freeMinutes) + ' דקות פנויות לפי התוכנית. אפשר לחפש מקום בלי להפעיל מסנן זמן.', 'trip:planned-window', 'medium', { type: 'open-places', href: '#places' }, '');
     }
     var alternatives = [], alternativeSeen = {};
-    function movable(entry) { return entry && entry.kind === 'activity' && entry.record.done !== true && entry.start >= current && !/^(fixed|window)$/.test(entry.scheduleMode); }
+    function movable(entry) { return entry && entry.kind === 'activity' && entry.record.id != null && String(entry.record.id).trim() !== '' && activity(trip, entry.record.id) === entry.record && entry.record.done !== true && entry.start >= current && !/^(fixed|window)$/.test(entry.scheduleMode); }
     function cloneWithTime(entry, newTime) {
       return Object.assign({}, trip, { activities: (trip.activities || []).map(function (record) { return record === entry.record ? Object.assign({}, record, { time: newTime }) : record; }) });
     }
-    function riskMap(candidate) {
+    function riskMap(transitionAssessments) {
       var map = {};
-      if (!context || typeof context.transitionAssessmentsForDate !== 'function') return map;
-      var source = context.transitionAssessmentsForDate(candidate, date, { bufferMinutes: 10 }) || {};
-      Object.keys(source).forEach(function (key) { if (source[key] && source[key].risk) map[key] = true; });
+      Object.keys(transitionAssessments).forEach(function (key) {
+        if (transitionAssessments[key]?.risk) map[key] = true;
+      });
       return map;
     }
-    var baselineRisks = riskMap(trip);
+    var baselineRisks = riskMap(assessments);
     function collides(entry, newStart) {
       var duration = Math.max(1, finite(entry.record.duration) === null ? 60 : finite(entry.record.duration));
       var newEnd = newStart + duration;
@@ -139,8 +195,8 @@
       var duration = Math.max(1, finite(entry.record.duration) === null ? 60 : finite(entry.record.duration));
       if (newStart + duration > 1440) return null;
       var newTime = clock(newStart);
-      if (newTime === String(entry.record.time || '')) return null;
-      var candidate = cloneWithTime(entry, newTime), after = riskMap(candidate);
+      if (newStart === entry.start) return null;
+      var candidate = cloneWithTime(entry, newTime), after = riskMap(plannedTransitions(candidate));
       if (targetRiskKey && after[targetRiskKey]) return null;
       if (Object.keys(after).some(function (key) { return !baselineRisks[key]; })) return null;
       return newTime;
@@ -154,12 +210,10 @@
       alternativeSeen[key] = true;
       alternatives.push(Object.freeze({ key: key, kind: 'move-activity', activityId: String(entry.record.id), title: String(entry.record.title || entry.record.name || 'פעילות'), oldTime: String(entry.record.time), newTime: newTime, reason: reason, provenance: provenance, confidence: confidence, advisory: true }));
     }
-    if (context && typeof context.transitionAssessmentsForDate === 'function') {
-      var alternativeAssessments = context.transitionAssessmentsForDate(trip, date, { bufferMinutes: 10 }) || {};
+    if (typeof context.transitionAssessmentsForDate === 'function') {
       findings.filter(function (finding) { return finding.key.indexOf('transition:activity:') === 0; }).forEach(function (finding) {
-        var transitionKey = finding.key.slice('transition:'.length), evidence = alternativeAssessments[transitionKey], liveEvidence = typeof liveTransitions === 'object' && liveTransitions && liveTransitions[transitionKey];
-        if (liveEvidence && String(liveEvidence.date || '') === date && liveEvidence.source === 'live') evidence = liveEvidence;
-        if (!evidence || !evidence.risk) return;
+        var transitionKey = finding.key.slice('transition:'.length), evidence = assessments[transitionKey];
+        if (!evidence?.risk) return;
         var entry = entries.find(function (candidate) { return candidate.kind + ':' + String(candidate.record.id) === transitionKey; });
         var shortfall = Math.max(0, finite(evidence.shortfallMinutes) || 0), shift = Math.max(5, Math.ceil(shortfall / 5) * 5);
         if (entry) offer(entry, entry.start + shift, 'דחייה של ' + shift + ' דקות מפנה את מרווח המעבר החסר לפי הנתונים הזמינים.', finding.provenance, finding.confidence, transitionKey);
@@ -175,6 +229,13 @@
         if (alternatives.length >= 3) return;
         var duration = Math.max(1, finite(entry.record.duration) === null ? 60 : finite(entry.record.duration));
         var candidateStart = Math.max(windowStart, Math.ceil((current + 15) / 5) * 5);
+        // Entries are time-ordered. Advance across occupied intervals before validating the move.
+        for (var other of entries) {
+          if (other === entry) continue;
+          if (other.start >= candidateStart + duration) break;
+          var otherEnd = other.start + Math.max(1, finite(other.record.duration) === null ? 60 : finite(other.record.duration));
+          if (otherEnd > candidateStart) candidateStart = Math.ceil(otherEnd / 5) * 5;
+        }
         if (candidateStart + duration > windowEnd || Math.abs(candidateStart - entry.start) < 15) return;
         offer(entry, candidateStart, 'הפעילות יכולה לעבור לחלון פנוי בתוכנית בלי ליצור סיכון מעבר חדש. מזג האוויר ושעות הפתיחה לשעה החדשה עדיין דורשים אימות.', 'trip:planned-window', 'medium', '');
       });
@@ -196,7 +257,8 @@
     if (!trip || !trip.id || (trip.ownerId && String(options.ownerId || '') !== String(trip.ownerId))) throw new Error('SMART_TRIP_ACCOUNT_OR_TRIP_CHANGED');
     var record = activity(trip, activityId);
     if (!record || record.done === true || /^(fixed|window)$/.test(mode(record, options.context))) throw new Error('SMART_TRIP_ACTIVITY_NOT_MOVABLE');
-    if (minute(newTime) === null || minute(record.time) === null || String(newTime) === String(record.time)) throw new Error('SMART_TRIP_INVALID_TIME');
+    var start = minute(record.time), target = minute(newTime);
+    if (start === null || target === null || clock(target) !== newTime || target === start) throw new Error('SMART_TRIP_INVALID_TIME');
     return Object.freeze({ state: 'preview', tripId: String(trip.id), ownerId: String(trip.ownerId || ''), activityId: String(activityId), oldTime: String(record.time), newTime: String(newTime), fingerprint: JSON.stringify(record), scheduleFingerprint: scheduleFingerprint(trip) });
   }
   function confirmMove(preview) {

@@ -5,11 +5,35 @@ async function boot(page) {
   await page.goto('/documents-fixture');
   await page.evaluate(() => {
     const qa = window.documentsQA = { user: { id: 'A', email: 'a@example.invalid' }, rows: [], uploaded: [], removed: [], holdUpload: false, holdMetadata: false, offline: false, quota: false };
+    const objects = new Map();
+    const owns = path => Boolean(qa.user && path.startsWith(qa.user.id + '/'));
     const client = {
       auth: { getSession: async () => ({ data: { session: { user: qa.user } } }), onAuthStateChange: fn => { qa.auth = fn; } },
-      storage: { from: () => ({
-        upload: async (path, blob) => { qa.uploaded.push({ path, size: blob.size }); if (qa.holdUpload) await new Promise(resolve => { qa.releaseUpload = resolve; }); return qa.quota ? { error: { code: 'EntityTooLarge', message: 'exceeded maximum allowed size' } } : {}; },
-        remove: async paths => { if (qa.offline) throw new Error('network offline'); qa.removed.push(...paths); return {}; }
+      storage: { from: bucket => ({
+        upload: async (path, blob) => {
+          if (!owns(path)) return { error: { status: 403 } };
+          qa.uploaded.push({ path, size: blob.size });
+          if (qa.holdUpload) await new Promise(resolve => { qa.releaseUpload = resolve; });
+          if (qa.quota) return { error: { code: 'EntityTooLarge', message: 'exceeded maximum allowed size' } };
+          if (objects.has(path)) return { error: { status: 409 } };
+          objects.set(path, blob);
+          return { data: { path } };
+        },
+        download: async path => {
+          if (!owns(path)) return { error: { status: 403 } };
+          return objects.has(path) ? { data: objects.get(path) } : { error: { status: 404 } };
+        },
+        remove: async paths => {
+          if (qa.offline) throw new Error('network offline');
+          if (paths.some(path => !owns(path))) return { error: { status: 403 } };
+          const data = [];
+          for (const path of paths) {
+            if (!objects.delete(path)) continue;
+            qa.removed.push(path);
+            data.push({ name: path, bucket_id: bucket });
+          }
+          return { data };
+        }
       }) },
       from: () => {
         let operation = 'select'; const filters = [];
@@ -26,7 +50,7 @@ async function boot(page) {
       }
     };
     window.TRAVELMATE_SUPABASE = { url: 'https://example.invalid', publishableKey: 'synthetic', documentBucket: 'travel-documents' };
-    window.TravelMateCloud = { getClient: async () => client, getPrivateStorageSession: async () => ({ session: { user: qa.user } }) };
+    window.TravelMateCloud = { getClient: async () => client, getPrivateStorageSession: async () => { const user = qa.user; if (!user) throw new Error('STORAGE_SIGN_IN_REQUIRED'); return { client, session: { user } }; } };
     qa.switch = user => { qa.user = user; qa.auth(user ? 'SIGNED_IN' : 'SIGNED_OUT', user ? { user } : null); };
   });
   await page.addScriptTag({ url: '/assets/document-vault.js' });
@@ -49,13 +73,37 @@ test('encrypted upload persists metadata, refresh keeps passphrase, switch clear
   await expect(page.locator('[data-vault-passphrase]')).toHaveValue(''); await expect(page.locator('[data-document-id]')).toHaveCount(0);
 });
 test('sign-out during upload leaves A cleanup intent and cannot create metadata', async ({ page }) => {
-  await boot(page); await page.evaluate(() => { documentsQA.holdUpload = true; }); await upload(page);
+  await boot(page);
+  await page.evaluate(() => { documentsQA.holdUpload = true; });
+  await upload(page);
   await expect.poll(() => page.evaluate(() => typeof documentsQA.releaseUpload)).toBe('function');
+  const key = await page.evaluate(() => 'travelmate-document-upload:v1:' + documentsQA.uploaded[0].path);
+  const pending = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+  const started = await pending();
+  expect(started).toMatchObject({owner:'A', trip:'synthetic-trip', state:'pending'});
+  expect(started.path).toMatch(/^A\/synthetic-trip\/.+\.vault$/);
+  expect(Buffer.from(started.cipherDigest, 'base64')).toHaveLength(32);
   await page.evaluate(() => { documentsQA.switch(null); documentsQA.releaseUpload(); });
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('travelmate-document-cleanup:A') || '[]').length)).toBe(1);
-  expect(await page.evaluate(() => documentsQA.rows.length)).toBe(0); expect(await page.evaluate(() => documentsQA.removed.length)).toBe(0);
   await expect(page.locator('[data-vault-status]')).toContainText('יש להתחבר');
+  await page.evaluate(() => documentsQA.switch({id:'B',email:'b@example.invalid'}));
+  await expect(page.locator('[data-vault-email]')).toHaveText('b@example.invalid');
+  await expect(page.locator('[data-vault-passphrase]')).toHaveValue('');
+  await expect(page.locator('[data-document-id]')).toHaveCount(0);
+  expect(await pending()).toEqual(started);
+  expect(await page.evaluate(() => [documentsQA.rows.length, documentsQA.removed.length])).toEqual([0,0]);
+  await page.evaluate(() => {
+    documentsQA.holdUpload = false;
+    documentsQA.switch({id:'A',email:'a@example.invalid'});
+  });
+  await expect(page.locator('[data-vault-email]')).toHaveText('a@example.invalid');
+  await page.locator('[data-vault-passphrase]').fill('synthetic-vault-password');
+  await upload(page);
+  await expect(page.locator('[data-vault-status]')).toContainText('נשמרו בהצלחה');
+  await expect(page.locator('[data-document-id]')).toHaveCount(1);
+  expect(await pending()).toMatchObject({owner:'A', path:started.path, cipherDigest:started.cipherDigest, state:'committed'});
+  expect(await page.evaluate(() => [documentsQA.uploaded.length, documentsQA.rows[0].user_id, documentsQA.removed.length])).toEqual([1,'A',0]);
 });
+
 test('late metadata success belongs to A and cannot restore its passphrase in B', async ({ page }) => {
   await boot(page); await page.evaluate(() => { documentsQA.holdMetadata = true; }); await upload(page);
   await expect.poll(() => page.evaluate(() => typeof documentsQA.releaseMetadata)).toBe('function');

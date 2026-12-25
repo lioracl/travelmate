@@ -1,0 +1,545 @@
+body#v121-trip[data-trip-view=plan]{background:#edf7ff}body#v121-trip[data-trip-view=plan] .workspace{display:block;max-width:430px;margin:auto}body#v121-trip[data-trip-view=plan]:not(.mobile-menu-open) .sidebar,body#v121-trip[data-trip-view=plan] .mobile-header{display:none}body#v121-trip[data-trip-view=plan] .content{padding:0 0 100px}.v121-plan{padding:0!important;background:#f1f8ff}.v121-plan-heading{background:linear-gradient(#e1f0fc,#f1f8ff);padding:18px;display:flex;align-items:center;gap:10px;min-height:110px}.v121-plan-heading h1{font-size:27px;flex:1}.v121-plan-heading button{border:1px solid #cce3ff;background:white;border-radius:12px;padding:10px;color:#1479eb}.v121-plan .planned-activity{position:relative;background:white;border:1px solid #e5edf2;border-radius:16px;margin:8px;padding:14px;box-shadow:none}.v121-plan .activity-time{color:#147fe5;font-weight:700}.v121-plan .activity-copy strong{font-size:14px}.v121-plan .generated-day{border:0;box-shadow:none;border-radius:0;background:transparent}.v121-plan .planner-toolbar{background:white;border:0;border-radius:18px;margin:10px;padding:12px}.v121-plan .day-heading{background:#eff8ff;border:0}.v121-activity-open{border:0;background:#edf6ff;color:#2380d5;border-radius:9px;padding:7px;font:inherit;font-size:11px}.v121-activity-page{position:fixed;inset:0;max-width:430px;margin:auto;background:#edf7ff;z-index:1400;overflow:auto;padding-bottom:100px;font-family:Rubik,Arial,sans-serif;color:#243949}.v121-activity-header{background:linear-gradient(0deg,#17335b,#52789d);background-size:cover;background-position:center;color:white;padding:12px 18px 20px;min-height:125px}.v121-activity-header h1{font-size:24px;margin:14px 0 2px}.v121-activity-header small{display:block;font-size:11px}.v121-activity-header>button{float:left;border:0;border-radius:50%;width:40px;height:40px;font-size:26px;background:#f4fbff;color:#3282bf}.v121-activity-body{padding:16px}.v121-activity-card,.v121-activity-form{background:white;border:1px solid #e0ebef;border-radius:22px;padding:18px;margin-bottom:14px}.v121-activity-card h2{font-size:17px}.v121-activity-card p{font-size:14px;line-height:1.8}.v121-activity-meta{display:flex;justify-content:center;gap:10px;font-size:12px;color:#5581a4;margin-bottom:14px}.v121-activity-form label{display:grid;gap:8px;font-size:12px;margin:14px 0}.v121-activity-form input{font:inherit;padding:12px;border:1px solid #e1ecf4;border-radius:12px;background:#f1f8fd;width:100%;box-sizing:border-box}.v121-activity-page .v121-primary{display:block;border:0;border-radius:12px;background:#147ff0;color:white;padding:13px;margin:10px 0;width:100%;font:inherit}.v121-activity-page [role=alert]{color:#b92b4b;font-size:12px}.v121-activity-page button:focus-visible,.v121-activity-page input:focus-visible{outline:3px solid #078cff;outline-offset:3px}.v121-discard{position:absolute;inset:25% 15px auto;background:white;box-shadow:0 0 0 100vmax #1a304b66;border:1px solid #cee3ff;border-radius:20px;padding:20px;z-index:10}.v121-discard button{display:block;padding:12px;background:#eef7ff;color:#2679ca;border:0;margin:8px 0;width:100%;border-radius:10px}
+
+.v121-plan>.planner-toolbar{display:none}.v121-plan .activity-buttons [data-edit],.v121-plan .activity-buttons [data-delete]{display:none}.v121-plan-heading{flex-wrap:wrap}.v121-plan-heading h1{flex-basis:100%}.v121-plan-heading button{font-size:11px;padding:8px}.v121-activity-tools{display:flex;gap:8px;margin:10px 0}.v121-activity-tools>*{border:1px solid #dbeaff;border-radius:12px;background:#f5faff;color:#237bd8;padding:10px;font-size:12px}
+
+/* The native presenter is the only visible Plan surface; the canonical owner stays mounted. */
+body#v121-trip[data-trip-view="plan"]{background:var(--v121-plan-surface,#eff7ff)!important;--trip-bg-image:none;background-image:none!important}
+body#v121-trip[data-trip-view="plan"]::before,body#v121-trip[data-trip-view="plan"]::after,body#v121-trip[data-trip-view="plan"] .workspace::before,body#v121-trip[data-trip-view="plan"] main.content::before{content:none!important}
+body#v121-trip[data-trip-view="plan"] main.content{padding:0 0 100px!important;background:transparent!important}
+body#v121-trip[data-trip-view="plan"] main.content>:not(#plan){display:none!important}
+body#v121-trip[data-trip-view="plan"] #plan{display:block!important;border:0;background:var(--v121-plan-surface,#f1f8ff)!important;margin:0!important;padding:0!important}
+body#v121-trip[data-trip-view="plan"] #plan>:not(.v121-plan-native){display:none!important}
+body#v121-trip .v121-plan-native,body#v121-trip .v121-plan-native *{-webkit-text-fill-color:currentColor;text-shadow:none;box-sizing:border-box}
+body#v121-trip .v121-plan-native{color:#213e57;font-family:Rubik,Arial,sans-serif;padding:0!important}
+body#v121-trip .v121-plan-native .v121-plan-heading{height:108px;min-height:108px;margin:0;padding:12px 16px;display:flex;align-items:flex-start;gap:10px;background-size:cover;background-position:center;flex-wrap:nowrap}
+body#v121-trip .v121-plan-heading>div{flex:1;text-align:right}body#v121-trip .v121-plan-heading h1{font-size:27px;margin:23px 0 0}body#v121-trip .v121-plan-heading small{font-size:11px}
+body#v121-trip .v121-plan-heading .v121-plan-back{width:35px;height:35px;border-radius:50%;font-size:24px;padding:0;background:#f7fcff;color:#3178ac;border:0}
+body#v121-trip .v121-plan-menu{position:relative;direction:rtl;color:var(--tm-card-control-text)}
+body#v121-trip .v121-plan-menu summary{list-style:none;cursor:pointer;background:var(--tm-card-control);border-radius:50%;width:35px;height:35px;text-align:center;font-size:24px;line-height:30px}
+body#v121-trip .v121-plan-menu[open]{z-index:10;background:var(--tm-card-bg);border:1px solid var(--tm-card-border);border-radius:16px;padding:8px}
+body#v121-trip .v121-plan-menu button{display:block;white-space:nowrap;width:140px;margin:4px 0;--v121-plan-bg:var(--tm-card-control);--v121-plan-ink:var(--tm-card-control-text);--v121-plan-border:1px solid var(--tm-card-control-border);font-size:12px;padding:10px}
+body#v121-trip .v121-plan-dates{display:flex;overflow:auto;gap:6px;padding:12px 10px;background:#fff;scrollbar-width:thin;direction:rtl}body#v121-trip .v121-plan-dates button{display:grid;justify-items:center;min-width:43px;padding:8px 4px;gap:2px;border-radius:11px;border:1px solid #e5edf5;background:#f5faff;color:#6a84a2;box-shadow:none}body#v121-trip .v121-plan-dates small{font-size:10px}body#v121-trip .v121-plan-dates b{font-size:14px}body#v121-trip .v121-plan-dates [aria-pressed="true"]{background:#087fff;color:white;border-color:#087fff}
+body#v121-trip .v121-plan-actions{display:flex;justify-content:space-between;gap:10px;padding:8px 13px;color:#087fff}body#v121-trip .v121-plan-actions button{background:transparent;color:#137ac7;border:0;font-size:11px;border-radius:8px;padding:7px}
+body#v121-trip .v121-plan-row{display:flex;align-items:stretch;gap:8px;margin:4px 12px 9px;border:0;background:transparent;box-shadow:none;padding:0;min-height:78px}
+body#v121-trip .v121-plan-timing{width:42px;flex-shrink:0;display:grid;align-content:center;gap:5px;color:#1675c2;text-align:center;direction:ltr;font-size:12px}body#v121-trip .v121-plan-timing small{font-size:9px;color:#8398ad}
+body#v121-trip .v121-plan-done{align-self:center;border:0;border-radius:50%;background:white;color:#118bfb;width:23px;height:23px;min-width:23px;padding:0;font-size:19px}
+body#v121-trip .v121-plan-open{display:flex;align-items:center;gap:10px;flex:1;text-align:right;padding:9px;background:white;color:#183d60;border:1px solid #e4edf6;border-radius:15px;box-shadow:0 3px 8px #34537a05;min-width:0}
+body#v121-trip .v121-plan-open img{width:65px;height:64px;object-fit:cover;border-radius:10px}body#v121-trip .v121-plan-copy{display:grid;gap:4px;flex:1;min-width:0}body#v121-trip .v121-plan-copy strong{font-size:12px}body#v121-trip .v121-plan-copy small{font-size:9px;color:#7d91a7}body#v121-trip .v121-plan-arrow{border-radius:50%;background:#eef7ff;color:#528ac2;padding:1px 6px;font-size:20px}body#v121-trip .v121-plan-empty{margin:18px;padding:18px;background:white;color:#6488a8;border-radius:15px;font-size:13px;line-height:1.7}
+.v121-activity-form>button[type=button]{border:1px solid #d8eafa;background:#f5faff;color:#5086b5;padding:8px;border-radius:10px;font:inherit;font-size:11px;margin:5px 0}
+
+.v121-activity-facts{display:grid;grid-template-columns:100px 1fr;gap:10px;margin-top:16px;font-size:12px}.v121-activity-facts dt{color:#7d9cba}.v121-activity-facts dd{margin:0;color:#315a81}
+
+.v121-schedule-modes{display:flex;gap:8px;margin:10px 0}.v121-schedule-modes button{border:1px solid #d5eaff;border-radius:18px;padding:7px 15px;background:#f5faff;color:#6c99bc}.v121-schedule-modes [aria-pressed=true]{background:#d5edff;color:#1675c5}.v121-activity-card>label{display:flex;align-items:center;gap:8px;font-size:13px}.v121-activity-card>input[type=text]{font:inherit;font-size:12px;width:100%;box-sizing:border-box;padding:10px;border:1px solid #dbeaf5;border-radius:12px;background:#f6fbff;margin:12px 0 0}
+/* Native Plan owns its controls; variants share one scoped cascade boundary. */
+body#v121-trip .v121-plan-native button{font-family:Rubik,Arial,sans-serif;font-size:var(--v121-plan-size,12px);font-weight:400;padding:var(--v121-plan-padding,8px);min-height:var(--v121-plan-min,0);border-radius:var(--v121-plan-radius,12px);box-shadow:none;background:var(--v121-plan-bg,#f5faff)!important;color:var(--v121-plan-ink,#2976b7)!important;-webkit-text-fill-color:currentColor!important;border:var(--v121-plan-border,1px solid #e2edf7)!important;text-shadow:none!important}
+body#v121-trip .v121-plan-native .v121-plan-dates button{--v121-plan-ink:#526d81;--v121-plan-border:1px solid #e5edf5;--v121-plan-padding:8px 4px;--v121-plan-radius:11px}
+body#v121-trip .v121-plan-native .v121-plan-dates [aria-pressed=true]{--v121-plan-bg:#1763a2;--v121-plan-ink:white;--v121-plan-border:1px solid #1763a2}
+body#v121-trip .v121-plan-native .v121-plan-actions button{--v121-plan-bg:transparent;--v121-plan-ink:#137ac7;--v121-plan-border:0;--v121-plan-size:11px;--v121-plan-padding:7px}
+body#v121-trip .v121-plan-native .v121-plan-open{--v121-plan-bg:white;--v121-plan-ink:#183d60;--v121-plan-border:1px solid #e4edf6;--v121-plan-radius:15px;--v121-plan-padding:9px}
+body#v121-trip .v121-plan-native .v121-plan-done{--v121-plan-bg:white;--v121-plan-ink:#118bfb;--v121-plan-border:0;--v121-plan-radius:50%;--v121-plan-padding:0;--v121-plan-size:19px;--v121-plan-min:23px}
+body#v121-trip .v121-plan-native .v121-plan-back{--v121-plan-bg:#f7fcff;--v121-plan-ink:#3178ac;--v121-plan-border:0;--v121-plan-radius:50%;--v121-plan-padding:0;--v121-plan-size:24px;--v121-plan-min:35px}
+body#v121-trip .v121-plan-native .v121-plan-row{direction:ltr}body#v121-trip .v121-plan-native .v121-plan-open{direction:rtl}body#v121-trip .v121-plan-native .v121-plan-heading{direction:ltr}
+
+/* P05: bounded presentation for Plan 07 and activity 26/27. */
+body#v121-trip .v121-plan-dates button{flex:0 0 43px;scroll-snap-align:center}
+body#v121-trip .v121-plan-dates{scroll-snap-type:x proximity;scroll-padding-inline:10px;min-width:0}
+body#v121-trip .v121-plan-native .v121-plan-dates button:focus-visible{outline:3px solid #087fff;outline-offset:2px}
+body#v121-trip .v121-plan-progress{height:4px;margin:0 12px 8px;border-radius:4px;background:#d6e7f8;overflow:hidden;direction:rtl}
+body#v121-trip .v121-plan-progress-fill{display:block;height:100%;background:#087fff;border-radius:inherit}
+body#v121-trip .v121-plan-native .v121-plan-row{position:relative}
+body#v121-trip .v121-plan-native .v121-plan-copy{overflow-wrap:anywhere}
+body#v121-trip .v121-plan-native .v121-plan-copy small{font-size:11px;color:#536f8a;line-height:1.45}
+body#v121-trip .v121-plan-native .v121-plan-open img{width:56px;height:64px;flex-shrink:0}
+body#v121-trip .v121-plan-native .v121-plan-arrow{flex-shrink:0}
+.v121-activity-page{padding-bottom:calc(112px + env(safe-area-inset-bottom));scroll-padding-bottom:calc(112px + env(safe-area-inset-bottom));box-sizing:border-box}
+.v121-activity-page *{box-sizing:border-box}
+.v121-activity-meta{display:flex;flex-wrap:wrap;gap:8px 14px;line-height:1.5}
+.v121-activity-meta span{display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere}
+.v121-activity-tools{flex-wrap:wrap}
+.v121-activity-tools>*{flex:1;min-height:44px;text-align:center}
+.v121-activity-facts{grid-template-columns:minmax(100px,38%) minmax(0,1fr);gap:0;font-size:13px;line-height:1.65}
+.v121-activity-facts dt,.v121-activity-facts dd{padding:10px 4px;border-bottom:1px solid #e0ebef;overflow-wrap:anywhere}
+.v121-activity-facts dt{display:flex;gap:7px;align-items:baseline;color:#526f8f}
+.v121-activity-facts dt i{width:16px;flex-shrink:0;color:#217dd0}
+.v121-activity-facts dd{color:#254563}
+.v121-activity-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;padding:14px}
+.v121-activity-form>label{margin:0;gap:5px;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center}
+.v121-activity-form>label input{grid-column:1 / -1;min-width:0;min-height:44px;padding:9px;font-size:14px}
+.v121-activity-form>label i{color:#217dd0}
+.v121-activity-form>[data-field="title"],.v121-activity-form>[data-field="locationName"],.v121-activity-form>[data-field="duration"],.v121-activity-form>.v121-schedule-modes,.v121-activity-form>[aria-disabled],.v121-activity-form>p{grid-column:1 / -1}
+.v121-activity-form>p:empty{display:none}
+.v121-activity-form>.v121-activity-saved-place{grid-column:1 / -1;display:grid;gap:8px}
+.v121-activity-saved-place :is(button,select){min-width:0;min-height:44px}
+.v121-activity-saved-place [hidden]{display:none}
+.v121-activity-saved-place small{font-size:.75rem}
+.v121-activity-page .v121-activity-form .v121-primary,.v121-activity-form>button[type=button]{min-height:44px;margin:0}
+.v121-activity-form button i{margin-inline-end:6px}
+.v121-activity-form>button.v121-activity-cancel{color:#a63847;background:#fff3f4;border-color:#f0d3d8}
+.v121-activity-form .v121-schedule-modes{margin:0;justify-content:flex-end}
+.v121-activity-form .v121-schedule-modes button{min-height:40px}
+html[data-theme="dark"] .v121-activity-page{background:#14243a;color:#e7f3ff;color-scheme:dark}
+html[data-theme="dark"] .v121-activity-page :is(.v121-activity-card,.v121-activity-form,.v121-discard){background:#1c314c;border-color:#35516c}
+html[data-theme="dark"] .v121-activity-page :is(input,.v121-activity-tools>*,.v121-schedule-modes button){background:#203954;color:#e7f3ff;border-color:#45617c}
+html[data-theme="dark"] .v121-activity-page :is(.v121-activity-meta,.v121-activity-facts dt,.v121-activity-facts dd){color:#bed2e6;border-color:#35516c}
+html[data-theme="dark"] .v121-activity-page .v121-schedule-modes [aria-pressed=true]{background:#1269c7;color:#fff}
+html[data-theme="dark"] body#v121-trip .v121-plan-native{background:#14243a;color:#e7f3ff}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-heading{color:#183d60}
+html[data-theme="dark"] body#v121-trip .v121-plan-dates{background:#1c314c}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-dates button{--v121-plan-bg:#203954;--v121-plan-ink:#c9dcef;--v121-plan-border:1px solid #45617c}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-dates [aria-pressed=true]{--v121-plan-bg:#1763a2;--v121-plan-ink:#fff;--v121-plan-border:1px solid #1763a2}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-open{--v121-plan-bg:#1c314c;--v121-plan-ink:#e7f3ff;--v121-plan-border:1px solid #35516c}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-copy small{color:#bed2e6}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-empty{background:#1c314c;color:#bed2e6}
+@media(max-height:700px){.v121-activity-page[data-wave-screen="27"] .v121-activity-header{min-height:100px;padding-bottom:12px}.v121-activity-page[data-wave-screen="27"] .v121-activity-body{padding:10px}}
+@media(prefers-reduced-motion:reduce){.v121-activity-page *,body#v121-trip .v121-plan-native *{scroll-behavior:auto;transition:none;animation:none}}
+
+html[data-theme="dark"] body#v121-trip[data-trip-view="plan"]{--v121-plan-surface:#14243a}
+
+/* The canonical MATE panel opened from Activity must paint above its launcher surface. */
+body#v121-trip:has(.v121-activity-page) #travelmate-ai-panel.v121-mate { z-index: 1401; }
+
+/* Keep the activity detail readable above the dock without affecting the editor. */
+.v121-activity-page[data-wave-screen="26"] .v121-activity-header > button {display:grid;place-items:center;width:44px;height:44px;margin-left:-6px;margin-inline-start:8px;padding:0;border:1px solid #dce9f7;color:#214e76;font-size:16px;line-height:1}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-body {padding-block:10px}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-card {padding:12px 16px;margin-bottom:10px}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-facts {margin-top:10px}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-facts :is(dt,dd) {padding-block:5px}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools {margin-block:8px}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools > small[role="status"]:empty {position:absolute;width:1px;height:1px;min-height:0;padding:0;border:0;overflow:hidden;clip-path:inset(50%)}
+
+/* Explicit RTL scroll controls and a compact card backed by the existing Today owner. */
+body#v121-trip .v121-plan-native .v121-plan-date-controls {display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;direction:rtl}
+body#v121-trip .v121-plan-native .v121-plan-date-scroll {--v121-plan-bg:transparent;--v121-plan-ink:#1763a2;--v121-plan-border:0;--v121-plan-min:44px;--v121-plan-padding:0;display:grid;place-items:center;width:44px}
+body#v121-trip .v121-plan-native .v121-plan-dates {padding-inline:4px}
+body#v121-trip .v121-plan-native .v121-plan-actions {display:grid;grid-template-columns:minmax(0,1fr);gap:3px;padding:4px 12px 0}
+body#v121-trip .v121-plan-native [data-wave-plan-today] {--v121-plan-bg:#fff;--v121-plan-ink:#183d60;--v121-plan-border:1px solid #d6e5f3;--v121-plan-padding:8px 12px;--v121-plan-min:58px;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:start;width:100%}
+body#v121-trip .v121-plan-native .v121-plan-next-copy {display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+body#v121-trip .v121-plan-native .v121-plan-next-copy strong {font-size:14px}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-add] {justify-self:end}
+html[data-theme="dark"] body#v121-trip .v121-plan-native [data-wave-plan-today] {--v121-plan-bg:#1c314c;--v121-plan-ink:#e7f3ff;--v121-plan-border:1px solid #35516c}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-date-scroll {--v121-plan-ink:#9acfff}
+
+/* Calendar and its event review use the existing Plan presenter and dock. */
+.v121-calendar-body { display:grid; gap:12px; padding:16px; }
+.v121-calendar-body button { min-height:44px; }
+.v121-calendar-body > button:disabled { opacity:.65; cursor:default; }
+.v121-calendar-month { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; }
+.v121-calendar-month h2,.v121-calendar-agenda h2 { font-size:1rem; margin:0; }
+.v121-calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px; padding:8px; border-radius:18px; background:#fff; color:#17385b; text-align:center; }
+.v121-calendar-grid > span { padding:5px 0; }
+.v121-calendar-grid button { border:0; border-radius:999px; background:transparent; color:inherit; padding:0; }
+.v121-calendar-grid [data-has-activities] { background:#e5f1ff; }
+.v121-calendar-grid button[aria-pressed=true] { background:#126dd7; color:white; }
+.v121-calendar-agenda { display:grid; gap:8px; }
+.v121-calendar-agenda [data-calendar-activity] { display:grid; justify-items:start; width:100%; text-align:start; }
+html[data-theme=dark] .v121-calendar-grid { background:#1c314c; color:#e7f3ff; }
+html[data-theme=dark] .v121-calendar-grid [data-has-activities]:not([aria-pressed=true]) { background:#284b73; }
+.v121-activity-page:is([data-wave-screen="44"],[data-wave-screen="66"]) .v121-calendar-body {
+ animation:v121-calendar-enter 160ms ease-out both;
+}
+@keyframes v121-calendar-enter {
+ from { opacity:0; transform:translateY(5px); }
+ to { opacity:1; transform:translateY(0); }
+}
+@media(prefers-reduced-motion:reduce) {
+ .v121-activity-page:is([data-wave-screen="44"],[data-wave-screen="66"]) .v121-calendar-body { animation:none; }
+}
+
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-body {
+ animation:v121-calendar-enter 160ms ease-out both;
+}
+.v121-calendar-export-cover {
+ min-height:124px; border-radius:18px; padding:16px; display:grid; align-content:end;
+ color:white; background:linear-gradient(0deg,#1c346cdd,#1c346c20),url(v121-media/temple.jpg) center/cover;
+}
+.v121-calendar-export-cover h2 {color:inherit;margin:4px 0 0}
+.v121-calendar-export-row {
+ display:flex;justify-content:space-between;gap:12px;border-block-end:1px solid #c9dded;padding-block:10px;
+}
+.v121-calendar-export-body section button {margin-inline-end:8px}
+@media(prefers-reduced-motion:reduce) {
+ .v121-activity-page[data-wave-screen="45"] .v121-calendar-export-body {animation:none}
+}
+
+body#v121-trip .v121-plan-native .v121-plan-date-scroll[aria-disabled="true"]{opacity:.45;cursor:default}
+body#v121-trip .v121-plan-native .v121-plan-heading>.v121-plan-back{display:grid;place-items:center;justify-self:start;min-width:44px;line-height:1;padding:0}
+
+/* Align the two activity headers and keep the existing form actions legible. */
+.v121-activity-page:is([data-wave-screen="26"],[data-wave-screen="27"]) .v121-activity-header{min-height:136px}
+.v121-activity-page:is([data-wave-screen="26"],[data-wave-screen="27"]) .v121-activity-header>button{display:grid;place-items:center;width:44px;height:44px;padding:0;line-height:1}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-facts dt{align-items:center}
+.v121-activity-page[data-wave-screen="27"] .v121-activity-form>button i{margin-inline-end:6px}
+html[data-theme="dark"] .v121-activity-page[data-wave-screen="27"] .v121-activity-form>button.v121-activity-cancel{background:#3b2938;color:#ffc4d0;border-color:#775265}
+
+/* Keep day chips large enough to tap inside the RTL date strip. */
+body#v121-trip .v121-plan-native .v121-plan-date-controls {
+  --plan-day-columns: 5;
+}
+body#v121-trip .v121-plan-native .v121-plan-dates {
+  gap: 4px;
+  padding-inline: 0;
+  scrollbar-width: none;
+  scroll-padding-inline: 0;
+  scroll-snap-type: x mandatory;
+}
+body#v121-trip .v121-plan-native .v121-plan-dates button {
+  flex: 0 0 calc((100% - (var(--plan-day-columns) - 1) * 4px) / var(--plan-day-columns));
+  min-inline-size: 44px;
+  min-height: 44px;
+  scroll-snap-align: start;
+}
+body#v121-trip .v121-plan-native .v121-plan-dates button:focus-visible {
+  outline-offset: -3px;
+}
+@media (min-width: 420px) {
+  body#v121-trip .v121-plan-native .v121-plan-date-controls {
+    --plan-day-columns: 6;
+  }
+}
+
+/* Screen 07: keep the timeline on the RTL leading edge and reveal activity state in text. */
+body#v121-trip .v121-plan-native .v121-plan-heading {
+  min-height:90px;height:90px;padding-block:8px
+}
+body#v121-trip .v121-plan-native .v121-plan-heading h1 {margin-block-start:16px}
+body#v121-trip .v121-plan-native .v121-plan-dates {padding-block:7px;scrollbar-width:none}
+body#v121-trip .v121-plan-native .v121-plan-actions {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:5px 12px
+}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today] {
+  --v121-plan-bg:#fff;--v121-plan-border:1px solid #cae0f6;--v121-plan-padding:8px 12px;
+  display:flex;align-items:center;justify-content:space-between;text-align:start;min-height:58px
+}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-add] {justify-self:end;min-height:44px}
+body#v121-trip .v121-plan-native .v121-plan-row {
+  direction:rtl;align-items:center;gap:5px;min-height:68px;margin:4px 12px
+}
+body#v121-trip .v121-plan-native .v121-plan-row:not(:last-child)::before {
+  content:'';position:absolute;inset-inline-start:68px;inset-block:50% -50%;
+  border-inline-start:1px solid var(--plan-track,#b0cbe4);pointer-events:none
+}
+body#v121-trip .v121-plan-native .v121-plan-row .v121-plan-done {
+  z-index:1;width:44px;min-width:44px;--v121-plan-min:44px;--v121-plan-bg:transparent
+}
+body#v121-trip .v121-plan-native .v121-plan-done span {
+  display:grid;place-items:center;margin:auto;width:20px;height:20px;border:1px solid currentColor;
+  border-radius:50%;background:var(--plan-dot,#fff);font-size:13px
+}
+body#v121-trip .v121-plan-native .v121-plan-open {
+  --v121-plan-padding:6px;align-self:stretch;gap:7px
+}
+body#v121-trip .v121-plan-native .v121-plan-open img {width:54px;height:52px}
+body#v121-trip .v121-plan-native .v121-plan-copy {gap:1px}
+body#v121-trip .v121-plan-native .v121-plan-copy small {line-height:1.3}
+body#v121-trip .v121-plan-native .v121-plan-copy small i {margin-inline-end:4px;color:#1976c3}
+body#v121-trip .v121-plan-native .v121-plan-copy .v121-plan-state {font-weight:700}
+body#v121-trip .v121-plan-native [data-activity-state="current"] .v121-plan-open {
+  --v121-plan-bg:#e4f3ff;--v121-plan-border:1px solid #5b9fe4
+}
+body#v121-trip .v121-plan-native [data-activity-state="next"] .v121-plan-open {
+  --v121-plan-border:1px solid #8abada
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native {
+  --plan-dot:#1e3752;--plan-track:#53799e
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today] {
+  --v121-plan-bg:#1e3752;--v121-plan-border:1px solid #53799e;--v121-plan-ink:#e1efff
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native [data-activity-state="current"] .v121-plan-open {
+  --v121-plan-bg:#294e74;--v121-plan-border:1px solid #77b7ff
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-copy small i {color:#8cc1f8}
+
+.v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place :is(button,select){
+  border:1px solid #c9e2f8;
+  background:#f2f8fd;
+  color:#205a8c;
+  border-radius:12px;
+  padding:8px 12px;
+  font:inherit;
+  font-size:14px;
+  text-align:start;
+}
+.v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place > button{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-weight:600;
+}
+.v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place > button[aria-expanded="true"]{
+  border-color:#2280d4;
+}
+.v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place > button:disabled{
+  opacity:.62;
+  cursor:not-allowed;
+}
+.v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place :is(button,select):focus-visible{
+  outline:2px solid currentColor;
+  outline-offset:2px;
+}
+html[data-theme="dark"] .v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place :is(button,select){
+  border-color:#506e91;
+  background:#243d5c;
+  color:#d8edff;
+}
+html[data-theme="dark"] .v121-activity-page[data-wave-screen="27"] .v121-activity-saved-place > button[aria-expanded="true"]{
+  border-color:#9acfff;
+}
+
+/* Night V2: Calendar44 presentation only; Planner/History own all actions. */
+.v121-activity-page[data-wave-screen="44"]{--cal-card:#fff;--cal-ink:#17385b;--cal-muted:#687f92;--cal-line:#e2edf5;font-weight:400}
+html[data-theme=dark] .v121-activity-page[data-wave-screen="44"]{--cal-card:#1c314c;--cal-ink:#e7f3ff;--cal-muted:#b8cde0;--cal-line:#39516d}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-body{gap:10px;padding:12px 16px;color:var(--cal-ink)}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-month{flex-wrap:nowrap}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-nav{display:grid;place-items:center;min-height:44px;width:44px;flex:0 0 44px;padding:0;border:1px solid var(--cal-line);border-radius:50%;background:var(--cal-card);color:var(--cal-ink);font:inherit}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid{padding:8px 6px;gap:0;background:var(--cal-card);color:var(--cal-ink)}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid>span{font-size:12px;color:var(--cal-muted);font-weight:400}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid button{position:relative;isolation:isolate;min-height:44px;display:grid;place-items:center;text-align:center;font:400 14px/1.4 Rubik,Arial,sans-serif;background:transparent;color:var(--cal-ink);border-radius:12px}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid button::before{content:'';position:absolute;inset:0;margin:auto;width:34px;height:30px;border-radius:50%;z-index:-1}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid [data-has-activities]::before{background:#e5f1ff}
+html[data-theme=dark] .v121-activity-page[data-wave-screen="44"] .v121-calendar-grid [data-has-activities]:not([aria-pressed=true])::before{background:#284b73}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid button[aria-pressed=true]{color:#fff;font-weight:600}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-grid button[aria-pressed=true]::before{background:#147ceb}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-agenda{background:var(--cal-card);border-color:var(--cal-line);color:var(--cal-ink);padding:12px 16px;margin-bottom:0}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-agenda [data-calendar-activity]{display:grid;grid-template-columns:38px minmax(0,1fr) 20px;grid-template-rows:auto auto;align-items:center;column-gap:10px;row-gap:3px;min-height:66px;padding:8px 0;border:0;border-bottom:1px solid var(--cal-line);background:transparent;color:var(--cal-ink);font:400 13px/1.4 Rubik,Arial,sans-serif}
+.v121-activity-page[data-wave-screen="44"] [data-calendar-activity]>i:first-child{grid-row:1/3;grid-column:1;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;background:#edf5ff;color:#3a6faa}
+.v121-activity-page[data-wave-screen="44"] [data-calendar-activity]>strong{grid-column:2;font-weight:600}
+.v121-activity-page[data-wave-screen="44"] [data-calendar-activity]>small{grid-column:2;color:var(--cal-muted);font-size:12px}
+.v121-activity-page[data-wave-screen="44"] [data-calendar-activity]>i:last-child{grid-row:1/3;grid-column:3;color:var(--cal-muted)}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-agenda [data-calendar-activity]:last-child{border-bottom:0}
+.v121-calendar-agenda .v121-calendar-place{display:grid;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:3px 10px;min-height:66px;padding:8px 0;border-bottom:1px solid var(--cal-line);color:var(--cal-ink);text-align:start}
+.v121-calendar-place>i,.v121-calendar-place>bdi{grid-row:1/3;text-align:center}
+.v121-calendar-place>i{grid-column:1;color:var(--cal-muted)}
+.v121-calendar-place>bdi{grid-column:3;font-variant-numeric:tabular-nums}
+.v121-calendar-place>strong,.v121-calendar-place>small{grid-column:2;overflow-wrap:anywhere}
+.v121-calendar-place>strong{font-size:13px;font-weight:600}
+.v121-calendar-place>small{font-size:12px;color:var(--cal-muted)}
+.v121-calendar-place:last-child{border-bottom:0}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-body>.v121-primary{display:flex;gap:10px;justify-content:center;align-items:center;font-size:14px;font-weight:600;margin:0}
+.v121-activity-page[data-wave-screen="44"] .v121-calendar-body>button:not(.v121-primary){min-height:44px;padding:10px;border:1px solid var(--cal-line);border-radius:14px;background:var(--cal-card);color:var(--cal-ink);font:500 13px/1.4 Rubik,Arial,sans-serif}
+
+/* Night V2: export45 stays an explicit local ICS handoff; no provider connection. */
+.v121-activity-page[data-wave-screen="45"]{--export-card:#fff;--export-ink:#17385b;--export-muted:#687f92;--export-line:#dce9f5}
+html[data-theme=dark] .v121-activity-page[data-wave-screen="45"]{--export-card:#1c314c;--export-ink:#e7f3ff;--export-muted:#b8cde0;--export-line:#39516d}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header{position:relative;min-height:58px;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:10px;align-items:center;padding:7px 16px;background:var(--export-card);color:var(--export-ink)}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header>button{float:none;grid-row:1/3;width:44px;height:44px;min-height:44px;padding:0;display:grid;place-items:center;border:1px solid var(--export-line)}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header>h1{grid-column:2;grid-row:1;font-size:18px;line-height:1.3;margin:0;font-weight:600}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header>small{grid-column:2;grid-row:2;font-size:10px;line-height:1.4;color:var(--export-muted)}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-body{gap:12px;padding:12px 16px;color:var(--export-ink)}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-cover{min-height:124px;padding:12px 16px}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-cover h2{font-size:22px;font-weight:600}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-card{background:var(--export-card);border-color:var(--export-line);padding:16px;margin:0}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-card h2{font-size:15px;margin:0 0 10px;font-weight:600}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-row{padding:10px 0;font-size:13px}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-row strong{font-weight:600}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions h2{grid-column:1/-1;margin:0}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-template-field{grid-column:1/-1;display:grid;gap:4px;min-width:0;font-size:12px}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-template-field[hidden]{display:none}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-template-field :is(input,select){min-width:0;width:100%;box-sizing:border-box;min-height:44px;padding:6px 8px;border:1px solid var(--export-line);border-radius:10px;background:var(--export-card);color:var(--export-ink);font:inherit}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-template-field :is(input,select):focus-visible{outline:3px solid #078cff;outline-offset:2px}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions button{display:flex;gap:7px;align-items:center;justify-content:center;min-width:0;min-height:44px;width:100%;margin:0;padding:10px 8px;border:1px solid var(--export-line);border-radius:13px;background:var(--export-card);color:#176cc5;font:500 12px/1.4 Rubik,Arial,sans-serif}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions button:disabled{opacity:.65;cursor:default}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-body>p{font-size:11px;line-height:1.5;margin:0;color:var(--export-muted)}
+
+html[data-theme=dark] .v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions button{color:#90c9ff}
+
+/* Night V2 G02: presentation-only header controls retain their existing owner/listeners. */
+body#v121-trip #plan .v121-plan-native .v121-plan-heading>.v121-plan-back{--v121-plan-radius:50%;--v121-plan-min:44px;--v121-plan-padding:0;--v121-plan-size:18px;width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border-radius:50%;display:grid;place-items:center;flex-shrink:0}
+body#v121-trip #plan .v121-plan-native .v121-plan-menu>summary{width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;display:grid;place-items:center;font-size:18px;line-height:1}
+body#v121-trip #plan .v121-plan-native .v121-plan-menu>summary:focus-visible{outline:3px solid #087fff;outline-offset:3px}
+body#v121-trip .v121-activity-page[data-wave-screen] .v121-activity-header>.v121-round{width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border-radius:50%;display:grid;place-items:center;font-size:18px}
+
+/* Night V2: Screen07 arrow surface remains legible in dark theme; no owner/state change. */
+body#v121-trip #plan .v121-plan-native .v121-plan-arrow{display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:50%;line-height:1}
+html[data-theme="dark"] body#v121-trip #plan .v121-plan-native .v121-plan-arrow{background:#294e74}
+html[data-theme="dark"] body#v121-trip #plan .v121-plan-native .v121-plan-heading small{color:#183d60!important;-webkit-text-fill-color:#183d60!important}
+
+html[data-theme="dark"] body#v121-trip #plan .v121-plan-native .v121-plan-timing{color:#8cc1f8}
+
+/* Screen 66 writes an inline background only when an authorized activity photo exists. */
+body#v121-trip .v121-activity-page[data-wave-screen="66"] .v121-calendar-body>.v121-activity-card[style*="background-image"]{color:#fff}
+body#v121-trip .v121-activity-page[data-wave-screen="66"] .v121-calendar-body>.v121-activity-card[style*="background-image"]> :is(strong,p){color:inherit;-webkit-text-fill-color:currentColor}
+
+/* Activity details, editor and trip calendar share the heading layout. */
+.v121-activity-page:is([data-wave-screen="26"],[data-wave-screen="27"],[data-wave-screen="44"],[data-wave-screen="45"],[data-wave-screen="66"]) .v121-activity-header {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 44px;
+  align-content:start;
+  row-gap:2px;
+  padding:8px 12px 12px;
+}
+.v121-activity-page:is([data-wave-screen="26"],[data-wave-screen="27"],[data-wave-screen="44"],[data-wave-screen="45"],[data-wave-screen="66"]) .v121-activity-header > .v121-round {
+  grid-column:2;
+  margin:0;
+  float:none;
+}
+.v121-activity-page:is([data-wave-screen="26"],[data-wave-screen="27"],[data-wave-screen="44"],[data-wave-screen="45"],[data-wave-screen="66"]) .v121-activity-header > :is(small,h1) {
+  grid-column:1/-1;
+  margin:0 6px;
+  overflow-wrap:anywhere;
+}
+
+.v121-activity-trip-controls {
+  grid-row:1;
+  grid-column:1;
+  justify-self:start;
+  display:flex;
+  direction:ltr;
+  align-items:center;
+  gap:12px;
+}
+html[data-theme] body#v121-trip .v121-activity-trip-controls > button:not([hidden]) {
+  display:grid;
+  place-items:center;
+  position:relative;
+  inset:auto;
+  width:44px;
+  height:44px;
+  min-width:44px;
+  min-height:44px;
+  margin:0;
+  padding:0;
+  border-radius:50%;
+  --tm-core-radius-md:50%;
+  --tm-core-control-h:44px;
+}
+html[data-theme] body#v121-trip .v121-activity-trip-controls > [data-trip-profile-avatar]:not([hidden]) {
+  background:#177ce2;
+  color:#fff;
+}
+body#v121-trip:has(.v121-activity-trip-controls) > :is(.trip-notification-panel,.pf40) {z-index:1401}
+
+/* R212 L7: Screen66 Save/Cancel share approved full-width centered typography. */
+.v121-activity-page[data-wave-screen="66"] .v121-activity-form>:is(button[type="submit"],button.v121-activity-cancel){grid-column:1/-1;display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin:0;padding:10px 12px;font:600 14px/1.5 Rubik,Arial,sans-serif;text-align:center}
+
+/* R212 G1: Plan07 canonical header only; preserve all Activity/Calendar presenters. */
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-heading{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;grid-template-rows:44px auto;gap:8px 10px;height:124px;min-height:124px;align-items:start}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-back{grid-column:1;grid-row:1;width:44px;min-width:44px;height:44px;min-height:44px}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-title{grid-column:1/-1;grid-row:2;min-width:0}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-title h1{margin:0;font-size:27px;line-height:1.15}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-title small{font-size:11px;line-height:1.3}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-menu{grid-column:3;grid-row:1;min-width:0;justify-self:end}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-menu summary{width:44px;height:44px;min-height:44px;display:grid;place-items:center;line-height:1}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-menu[open]{position:absolute;inset-inline-end:16px;inset-block-start:12px;width:160px;min-width:160px;z-index:20}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-menu[open] summary{margin-inline-start:auto}
+body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-trip-controls{grid-column:2;grid-row:1;display:flex;justify-self:end;align-items:center;direction:ltr;gap:8px;min-height:44px}
+html[data-theme] body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-trip-controls>button:not([hidden]){display:grid;place-items:center;position:relative;inset:auto;flex:0 0 44px;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;padding:0;border:2px solid #fff;border-radius:50%;background:#f4f9ff;color:#23486a;box-shadow:none;--tm-core-radius-md:50%;--tm-core-control-h:44px}
+html[data-theme] body#v121-trip .v121-plan-native[data-wave-screen="07"] .v121-plan-trip-controls [data-trip-profile-avatar-image]{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background-color:#177ce2;background-size:cover;background-position:center;color:#fff;-webkit-text-fill-color:#fff}
+
+/* Export45 has its own compact header; reserve separate rows below canonical controls. */
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header{min-height:118px;row-gap:8px}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header>.v121-round{grid-row:1}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header>h1{grid-row:2;grid-column:1/-1}
+.v121-activity-page[data-wave-screen="45"] .v121-activity-header>small{grid-row:3;grid-column:1/-1}
+
+/* Screen 27 editor typography stays consistent across native fields and actions. */
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form {
+  container: activity-editor / inline-size;
+  min-inline-size: 0;
+  font:400 14px/1.45 Rubik,Arial,sans-serif;
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form > label {
+  font:500 12px/1.4 Rubik,Arial,sans-serif;
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form :is(input,select,textarea) {
+  font:400 14px/1.45 Rubik,Arial,sans-serif;
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form button {
+  font:600 14px/1.4 Rubik,Arial,sans-serif;
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-schedule-modes button {
+  min-inline-size:44px;
+  min-block-size:44px;
+}
+
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form-heading {
+  grid-column: 1 / -1;
+  margin: 0 0 4px;
+  font: 600 16px/1.5 Rubik, Arial, sans-serif;
+}
+@media (max-width: 600px) {
+  body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form > label {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Keep the two clock fields on one line only when their actual container fits them. */
+@container activity-editor (min-width: 19rem) {
+  body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-form > :is([data-field="date"],[data-field="time"]) {
+    grid-column: auto;
+    min-inline-size: 0;
+  }
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-field :is(input,select) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 44px;
+}
+body#v121-trip .v121-activity-page[data-wave-screen="27"] :is(input,select,summary,button):focus-visible {
+  outline: 3px solid #0769bb;
+  outline-offset: 2px;
+}
+html[data-theme="dark"] body#v121-trip .v121-activity-page[data-wave-screen="27"] .v121-activity-field i {
+  color: #91ceff;
+}
+html[data-theme="dark"] body#v121-trip .v121-activity-page[data-wave-screen="27"] :is(input,select,summary,button):focus-visible {
+  outline-color: #91ceff;
+}
+body#v121-trip .v121-plan-day-mode{min-height:44px;margin:4px 12px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+body#v121-trip .v121-plan-day-mode label{display:flex;align-items:center;gap:8px}
+body#v121-trip .v121-plan-day-mode select{min-height:44px;font:inherit;border-radius:10px;padding-inline:8px;color:inherit;background:transparent;border:1px solid currentColor}
+body#v121-trip .v121-plan-day-panel>summary{display:list-item;min-height:44px;align-content:center;margin:0 12px;cursor:pointer;border-radius:8px;padding-inline:6px}
+body#v121-trip .v121-plan-day-mode select:focus-visible,body#v121-trip .v121-plan-day-panel>summary:focus-visible{outline:3px solid #087fff;outline-offset:2px}
+
+body#v121-trip .v121-day-intelligence {
+ margin:8px 12px 12px;
+ border:1px solid currentColor;
+ border-radius:14px;
+}
+.v121-day-summary-content {
+ display:grid;
+ min-inline-size:0;
+ gap:10px;
+ padding:4px 14px 14px;
+ overflow-wrap:anywhere;
+}
+.v121-day-summary-content :is(h2,p,ul,dl){margin:0}
+.v121-day-summary-content h2{font-size:1.15rem}
+.v121-day-summary-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.v121-day-summary-content dd{margin:0;font-weight:700}
+.v121-day-summary-counts>div{border-block-start:1px solid currentColor;padding-block:6px}
+.v121-day-summary-next,.v121-day-summary-conflicts,.v121-day-summary-finance{display:grid;gap:5px}
+.v121-day-summary-agenda{list-style:none;padding:0;display:grid;gap:4px;max-block-size:13rem;overflow:auto}
+.v121-day-summary-content button {
+ font:inherit;color:inherit;background:transparent;text-align:start;
+ border:1px solid currentColor;border-radius:8px;
+ padding:5px 8px;min-block-size:44px;inline-size:100%;
+}
+.v121-day-summary-content button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.v121-day-summary-content :is([data-plan-day-field=daily-total],[data-plan-day-field=remaining]) {
+ font-weight:700;display:inline-block;margin-inline-start:.5em
+}
+.v121-day-summary-pair{display:grid;gap:5px}
+.v121-day-summary-categories>div{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 14px}
+
+body#v121-trip .v121-plan-native .v121-plan-actions button[hidden] {
+  display: none;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin] {
+  justify-self: start;
+  min-height: 44px;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin][aria-pressed="true"] {
+  text-decoration: underline;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions[data-plan-next-pinned] {
+  position: sticky;
+  inset-block-start: var(--safe-area-inset-top, 0px);
+  z-index: 2;
+  background: #f1f8ff;
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-actions[data-plan-next-pinned] {
+  background: #122237;
+}

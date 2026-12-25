@@ -59,25 +59,29 @@ test('read state is written only through the monotonic RPC', () => {
 });
 
 test('realtime is an INSERT signal fenced by owner and auth generation', () => {
-  assert.match(cloud, /table: 'trip_change_events'/);
-  assert.match(cloud, /event: 'INSERT'/);
-  assert.match(cloud, /subscriberGeneration !== authGeneration/);
-  assert.match(cloud, /String\(payload\.new\.trip_owner_id \|\| ''\) !== String\(ownerId\)/);
-  assert.match(source, /mergeEvent\(event\)/);
-  assert.match(source, /refresh\(true\)/);
+  const subscriber=cloud.slice(cloud.indexOf('  async function subscribeToTripChangeEvents('),cloud.indexOf('  function invalidateSharedProjection('));
+  assert.match(subscriber,/authGeneration === generation && grant\.valid\(\)/);
+  assert.match(subscriber,/channel\.on\('postgres_changes',\{event:'\*',schema:'public',table:'wp_a_itinerary_signals',filter:'trip_id=eq\.' \+ id\}/);
+  assert.match(subscriber,/payload\.new\?\.owner_id === ownerId && payload\.new\.trip_id === id\) catchUp\(\)/);
+  assert.match(subscriber,/client\.from\('trip_change_events'\)[\s\S]*?\.eq\('trip_owner_id',ownerId\)\.eq\('trip_id',id\)/);
+  assert.match(subscriber,/row\.trip_owner_id !== ownerId \|\| row\.trip_id !== id[\s\S]*?lose\(\); return;[\s\S]*?callback\(row\)/);
+  assert.match(source,/function refreshFromSignal\(\)[\s\S]*?if \(!current\(\) \|\| !state\.unsubscribe\) return;[\s\S]*?refresh\(true\)/);
 });
 
 test('offline catch-up and account lifecycle are explicit', () => {
   assert.match(source, /navigator\.onLine === false/);
-  assert.match(source, /addEventListener\('online'/);
-  assert.match(source, /travelmate:sync-restored/);
+  assert.match(source, /addEventListener\('online', function \(\) \{\s*if \(!state\.activated \|\| !state\.session\) return;\s*refreshAndSubscribe\(true\)/);
+  assert.match(source, /addEventListener\('travelmate:sync-restored', function \(\) \{ if \(state\.session\) refreshAndSubscribe\(true\)/);
   assert.match(source, /cloud\.onAuthChange/);
-  assert.match(source, /state\.accountToken \+= 1/);
-  assert.match(source, /await stopRealtime\(\)/);
+  assert.match(source, /function retirePresentation\(\) \{\s*state\.accountToken \+= 1;[\s\S]*?stopRealtime\(\);\s*clearNotificationData\(\);/);
+  assert.match(source, /function stopRealtime\(\)[\s\S]*?state\.unsubscribe = null;[\s\S]*?unsubscribe\(\)/);
 });
 
 test('refresh errors fail closed and clear memory-backed event data', () => {
-  assert.match(source, /state\.events = \[\];[\s\S]*state\.members = \[\];[\s\S]*state\.lastReadId = 0;[\s\S]*setLaunchersVisible\(false\);[\s\S]*await stopRealtime\(\)/);
+  const refresh=source.slice(source.indexOf('  async function refresh('),source.indexOf('  function stopRealtime('));
+  assert.match(refresh, /catch \(error\) \{\s*if \(token !== state\.accountToken \|\| identity !== contextIdentity\(\)\) return;[\s\S]*?retirePresentation\(\);/);
+  assert.match(source, /function retirePresentation\(\)[\s\S]*?stopRealtime\(\);\s*clearNotificationData\(\);/);
+  assert.match(source, /function clearNotificationData\(\) \{\s*state\.events = \[\]; state\.members = \[\]; state\.lastReadId = 0;\s*closePanel\(false\); setLaunchersVisible\(false\);/);
 });
 
 test('notification UI is accessible and does not request push permissions', () => {

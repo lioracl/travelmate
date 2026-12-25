@@ -184,25 +184,32 @@ function categoryToInterests(value){
   return result;
 }
 
-function ownedTrip(trip,authenticatedUserId){
-  var ownerId=clean(trip&&trip.ownerId,120);
-  return Boolean(ownerId&&clean(authenticatedUserId,120)===ownerId&&!trip.deletedAt&&!trip.deletePending);
+function ownedTripId(trip,authenticatedUserId){
+  if(!trip||(typeof trip.id!=='string'&&!Number.isSafeInteger(trip.id))||typeof trip.ownerId!=='string'||typeof authenticatedUserId!=='string')return '';
+  var id=clean(trip.id),owner=clean(trip.ownerId),actor=clean(authenticatedUserId);
+  // Evidence stores at most 120 characters. Do not merge identities by truncating them.
+  return id&&id.length<=120&&owner&&owner.length<=120&&owner===actor?id:'';
 }
 
-function completedCategoryEvidence(trip,authenticatedUserId){
-  if(!ownedTrip(trip,authenticatedUserId))return [];
+function retiredTrip(trip){
+  return Boolean(trip.deleted===true||trip.deletedAt||trip.deleted_at||trip.deletePending);
+}
+
+function completedCategoryEvidence(trip,tripId,authenticatedUserId){
   var records=[];
   ['activities','savedPlaces','places'].forEach(function(key){
     (Array.isArray(trip[key])?trip[key]:[]).forEach(function(item){
-      if(!item||item.done!==true||!item.id)return;
+      if(!item||item.done!==true||(typeof item.id!=='string'&&!Number.isSafeInteger(item.id)))return;
+      var eventRef=clean(item.id);
+      if(!eventRef||eventRef.length>160)return;
       var interests=categoryToInterests(item.category);
       interests.forEach(function(preferenceKey){
         var evidence=createOwnedEvidence({
-          id:clean(trip.id,120)+':'+clean(item.id,120)+':'+preferenceKey,
+          id:tripId+':'+eventRef.slice(0,120)+':'+preferenceKey,
           sourceOwnerId:authenticatedUserId,
-          sourceTripId:clean(trip.id,120),
+          sourceTripId:tripId,
           eventKind:key==='activities'?'completed_activity':'completed_place',
-          eventRef:clean(item.id,160)
+          eventRef:eventRef
         },authenticatedUserId);
         if(evidence)records.push({preferenceKey:preferenceKey,evidence:evidence});
       });
@@ -213,19 +220,45 @@ function completedCategoryEvidence(trip,authenticatedUserId){
 
 function buildCrossTripSuggestions(trips,authenticatedUserId){
   var list=Array.isArray(trips)?trips:[];
-  var owned=list.filter(function(trip){return ownedTrip(trip,authenticatedUserId);});
-  if(owned.length<2)return [];
-  var byPreference=Object.create(null);
-  owned.forEach(function(trip){
-    var seenInTrip=Object.create(null);
-    completedCategoryEvidence(trip,authenticatedUserId).forEach(function(item){
-      if(seenInTrip[item.preferenceKey])return;
-      seenInTrip[item.preferenceKey]=true;
-      (byPreference[item.preferenceKey]||(byPreference[item.preferenceKey]={tripIds:Object.create(null),evidence:[]})).tripIds[String(trip.id)]=true;
-      byPreference[item.preferenceKey].evidence.push(item.evidence);
+  var tripsById=new Map();
+  list.forEach(function(trip){
+    var id=ownedTripId(trip,authenticatedUserId);
+    if(!id)return;
+    var group=tripsById.get(id);
+    if(!group){
+      group={retired:false,conflict:false,signature:null,records:null};
+      tripsById.set(id,group);
+    }
+    if(retiredTrip(trip)){group.retired=true;return;}
+    var onePerInterest=new Map();
+    completedCategoryEvidence(trip,id,authenticatedUserId).forEach(function(item){
+      if(!onePerInterest.has(item.preferenceKey))onePerInterest.set(item.preferenceKey,item);
+    });
+    var signature=JSON.stringify(Array.from(onePerInterest.keys()).sort().map(function(key){
+      var evidence=onePerInterest.get(key).evidence;
+      return [key,evidence.eventKind,evidence.eventRef];
+    }));
+    if(group.signature===null){
+      group.signature=signature;
+      group.records=onePerInterest;
+    }else if(group.signature!==signature){
+      group.conflict=true;
+    }
+  });
+  var byPreference=Object.create(null),totalTrips=0;
+  tripsById.forEach(function(group,id){
+    if(group.retired)return;
+    totalTrips++;
+    // Conflicting copies count once for coverage, with no evidence from that trip.
+    if(group.conflict)return;
+    group.records.forEach(function(item){
+      var bucket=byPreference[item.preferenceKey]||
+        (byPreference[item.preferenceKey]={tripIds:Object.create(null),evidence:[]});
+      bucket.tripIds[id]=true;
+      bucket.evidence.push(item.evidence);
     });
   });
-  var totalTrips=owned.length;
+  if(totalTrips<2)return [];
   return Object.keys(byPreference).map(function(preferenceKey){
     var bucket=byPreference[preferenceKey];
     var tripIds=Object.keys(bucket.tripIds);

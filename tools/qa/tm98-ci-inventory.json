@@ -1,0 +1,1527 @@
+[
+  {
+    "id": "0143f6ec346154f1a59d-134e2e4bc8f8ca42f421",
+    "file": "account-lifecycle.spec.js",
+    "title": "Mate discards success and rejection from A while B can send immediately"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-151381b121af9860bf26",
+    "file": "account-lifecycle.spec.js",
+    "title": "receipt scan completion from A cannot fill the next account form"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-2d76d78a9acb18ebf075",
+    "file": "account-lifecycle.spec.js",
+    "title": "pending recommendation and cached recommendation cannot cross accounts"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-68cd39fddfb7c04ab4b4",
+    "file": "account-lifecycle.spec.js",
+    "title": "a pending Mate continuation is rejected after account switch"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-80945ae645fdb63da246",
+    "file": "account-lifecycle.spec.js",
+    "title": "Budget, Memories and canonical empty values replace the previous account"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-88ab8b73c08d24bb6067",
+    "file": "account-lifecycle.spec.js",
+    "title": "the complete custom trip page reloads for B and exits on sign-out"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-c91fa7f0e109c04ab5af",
+    "file": "account-lifecycle.spec.js",
+    "title": "sign out and sign in through the Cloud API expose only account B state"
+  },
+  {
+    "id": "0143f6ec346154f1a59d-fdea6c0169e4cc38bf62",
+    "file": "account-lifecycle.spec.js",
+    "title": "pending memory upload cannot write into the next account trip"
+  },
+  {
+    "id": "158310f009b0c9599f4b-062acc2379348f751eb0",
+    "file": "mate-voice.spec.js",
+    "title": "voice explicit controls and RTL layout 430 dark"
+  },
+  {
+    "id": "158310f009b0c9599f4b-12abe1f539688a8bc3ad",
+    "file": "mate-voice.spec.js",
+    "title": "permission denial and offline preserve typed draft and explicit retry"
+  },
+  {
+    "id": "158310f009b0c9599f4b-366f5e4624f3eefc1f85",
+    "file": "mate-voice.spec.js",
+    "title": "settings persist styles and voice per account 360 light"
+  },
+  {
+    "id": "158310f009b0c9599f4b-3cb2befd20ea0fcddd6a",
+    "file": "mate-voice.spec.js",
+    "title": "voice explicit controls and RTL layout 360 dark"
+  },
+  {
+    "id": "158310f009b0c9599f4b-3d1693feb55fbdd61015",
+    "file": "mate-voice.spec.js",
+    "title": "settings persist styles and voice per account 390 dark"
+  },
+  {
+    "id": "158310f009b0c9599f4b-966636a92e3ef316400f",
+    "file": "mate-voice.spec.js",
+    "title": "settings persist styles and voice per account 360 dark"
+  },
+  {
+    "id": "158310f009b0c9599f4b-b51c30063a59ca63e4f0",
+    "file": "mate-voice.spec.js",
+    "title": "voice explicit controls and RTL layout 390 dark"
+  },
+  {
+    "id": "158310f009b0c9599f4b-c5ba68aef3b94d84dda2",
+    "file": "mate-voice.spec.js",
+    "title": "voice explicit controls and RTL layout 390 light"
+  },
+  {
+    "id": "158310f009b0c9599f4b-c791b8df82883675637a",
+    "file": "mate-voice.spec.js",
+    "title": "settings persist styles and voice per account 390 light"
+  },
+  {
+    "id": "158310f009b0c9599f4b-c992b3e14ccf6f688292",
+    "file": "mate-voice.spec.js",
+    "title": "voice explicit controls and RTL layout 430 light"
+  },
+  {
+    "id": "158310f009b0c9599f4b-cbd93baee464ee450588",
+    "file": "mate-voice.spec.js",
+    "title": "unsupported browser keeps the text composer available and announces fallback"
+  },
+  {
+    "id": "158310f009b0c9599f4b-df2ae7c83a4441d066da",
+    "file": "mate-voice.spec.js",
+    "title": "settings persist styles and voice per account 430 dark"
+  },
+  {
+    "id": "158310f009b0c9599f4b-e3f0daaf409e090de876",
+    "file": "mate-voice.spec.js",
+    "title": "settings persist styles and voice per account 430 light"
+  },
+  {
+    "id": "158310f009b0c9599f4b-f33c1f9ec9fbc11dced5",
+    "file": "mate-voice.spec.js",
+    "title": "voice explicit controls and RTL layout 360 light"
+  },
+  {
+    "id": "1971ec521466e61210d8-2013a16e6cbe6951433f",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 1440 dark"
+  },
+  {
+    "id": "1971ec521466e61210d8-58c5de365f71e209dea3",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 430 light"
+  },
+  {
+    "id": "1971ec521466e61210d8-8f7ce1603fb3f16ef28e",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 768 dark"
+  },
+  {
+    "id": "1971ec521466e61210d8-9710fff20304bfea427a",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 430 dark"
+  },
+  {
+    "id": "1971ec521466e61210d8-b6fd5f99e66b8e8c59ef",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 390 dark"
+  },
+  {
+    "id": "1971ec521466e61210d8-ba65c06ae660ebd2fa60",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 390 light"
+  },
+  {
+    "id": "1971ec521466e61210d8-d08c42724839c5a2cf8b",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 1440 light"
+  },
+  {
+    "id": "1971ec521466e61210d8-f66806a96891509ee172",
+    "file": "release-widget-surfaces.spec.js",
+    "title": "release Weather and notification offline boundary 768 light"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-07d78dce73f6bb3d9a1b",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 390 light"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-370aa3be3b0a22aa65e6",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 390 dark"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-448881380b718361645c",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 768 dark"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-77934df614b8c2a2ecc2",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 430 light"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-aa98da64d754fbf78bf6",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 1440 dark"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-c379bbf28f1f4d249464",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 1440 light"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-f719f6a00ff716d1ae8e",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 430 dark"
+  },
+  {
+    "id": "25e206e8390bdfb9d9bd-feff41e9b10f7c95cd43",
+    "file": "new-trip-release.spec.js",
+    "title": "New Trip theme and dialog accessibility 768 light"
+  },
+  {
+    "id": "369575f5191b36dd9ef9-18140b534e82f6aac548",
+    "file": "smart-trip-soft-time.spec.js",
+    "title": "430 RTL light canonical Smart context stays advisory through Places navigation"
+  },
+  {
+    "id": "369575f5191b36dd9ef9-18aeba2df502b32c74d6",
+    "file": "smart-trip-soft-time.spec.js",
+    "title": "360 RTL dark canonical Smart context stays advisory through Places navigation"
+  },
+  {
+    "id": "369575f5191b36dd9ef9-209ce7955eff11fa36ac",
+    "file": "smart-trip-soft-time.spec.js",
+    "title": "430 RTL dark canonical Smart context stays advisory through Places navigation"
+  },
+  {
+    "id": "369575f5191b36dd9ef9-345181ff4ffe6ec56424",
+    "file": "smart-trip-soft-time.spec.js",
+    "title": "390 RTL light canonical Smart context stays advisory through Places navigation"
+  },
+  {
+    "id": "369575f5191b36dd9ef9-a14f8dd01302e3b8da9f",
+    "file": "smart-trip-soft-time.spec.js",
+    "title": "390 RTL dark canonical Smart context stays advisory through Places navigation"
+  },
+  {
+    "id": "369575f5191b36dd9ef9-c45c626cef9e55813c8d",
+    "file": "smart-trip-soft-time.spec.js",
+    "title": "360 RTL light canonical Smart context stays advisory through Places navigation"
+  },
+  {
+    "id": "3db953c794829845dd45-2cd5fe3a35deede8a8e9",
+    "file": "android-native-voice.spec.js",
+    "title": "Android mocked provider and mobile recovery 390 dark"
+  },
+  {
+    "id": "3db953c794829845dd45-4d31acff353d8fddf584",
+    "file": "android-native-voice.spec.js",
+    "title": "Android mocked provider and mobile recovery 360 dark"
+  },
+  {
+    "id": "3db953c794829845dd45-5dd3e47efb232db52059",
+    "file": "android-native-voice.spec.js",
+    "title": "Android mocked provider and mobile recovery 390 light"
+  },
+  {
+    "id": "3db953c794829845dd45-9c03518d95ef24a19620",
+    "file": "android-native-voice.spec.js",
+    "title": "Android mocked provider and mobile recovery 430 dark"
+  },
+  {
+    "id": "3db953c794829845dd45-b6c7165d7325ee647b89",
+    "file": "android-native-voice.spec.js",
+    "title": "Android mocked provider and mobile recovery 360 light"
+  },
+  {
+    "id": "3db953c794829845dd45-f1c679770436daf889ef",
+    "file": "android-native-voice.spec.js",
+    "title": "Android mocked provider and mobile recovery 430 light"
+  },
+  {
+    "id": "3ea186682eae6b5a60c3-17b28c6687fddd120089",
+    "file": "core-flows.spec.js",
+    "title": "Budget supports unlimited mode and a local expense lifecycle"
+  },
+  {
+    "id": "3ea186682eae6b5a60c3-206f204b2ed465c7939a",
+    "file": "core-flows.spec.js",
+    "title": "Settings persists display mode and accent choice"
+  },
+  {
+    "id": "3ea186682eae6b5a60c3-22736766e008e21cedb6",
+    "file": "core-flows.spec.js",
+    "title": "Settings persists display mode and accent choice"
+  },
+  {
+    "id": "3ea186682eae6b5a60c3-26020643613ef421a1aa",
+    "file": "core-flows.spec.js",
+    "title": "Documents loads its vault shell and category filtering without authentication"
+  },
+  {
+    "id": "3ea186682eae6b5a60c3-9507ae1d357c0ec17df5",
+    "file": "core-flows.spec.js",
+    "title": "Budget supports unlimited mode and a local expense lifecycle"
+  },
+  {
+    "id": "3ea186682eae6b5a60c3-ec58a06d63f4ffbd2e9b",
+    "file": "core-flows.spec.js",
+    "title": "Documents loads its vault shell and category filtering without authentication"
+  },
+  {
+    "id": "43c68b12e366343731c7-0d82c85b0881a0efcbeb",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save uses dated cached rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-27c567ca36a78d8df210",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save preserves budget without a rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-4fa803727ad48261f316",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save uses dated cached rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-5e593c519c0f0da87d49",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save uses dated cached rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-62b4cfbe6aefef2f2d54",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "All Trips date editing opens, restores focus and persists dates"
+  },
+  {
+    "id": "43c68b12e366343731c7-6fe958c5f38e6a0bfe37",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save preserves budget without a rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-70281d7dc080a904e2d9",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save uses dated cached rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-7c55835c9b7dc7be9a6f",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "All Trips date editing opens, restores focus and persists dates"
+  },
+  {
+    "id": "43c68b12e366343731c7-93155cdafaca0db345ce",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save preserves budget without a rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-9769f981c957d594cfa7",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save preserves budget without a rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-97de6151efa636f6daef",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "All Trips date editing opens, restores focus and persists dates"
+  },
+  {
+    "id": "43c68b12e366343731c7-b52e4567112973afb986",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "All Trips date editing opens, restores focus and persists dates"
+  },
+  {
+    "id": "43c68b12e366343731c7-bd13f4187b0fff5695e8",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "All Trips date editing opens, restores focus and persists dates"
+  },
+  {
+    "id": "43c68b12e366343731c7-bee29f0aae03313914e6",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save preserves budget without a rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-c10cb352edf3f15f75f9",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "All Trips date editing opens, restores focus and persists dates"
+  },
+  {
+    "id": "43c68b12e366343731c7-d1383a3363a79ef2d0e6",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save uses dated cached rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-ef88d55fad0b602f404b",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save preserves budget without a rate"
+  },
+  {
+    "id": "43c68b12e366343731c7-fe92351796ef2e424b72",
+    "file": "task2-p1-regressions.spec.js",
+    "title": "JPY budget save uses dated cached rate"
+  },
+  {
+    "id": "4b45cd7cba095c1f74ce-556180e9358efccf675d",
+    "file": "smart-trip-alternatives.spec.js",
+    "title": "real Smart Trip alternative stays preview-only until confirm and apply, then supports undo"
+  },
+  {
+    "id": "5527ea71de32c69f64d0-6a1091806bcbe4e3756f",
+    "file": "pwa-update-lifecycle.spec.js",
+    "title": "future deployment moves A to B by consent; keeps data and works offline"
+  },
+  {
+    "id": "5527ea71de32c69f64d0-b62e1c9c462eae085918",
+    "file": "pwa-update-lifecycle.spec.js",
+    "title": "actual Preview migration moves A to B by consent; keeps data and works offline"
+  },
+  {
+    "id": "60dedf3f6c08fddfed71-4140fe5522151dec442c",
+    "file": "back-navigation.spec.js",
+    "title": "direct non-Overview entry backs into Overview and cannot leave without the explicit top exit"
+  },
+  {
+    "id": "60dedf3f6c08fddfed71-f20d09472742312ea40a",
+    "file": "back-navigation.spec.js",
+    "title": "Android/browser Back closes Weather, returns sections to Overview, and protects Overview"
+  },
+  {
+    "id": "7228cd887ab04e1865de-1ad189dc624ef27b4e5e",
+    "file": "plan-integration.spec.js",
+    "title": "Saved Places has a complete save-to-Plan lifecycle"
+  },
+  {
+    "id": "7228cd887ab04e1865de-1ade7cbde2e1bb026c3a",
+    "file": "plan-integration.spec.js",
+    "title": "Plan compact days and activity details"
+  },
+  {
+    "id": "7228cd887ab04e1865de-22b2a0bb801253e84280",
+    "file": "plan-integration.spec.js",
+    "title": "Saved Places has a complete save-to-Plan lifecycle"
+  },
+  {
+    "id": "7228cd887ab04e1865de-3c0f2782f2169f4a058b",
+    "file": "plan-integration.spec.js",
+    "title": "Saved Places has a complete save-to-Plan lifecycle"
+  },
+  {
+    "id": "7228cd887ab04e1865de-5fdf95a3096ead6fb7db",
+    "file": "plan-integration.spec.js",
+    "title": "Overview Today card is compact and reversible"
+  },
+  {
+    "id": "7228cd887ab04e1865de-7b513f37b671821a974e",
+    "file": "plan-integration.spec.js",
+    "title": "Overview Today card is compact and reversible"
+  },
+  {
+    "id": "7228cd887ab04e1865de-b62a0adc3fb1a5230464",
+    "file": "plan-integration.spec.js",
+    "title": "Overview Today card is compact and reversible"
+  },
+  {
+    "id": "7228cd887ab04e1865de-cd4c182f465cae479be9",
+    "file": "plan-integration.spec.js",
+    "title": "Overview Today card is compact and reversible"
+  },
+  {
+    "id": "7228cd887ab04e1865de-d5c98d5b7bf44df52f08",
+    "file": "plan-integration.spec.js",
+    "title": "Plan compact days and activity details"
+  },
+  {
+    "id": "7228cd887ab04e1865de-da73f81aabce494dfcb5",
+    "file": "plan-integration.spec.js",
+    "title": "Plan compact days and activity details"
+  },
+  {
+    "id": "7228cd887ab04e1865de-e01b23080f74ff1a7573",
+    "file": "plan-integration.spec.js",
+    "title": "Saved Places has a complete save-to-Plan lifecycle"
+  },
+  {
+    "id": "7228cd887ab04e1865de-e3e26ea784c360e8d0a2",
+    "file": "plan-integration.spec.js",
+    "title": "Plan compact days and activity details"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-0a0b2a31a0993fff93d4",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled currency provider failure uses labelled stale cache"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-0ce12a28a9fadbc3ffef",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled SDK-load failure keeps local Settings usable without unhandled rejection"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-134acb770ed40edd1ac7",
+    "file": "recovery-flows.spec.js",
+    "title": "Plan next banner, pin, existing details, past-day reopening and no-next"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-1ca0d2f822f0924f01df",
+    "file": "recovery-flows.spec.js",
+    "title": "Budget quick expense, converter direction and persisted summary (deterministic rate cache)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-29027bf7c2be3ec8c6a8",
+    "file": "recovery-flows.spec.js",
+    "title": "Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-35854a546b4b0bf99a3e",
+    "file": "recovery-flows.spec.js",
+    "title": "Budget quick expense, converter direction and persisted summary (deterministic rate cache)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-38dd423b045f4afc23c1",
+    "file": "recovery-flows.spec.js",
+    "title": "Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-4859a2cb9d2801f1a20f",
+    "file": "recovery-flows.spec.js",
+    "title": "Consent denial makes no GPS call and secure-context failure remains actionable"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-48e9d20388c7c4ec707b",
+    "file": "recovery-flows.spec.js",
+    "title": "Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-497b4730cf4055cc84a3",
+    "file": "recovery-flows.spec.js",
+    "title": "Plan next banner, pin, existing details, past-day reopening and no-next"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-4f73f9e8e535f879a442",
+    "file": "recovery-flows.spec.js",
+    "title": "Plan next banner, pin, existing details, past-day reopening and no-next"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-573f44d2cc996840a71a",
+    "file": "recovery-flows.spec.js",
+    "title": "Budget quick expense, converter direction and persisted summary (deterministic rate cache)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-5a09b5ec4f4d77270c42",
+    "file": "recovery-flows.spec.js",
+    "title": "Plan next banner, pin, existing details, past-day reopening and no-next"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-61fa4a29e4b2b2f7f6b0",
+    "file": "recovery-flows.spec.js",
+    "title": "Unavailable rates keep raw expenses and mark summaries pending unlimited"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-6bcb043184bdd777f5db",
+    "file": "recovery-flows.spec.js",
+    "title": "Budget quick expense, converter direction and persisted summary (deterministic rate cache)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-784dde8e8a61fb459aff",
+    "file": "recovery-flows.spec.js",
+    "title": "Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-916be5b084283544d9e4",
+    "file": "recovery-flows.spec.js",
+    "title": "Budget quick expense, converter direction and persisted summary (deterministic rate cache)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-94038a3af02b3d3002df",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled GPS error 2 recovers controls without saving"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-955e7ba8b8832c80e8db",
+    "file": "recovery-flows.spec.js",
+    "title": "Budget quick expense, converter direction and persisted summary (deterministic rate cache)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-95965ebc7457272aa3cc",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled GPS error 3 recovers controls without saving"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-99904da78348503ced43",
+    "file": "recovery-flows.spec.js",
+    "title": "Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-b1095d0aa15ba5107146",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled empty and failed Overpass searches recover without saving"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-b77c7bde38c20d4b229a",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled manual-selection handler preserves a point when reverse geocoding fails"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-bf839f04226658d64a94",
+    "file": "recovery-flows.spec.js",
+    "title": "Unavailable rates keep raw expenses and mark summaries pending limited"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-c1a9a744aba3d74b6b6c",
+    "file": "recovery-flows.spec.js",
+    "title": "Plan next banner, pin, existing details, past-day reopening and no-next"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-d1e16b10af367382baca",
+    "file": "recovery-flows.spec.js",
+    "title": "Nearby explicit GPS to results, map/details, save and persisted return (deterministic mocks)"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-d1fd8d9cb757668eee48",
+    "file": "recovery-flows.spec.js",
+    "title": "Plan next banner, pin, existing details, past-day reopening and no-next"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-dc2265c9bccb6a41a518",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled currency provider failure shows unavailable and preserves identity conversion"
+  },
+  {
+    "id": "7fa0a0e40b887bee0db1-dfa92e67937caba6a7c8",
+    "file": "recovery-flows.spec.js",
+    "title": "Controlled GPS error 1 recovers controls without saving"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-00bc516d6d07d1ebd0df",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "missing foreign quote preserves canonical data; unlimited works offline"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-07b203bcdceab7b7d1e1",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "EUR identity offline uses keyboard submit and preserves RTL geometry"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-32afa14cf79841ea1f05",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "cached quote saves EUR with source/date and survives canonical reload"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-4a7712ee99532b17a9e6",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "EUR identity offline uses keyboard submit and preserves RTL geometry"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-4fcae5d1525f858553ac",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "cached quote saves EUR with source/date and survives canonical reload"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-56fc103f26d8acbca0ae",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "missing foreign quote preserves canonical data; unlimited works offline"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-57185a7791cc25034729",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "EUR identity offline uses keyboard submit and preserves RTL geometry"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-59b3eaa79d541e782c18",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "cached quote saves EUR with source/date and survives canonical reload"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-6223e5911e94e507772c",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "missing foreign quote preserves canonical data; unlimited works offline"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-6f2060b75c5949afd594",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "cached quote saves EUR with source/date and survives canonical reload"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-74f952f8beb9ce052580",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "missing foreign quote preserves canonical data; unlimited works offline"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-963fb21f5f5e9625dfb5",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "EUR identity offline uses keyboard submit and preserves RTL geometry"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-b730077511beb1d9071e",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "missing foreign quote preserves canonical data; unlimited works offline"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-b934188916c24e47ff69",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "EUR identity offline uses keyboard submit and preserves RTL geometry"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-bccee333135232283256",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "EUR identity offline uses keyboard submit and preserves RTL geometry"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-ceae63d8d0e7bc3fe0e1",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "cached quote saves EUR with source/date and survives canonical reload"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-d4a1ce2792d5a418d3a2",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "cached quote saves EUR with source/date and survives canonical reload"
+  },
+  {
+    "id": "8392d6cf5d4279c9f0e7-e10a1b28524c001dd03a",
+    "file": "budget-fx-save-guard.spec.js",
+    "title": "missing foreign quote preserves canonical data; unlimited works offline"
+  },
+  {
+    "id": "85597ac11465bd7475f8-0215b460ef8b69ef809e",
+    "file": "native-header-profile.spec.js",
+    "title": "native header avatar 430 dark"
+  },
+  {
+    "id": "85597ac11465bd7475f8-060c565c8e1c88be32b6",
+    "file": "native-header-profile.spec.js",
+    "title": "native header avatar 390 light"
+  },
+  {
+    "id": "85597ac11465bd7475f8-8eaede5ff510036eca87",
+    "file": "native-header-profile.spec.js",
+    "title": "native header avatar 360 dark"
+  },
+  {
+    "id": "85597ac11465bd7475f8-a98490d584eef6f1ca6d",
+    "file": "native-header-profile.spec.js",
+    "title": "native header avatar 430 light"
+  },
+  {
+    "id": "85597ac11465bd7475f8-ce05f36278d07b5282f8",
+    "file": "native-header-profile.spec.js",
+    "title": "native header avatar 360 light"
+  },
+  {
+    "id": "85597ac11465bd7475f8-f035be922eca9437ec05",
+    "file": "native-header-profile.spec.js",
+    "title": "native header avatar 390 dark"
+  },
+  {
+    "id": "9751653b7188640c71be-0e2f40afe8fdbccd8415",
+    "file": "profile-wizard.spec.js",
+    "title": "Profile 2.0 save, reload, cancel and reset 390 dark"
+  },
+  {
+    "id": "9751653b7188640c71be-0ec8b1e9f92d9cf059fd",
+    "file": "profile-wizard.spec.js",
+    "title": "account switch during upload never publishes a stale profile or updates successor preferences"
+  },
+  {
+    "id": "9751653b7188640c71be-3018b33f81532ccf9984",
+    "file": "profile-wizard.spec.js",
+    "title": "photo replacement rejects outstanding generations from the previous photo"
+  },
+  {
+    "id": "9751653b7188640c71be-3b924753d4a88ce2c80d",
+    "file": "profile-wizard.spec.js",
+    "title": "invalid images cannot advance without a valid existing photo"
+  },
+  {
+    "id": "9751653b7188640c71be-4f04519d3ea3c28ba065",
+    "file": "profile-wizard.spec.js",
+    "title": "Image fallback retains a bounded orientation-correct crop"
+  },
+  {
+    "id": "9751653b7188640c71be-6f6bbb2753319766d173",
+    "file": "profile-wizard.spec.js",
+    "title": "wizard real canvas, keyboard, preferences and offline at 430 light"
+  },
+  {
+    "id": "9751653b7188640c71be-75693e933b174e623fb1",
+    "file": "profile-wizard.spec.js",
+    "title": "Back preserves generations; changing crop invalidates and revokes them"
+  },
+  {
+    "id": "9751653b7188640c71be-75a748c1dc3e3baedb22",
+    "file": "profile-wizard.spec.js",
+    "title": "onboarding Step 2 shows six illustrated styles and requires an explicit keyboard choice"
+  },
+  {
+    "id": "9751653b7188640c71be-7c388f91ebfa620b5b52",
+    "file": "profile-wizard.spec.js",
+    "title": "Profile 2.0 save, reload, cancel and reset 390 light"
+  },
+  {
+    "id": "9751653b7188640c71be-7d914aff5274daa5cfe9",
+    "file": "profile-wizard.spec.js",
+    "title": "Profile 2.0 save, reload, cancel and reset 430 light"
+  },
+  {
+    "id": "9751653b7188640c71be-7f4d2db433406d366952",
+    "file": "profile-wizard.spec.js",
+    "title": "Profile 2.0 offline cached choices remain readable and cannot save"
+  },
+  {
+    "id": "9751653b7188640c71be-81d9606db0dee3d3d6db",
+    "file": "profile-wizard.spec.js",
+    "title": "all failed blocks continuation and retry-all produces real selectable results"
+  },
+  {
+    "id": "9751653b7188640c71be-8423cf87251d922dc900",
+    "file": "profile-wizard.spec.js",
+    "title": "onboarding Step 1 requires a photo and supports camera/gallery at 390 RTL"
+  },
+  {
+    "id": "9751653b7188640c71be-86ee24cc56975a4b1905",
+    "file": "profile-wizard.spec.js",
+    "title": "logout during asynchronous style generation releases URLs and cannot repaint a new session"
+  },
+  {
+    "id": "9751653b7188640c71be-88daeeb33359fb63f8cd",
+    "file": "profile-wizard.spec.js",
+    "title": "wizard real canvas, keyboard, preferences and offline at 390 dark"
+  },
+  {
+    "id": "9751653b7188640c71be-9530e79fddf8172a15e8",
+    "file": "profile-wizard.spec.js",
+    "title": "Profile 2.0 account switch fences pending save and successor has neutral preferences"
+  },
+  {
+    "id": "9751653b7188640c71be-b2808260ebe569a8688b",
+    "file": "profile-wizard.spec.js",
+    "title": "onboarding Step 3 retains all interest choices and preserves optional profile fields"
+  },
+  {
+    "id": "9751653b7188640c71be-b65a374f37fafa473673",
+    "file": "profile-wizard.spec.js",
+    "title": "partial success remains selectable; individual retry preserves other generated images"
+  },
+  {
+    "id": "9751653b7188640c71be-b78d695636fe631d927b",
+    "file": "profile-wizard.spec.js",
+    "title": "generation has two independent requests at most and close aborts stale results"
+  },
+  {
+    "id": "9751653b7188640c71be-bede3009b6cc53bb5856",
+    "file": "profile-wizard.spec.js",
+    "title": "wizard real canvas, keyboard, preferences and offline at 430 dark"
+  },
+  {
+    "id": "9751653b7188640c71be-cc363cf1e65210f700a8",
+    "file": "profile-wizard.spec.js",
+    "title": "account change cancels in-flight generation without painting successor account"
+  },
+  {
+    "id": "9751653b7188640c71be-ce47ef67ca56b5aa22ee",
+    "file": "profile-wizard.spec.js",
+    "title": "Finish uploads byte-for-byte only the selected generated preview, not the source"
+  },
+  {
+    "id": "9751653b7188640c71be-d5a359bcaddcefb7b6c7",
+    "file": "profile-wizard.spec.js",
+    "title": "offline source processing works but generation is never automatically queued"
+  },
+  {
+    "id": "9751653b7188640c71be-ddcfa7b479f960745d2e",
+    "file": "profile-wizard.spec.js",
+    "title": "closing while login inspection is pending invalidates its response"
+  },
+  {
+    "id": "9751653b7188640c71be-e0f1dff9cc17f1bd35f2",
+    "file": "profile-wizard.spec.js",
+    "title": "an existing photo generates real previews and saves only the chosen generated avatar"
+  },
+  {
+    "id": "9751653b7188640c71be-ea505b9142f4c7a37abe",
+    "file": "profile-wizard.spec.js",
+    "title": "Profile 2.0 save, reload, cancel and reset 430 dark"
+  },
+  {
+    "id": "9751653b7188640c71be-f52ec8a73ce12c955852",
+    "file": "profile-wizard.spec.js",
+    "title": "wizard real canvas, keyboard, preferences and offline at 390 light"
+  },
+  {
+    "id": "9751653b7188640c71be-fc21c74a7247acff17a3",
+    "file": "profile-wizard.spec.js",
+    "title": "partial preference failure preserves saved avatar and reports uncertainty"
+  },
+  {
+    "id": "99652373d4c764b9c203-164a3f340098675fced6",
+    "file": "documents-lifecycle.spec.js",
+    "title": "encrypted upload persists metadata, refresh keeps passphrase, switch clears it and rows immediately"
+  },
+  {
+    "id": "99652373d4c764b9c203-4a66cd6ac54f50be2880",
+    "file": "documents-lifecycle.spec.js",
+    "title": "late metadata success belongs to A and cannot restore its passphrase in B"
+  },
+  {
+    "id": "99652373d4c764b9c203-63bacd048c059084b0fa",
+    "file": "documents-lifecycle.spec.js",
+    "title": "server upload limit failure is clear and the selected file can be retried"
+  },
+  {
+    "id": "99652373d4c764b9c203-a04f02fdd86fcab370e7",
+    "file": "documents-lifecycle.spec.js",
+    "title": "offline delete removes metadata and reconnect retries owner-scoped storage cleanup"
+  },
+  {
+    "id": "99652373d4c764b9c203-d959358a333c3ac90cc7",
+    "file": "documents-lifecycle.spec.js",
+    "title": "sign-out during upload leaves A cleanup intent and cannot create metadata"
+  },
+  {
+    "id": "9e8fa522500882d49584-348aca9def09d107cb94",
+    "file": "calendar-export.spec.js",
+    "title": "offline ICS and Google disabled; recover online without store mutation"
+  },
+  {
+    "id": "9e8fa522500882d49584-47aeac8eb6f71ca649f5",
+    "file": "calendar-export.spec.js",
+    "title": "browser Back dismisses export and restores activity focus"
+  },
+  {
+    "id": "9e8fa522500882d49584-61ec83ec2205f74f1220",
+    "file": "calendar-export.spec.js",
+    "title": "saved-place calendar action reused; missing times, flexible and windows cannot export"
+  },
+  {
+    "id": "9e8fa522500882d49584-63a17f13e713a1bdf7ef",
+    "file": "calendar-export.spec.js",
+    "title": "offline ICS and Google disabled; recover online without store mutation"
+  },
+  {
+    "id": "9e8fa522500882d49584-645ee87869190f17b3fe",
+    "file": "calendar-export.spec.js",
+    "title": "offline ICS and Google disabled; recover online without store mutation"
+  },
+  {
+    "id": "9e8fa522500882d49584-701e705b46503a837db2",
+    "file": "calendar-export.spec.js",
+    "title": "details calendar Google and ICS; focus, touch, privacy, no automatic provider request"
+  },
+  {
+    "id": "9e8fa522500882d49584-864a21e876c1165181cf",
+    "file": "calendar-export.spec.js",
+    "title": "offline ICS and Google disabled; recover online without store mutation"
+  },
+  {
+    "id": "9e8fa522500882d49584-9592d5787780f89a2249",
+    "file": "calendar-export.spec.js",
+    "title": "details calendar Google and ICS; focus, touch, privacy, no automatic provider request"
+  },
+  {
+    "id": "9e8fa522500882d49584-96bbc220304e2c1c577d",
+    "file": "calendar-export.spec.js",
+    "title": "details calendar Google and ICS; focus, touch, privacy, no automatic provider request"
+  },
+  {
+    "id": "9e8fa522500882d49584-9e29a9f003e760d0a756",
+    "file": "calendar-export.spec.js",
+    "title": "details calendar Google and ICS; focus, touch, privacy, no automatic provider request"
+  },
+  {
+    "id": "9e8fa522500882d49584-be8ecc7631975c562aa6",
+    "file": "calendar-export.spec.js",
+    "title": "details calendar Google and ICS; focus, touch, privacy, no automatic provider request"
+  },
+  {
+    "id": "9e8fa522500882d49584-cac5403fb1b84d93d108",
+    "file": "calendar-export.spec.js",
+    "title": "offline ICS and Google disabled; recover online without store mutation"
+  },
+  {
+    "id": "9e8fa522500882d49584-e59ee1f1d612c39b1d6a",
+    "file": "calendar-export.spec.js",
+    "title": "bulk export uses same eligible minimal events and truthful confirmation"
+  },
+  {
+    "id": "9e8fa522500882d49584-f6de0b162b43cea46732",
+    "file": "calendar-export.spec.js",
+    "title": "offline ICS and Google disabled; recover online without store mutation"
+  },
+  {
+    "id": "9e8fa522500882d49584-f73c6b78909c0cfcc1cd",
+    "file": "calendar-export.spec.js",
+    "title": "details calendar Google and ICS; focus, touch, privacy, no automatic provider request"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-2937c9ccf36e698defeb",
+    "file": "nearby-soft-time.spec.js",
+    "title": "zero green keeps every POI selectable and map/list synchronized"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-33b8f79cd4195ca8271e",
+    "file": "nearby-soft-time.spec.js",
+    "title": "zero green keeps every POI selectable and map/list synchronized"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-3d2f03fc913784cad191",
+    "file": "nearby-soft-time.spec.js",
+    "title": "zero green keeps every POI selectable and map/list synchronized"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-519b4c8f8a0046eaf8c3",
+    "file": "nearby-soft-time.spec.js",
+    "title": "contextual Nearby waits for its delayed trip helper before GPS and time guidance"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-5f1ac9792abcc3fb7f0f",
+    "file": "nearby-soft-time.spec.js",
+    "title": "first click without fixed commitment starts base search without time choice"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-81318503dc4e3fb7a603",
+    "file": "nearby-soft-time.spec.js",
+    "title": "pending live routing never delays estimate tags or hides base POIs"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-88f946ded7cba53bf15f",
+    "file": "nearby-soft-time.spec.js",
+    "title": "zero green keeps every POI selectable and map/list synchronized"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-a2afecf18386fbeaa3d9",
+    "file": "nearby-soft-time.spec.js",
+    "title": "zero green keeps every POI selectable and map/list synchronized"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-ac3795d6a04b903e48f5",
+    "file": "nearby-soft-time.spec.js",
+    "title": "first click without fixed commitment starts base search without time choice"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-aeff69ff35c35fdfbcc0",
+    "file": "nearby-soft-time.spec.js",
+    "title": "first click without fixed commitment starts base search without time choice"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-c9de13b156ea651658ac",
+    "file": "nearby-soft-time.spec.js",
+    "title": "zero green keeps every POI selectable and map/list synchronized"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-df517bb2765d2a2454b4",
+    "file": "nearby-soft-time.spec.js",
+    "title": "failure API result remains distinct from time guidance"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-e33f1eb34e4005e95677",
+    "file": "nearby-soft-time.spec.js",
+    "title": "first click without fixed commitment starts base search without time choice"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-f29166d68355650bb6ec",
+    "file": "nearby-soft-time.spec.js",
+    "title": "first click without fixed commitment starts base search without time choice"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-f3b3cebe75da8e463bd1",
+    "file": "nearby-soft-time.spec.js",
+    "title": "first click without fixed commitment starts base search without time choice"
+  },
+  {
+    "id": "c42a09acbd079b4106c5-fe686876c27702a77036",
+    "file": "nearby-soft-time.spec.js",
+    "title": "empty API result remains distinct from time guidance"
+  },
+  {
+    "id": "c6bc3f82c86d585f3ef3-128131237da86463745a",
+    "file": "mate-keyboard-shell.spec.js",
+    "title": "Mate composer stays above simulated IME: native-resize"
+  },
+  {
+    "id": "c6bc3f82c86d585f3ef3-cf4dbc80fc38a020489f",
+    "file": "mate-keyboard-shell.spec.js",
+    "title": "Mate composer stays above simulated IME: visual-viewport"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-1eb572ab43087bf7c03e",
+    "file": "flexible-planning.spec.js",
+    "title": "Plan upgrades a supported transition to live routing without persisting it as actual travel"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-6607235162dfb6f68312",
+    "file": "flexible-planning.spec.js",
+    "title": "Flexible, window and fixed activities persist distinct timing semantics"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-819eeaef40d1d0725dab",
+    "file": "flexible-planning.spec.js",
+    "title": "Quick Add creates a flexible activity with advanced details collapsed by default"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-c94905dd002c52a889a5",
+    "file": "flexible-planning.spec.js",
+    "title": "Day Mode can override and restore automatic inference"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-dc9cdeb94cd33996a98f",
+    "file": "flexible-planning.spec.js",
+    "title": "Fixed arrival buffer saves and reopens in Quick Add and calendar at mobile width"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-f3a679e53b94f9618806",
+    "file": "flexible-planning.spec.js",
+    "title": "Travel Time warns about an estimated transition risk without creating a hard overlap"
+  },
+  {
+    "id": "d6f049ce35636706ffb1-f47f23d6821f85721b05",
+    "file": "flexible-planning.spec.js",
+    "title": "Plan opening-hours warns on factual OSM schedule risk without persisting derived status"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-204443aa00794dd8e65f",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "notification real chrome toggle and close 360x844"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-52c2d5df7ec48c2db7a3",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "notification real chrome toggle and close 360x568"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-596e537b0f24948ccee7",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "zero has no badge DOM; exact count, account/logout and reconnect isolate state"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-739c422ba030beb409b5",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "actual plan activity and saved place labels and one reviews action 390"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-947c35019b288719dc35",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "notification real chrome toggle and close 390x844"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-a261452be8c14d1b38db",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "actual plan activity and saved place labels and one reviews action 430"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-d5e04c43b3aade9713a8",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "notification real chrome toggle and close 430x844"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-e0e53a91ade38874e085",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "notification real chrome toggle and close 390x568"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-e67edc58b5597c055613",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "notification real chrome toggle and close 430x568"
+  },
+  {
+    "id": "d84fc7fc45834e0438ca-e98431ffcc2f450d7cd0",
+    "file": "samsung-acceptance-fix3.spec.js",
+    "title": "actual plan activity and saved place labels and one reviews action 360"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-1e5c40fcd06706fc90ba",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate mobile solid surface 430 light"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-2348a0a3422538dbb63a",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate mobile solid surface 390 light"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-26142e3f63825d15e0f8",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate mobile solid surface 360 light"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-3603b6aec3061cc87364",
+    "file": "trip-ownership.spec.js",
+    "title": "canonical replacement refreshes Plan and later edit preserves Budget"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-40a88c4dc4c6f9e04452",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate mobile solid surface 430 dark"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-4d8f3b2b065f64f178df",
+    "file": "trip-ownership.spec.js",
+    "title": "retained Budget save preserves Plan replacement and newer Memories across repeated saves"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-5f289176002f20aad234",
+    "file": "trip-ownership.spec.js",
+    "title": "retained Memories save preserves newer Budget and Plan and restores submit control"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-6d489689e9f1be9a3e69",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate opens with blocked auth SDK and preserves usable local controls without page errors"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-6ff671fcdf6b3d16a2df",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate mobile solid surface 360 dark"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-9a58ceeb2bdaca1158fb",
+    "file": "trip-ownership.spec.js",
+    "title": "Calendar async dialog is invalidated on account switch"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-cce68f929451e5032f59",
+    "file": "trip-ownership.spec.js",
+    "title": "canonical field removal clears mirrors and survives later Budget save and reload"
+  },
+  {
+    "id": "dab1bd5d28a6d9d7bd9f-d096651561777d9921de",
+    "file": "trip-ownership.spec.js",
+    "title": "Mate mobile solid surface 390 dark"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-0b2b409efbf7d94e3bbe",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native service-not-allowed never auto-sends even after result/end race"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-102690c0cb8a9cfb8c64",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native auto-send final once, keyboard layout 390 light"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-13d4cb10d549124c2d9d",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native auto-send final once, keyboard layout 360 dark"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-1b983f591c59068984a8",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "actual exposed device voices persist independently of all six style previews"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-1c15631800e5780a6e24",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native no-speech never auto-sends even after result/end race"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-49510d6628d683710b20",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native stale dictation after viewchange cannot send"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-4a4dbacde26a74598e1f",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native auto-send final once, keyboard layout 390 dark"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-4d9d9ee2fd5663f99293",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "auto-send OFF persists across settings, reload and trip scope; manual edit and Send work"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-4edabd4e751a2b8b3b74",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native auto-send final once, keyboard layout 430 dark"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-63c9e5e27e73ab802ccc",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native stale dictation after cancel cannot send"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-6445e8e3d1cb5b7d4ac2",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native auto-send final once, keyboard layout 360 light"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-694337cc2dba7b4c0650",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native network never auto-sends even after result/end race"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-7d98b07c7d96d8807b5c",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native auto-send final once, keyboard layout 430 light"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-8bea0c1921224ecd5770",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native stale dictation after close cannot send"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-95c2f5a1617c20f4ea68",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native aborted never auto-sends even after result/end race"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-a7fd135a19cbdd91597e",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native stale dictation after account cannot send"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-e3ad380bf30e2e882327",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native not-allowed never auto-sends even after result/end race"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-e9e87bdbaf5bc4b16b8f",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "empty dictation and manual send during listening never cause duplicate request"
+  },
+  {
+    "id": "de7986d45dd9fecf0ae5-ea0d40d3e4f79dc07663",
+    "file": "mate-voice-recovery.spec.js",
+    "title": "native stale dictation after background cannot send"
+  },
+  {
+    "id": "e3f7e19222b4944de61d-1634a607ce34d05e16bd",
+    "file": "smart-trip-decisions.spec.js",
+    "title": "360 RTL dark preview confirm apply bounded undo offline and keyboard"
+  },
+  {
+    "id": "e3f7e19222b4944de61d-3f40309f70b0e302e5f1",
+    "file": "smart-trip-decisions.spec.js",
+    "title": "430 RTL dark preview confirm apply bounded undo offline and keyboard"
+  },
+  {
+    "id": "e3f7e19222b4944de61d-5b5f43e44e53bbbe2a41",
+    "file": "smart-trip-decisions.spec.js",
+    "title": "360 RTL light preview confirm apply bounded undo offline and keyboard"
+  },
+  {
+    "id": "e3f7e19222b4944de61d-751f1f6e436ea36d2339",
+    "file": "smart-trip-decisions.spec.js",
+    "title": "430 RTL light preview confirm apply bounded undo offline and keyboard"
+  },
+  {
+    "id": "e3f7e19222b4944de61d-b2034d36f2713531bdc5",
+    "file": "smart-trip-decisions.spec.js",
+    "title": "390 RTL light preview confirm apply bounded undo offline and keyboard"
+  },
+  {
+    "id": "e3f7e19222b4944de61d-d843b62a37b1ba736af0",
+    "file": "smart-trip-decisions.spec.js",
+    "title": "390 RTL dark preview confirm apply bounded undo offline and keyboard"
+  },
+  {
+    "id": "e5d0b98028c283c42867-2c190ee9a53fe8d2729e",
+    "file": "app-shell-insets.spec.js",
+    "title": "landscape cutout protects both sides of header and scroll content"
+  },
+  {
+    "id": "e5d0b98028c283c42867-4a96a9a93ca76a7721ac",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 430 light bottom 24"
+  },
+  {
+    "id": "e5d0b98028c283c42867-71c95aaa777da429939a",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 390 light bottom 48"
+  },
+  {
+    "id": "e5d0b98028c283c42867-7f1c943da891aeffb276",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 430 dark bottom 0"
+  },
+  {
+    "id": "e5d0b98028c283c42867-9fab4a903058cee74a3c",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 430 dark bottom 24"
+  },
+  {
+    "id": "e5d0b98028c283c42867-a47a3584fde2cdd962ea",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 390 light bottom 0"
+  },
+  {
+    "id": "e5d0b98028c283c42867-abeb6fbf9a62b2bc044c",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 430 light bottom 48"
+  },
+  {
+    "id": "e5d0b98028c283c42867-b639f93871a8438d2b1c",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 430 dark bottom 48"
+  },
+  {
+    "id": "e5d0b98028c283c42867-d28cbb2e100d92e560a3",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 390 dark bottom 24"
+  },
+  {
+    "id": "e5d0b98028c283c42867-df96d821539636b888a2",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 390 dark bottom 0"
+  },
+  {
+    "id": "e5d0b98028c283c42867-e076bd675f5f61d95aba",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 430 light bottom 0"
+  },
+  {
+    "id": "e5d0b98028c283c42867-ef71fa209fe4f33e3c7c",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 390 light bottom 24"
+  },
+  {
+    "id": "e5d0b98028c283c42867-f747f92392ac9bf7f21e",
+    "file": "app-shell-insets.spec.js",
+    "title": "shared shell 390 dark bottom 48"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-1313e0452cc45984053a",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "public landing inset 360 light"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-295bb97830f881f22010",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "solo launcher and zero badges stay hidden, including stale clicks and reconnect"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-3142f3716ca58f2a9991",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "public landing inset 430 light"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-3ccb4e2c07489cab8bcb",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "short landing remains scrollable with full carousel 430"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-5d206db20de52bf43c7e",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "authenticated home inset remains intact 430"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-6808861b6893e86f469e",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "authenticated home inset remains intact 390"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-69d8d957c3e57b1b2093",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "short landing remains scrollable with full carousel 360"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-6eb36ab42a6553a0750f",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "short landing remains scrollable with full carousel 390"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-6edd27f88f9a75c4a968",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "planned saved place has one canonical ratings action after detail expansion"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-8f12c42308c94322753e",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "public landing inset 390 light"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-9d77eee36416e3e0ad2c",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "public landing inset 360 dark"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-a3700e5b198344d0a171",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "authenticated home inset remains intact 360"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-a80361b8fe8a18765476",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "public landing inset 390 dark"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-f1e0fd503499a2958bf1",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "public landing inset 430 dark"
+  },
+  {
+    "id": "ebb458945a1d9ad9f631-fbddd5b8e70bfb616b0c",
+    "file": "samsung-acceptance-fix2.spec.js",
+    "title": "shared zero/nonzero badge and panel refresh, account switch/logout isolation"
+  },
+  {
+    "id": "f740cd5012b491110f35-d7cd62b64e4ea8215375",
+    "file": "places-hebrew-wrap.spec.js",
+    "title": "Hebrew Places categories keep whole words at phone widths"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-40151ef3ba86ec48b058",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Completing a fixed activity releases timing guidance: 390 light"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-4a0f7355256bd353fd9c",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Saved-place calendar end rolls into the next year: 390 light"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-5abe0138f6576290614c",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Saved-place calendar end rolls into the next year: 360 light"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-6afc4fb5b1b5f0058f9f",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Saved-place calendar end rolls into the next year: 390 dark"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-72f9f5b63b6d8077f279",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Completing a fixed activity releases timing guidance: 430 dark"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-74abbb07a14ce1209c5d",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Saved-place calendar end rolls into the next year: 430 dark"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-a5aafda181d555389701",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Completing a fixed activity releases timing guidance: 360 dark"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-af90a1f0eae09fbd650d",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Saved-place calendar end rolls into the next year: 360 dark"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-b2040ac3505ed69a1d6f",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Completing a fixed activity releases timing guidance: 360 light"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-beb48f5791962358101e",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Completing a fixed activity releases timing guidance: 390 dark"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-c84d6cbac6558d6f5397",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Saved-place calendar end rolls into the next year: 430 light"
+  },
+  {
+    "id": "fafe7ec078ab4b361f7e-e8e825f5417f02d36b9d",
+    "file": "task4-material-regressions.spec.js",
+    "title": "Completing a fixed activity releases timing guidance: 430 light"
+  }
+]

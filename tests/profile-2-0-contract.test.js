@@ -22,7 +22,17 @@ test('Profile 2.0 uses existing semantic RTL controls without important or new s
 
 
 test('disabling learned preferences preserves explicit Profile 2.0 and prompts prioritize exclusions',()=>{assert.match(read('learned-profile.js'),/preferences.profile2=profile.preferences.profile2/);const s=read('trip-intelligence.js');assert.equal((s.match(/סדר עדיפויות:/g)||[]).length,2);assert.match(s,/החרגות מפורשות/)});
-test('Smart Trip commits asynchronous context only after its session/request fence',()=>{const s=read('smart-trip-mode.js');assert.match(s,/nextContext=await personalization\(\)/);assert.match(s,/if\(run!==generation\|\|!card.isConnected\)return;lastContext=nextContext/)});
+test('Smart Trip commits asynchronous context only after its session/request fence',()=>{
+  const source=read('smart-trip-mode.js');
+  const start=source.indexOf('    async function refresh(');
+  const end=source.indexOf('    function hintLineage(',start);
+  assert.ok(start>=0 && end>start);
+  const refresh=source.slice(start,end);
+  assert.match(refresh,/captureRouteRead\?\.\(win,retire\)/);
+  assert.match(refresh,/profile=await profileRequest;\s*\}\s*if\(run!==generation\)return;\s*trip=await read\.verify\(\);\s*if\(run!==generation\)return;\s*if\(!card\.isConnected\|\|!trip\|\|!read\.current\(\)\)\{retire\(\);return\}/);
+  assert.match(refresh,/if\(!suggestion\)\{retire\(\);return\}\s*visible=read;lastProfile=profile;[\s\S]*?render\(card,suggestion,read\.key\)/);
+});
+
 test('logout and same-account reauthentication invalidate an outstanding preference snapshot',async()=>{let complete,current={id:'A',user_metadata:{travelmate_preferences:{learningEnabled:true,profile2:{walking:'short'}}}};const events={};const {fit}=boot({addEventListener:(name,fn)=>events[name]=fn,TravelMateCloud:{getSession:async()=>({user:current})},TravelMateLearnedProfile:{confirmedForMate:()=>new Promise(resolve=>complete=resolve)}});const pending=fit.current();await new Promise(setImmediate);events['travelmate:home-auth']();current={id:'A',user_metadata:{}};events['travelmate:home-auth']();complete([]);assert.equal((await pending).isEmpty,true)});
 
 

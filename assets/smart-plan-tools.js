@@ -7,7 +7,7 @@
   }
 
   function dateAt(index, trip) {
-    var start = new Date(trip.start + 'T12:00:00');
+    var start = new Date(trip.start + 'T00:00:00Z');
     return new Date(start.getTime() + index * 86400000).toISOString().slice(0, 10);
   }
 

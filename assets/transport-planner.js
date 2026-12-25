@@ -81,6 +81,98 @@
       modules.appendChild(card);
     }
   }
+  function applyV121Presentation(section, trip) {
+    if (document.body.dataset.screenId !== '06') return;
+    section.classList.remove('section');
+    section.dataset.v121Transport = '';
+    var heading = section.querySelector('.section-head');
+    heading.innerHTML = '<button class="trip-action-back" type="button" aria-label="חזרה לסקירת הטיול"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>' +
+      '<div><p>' + escapeHtml([trip.city, trip.country].filter(Boolean).join(', ')) + '</p><h1>תחבורה ומקטעי נסיעה</h1><p>פרטים וכלים בהקשר של הטיול</p></div>';
+    if (/טוקיו|tokyo|יפן|japan/i.test([trip.city, trip.country].join(' '))) heading.classList.add('v121-transport-tokyo');
+    var headerSlot = document.createElement('div');
+    headerSlot.className = 'v121-transport-trip-controls';
+    heading.prepend(headerSlot);
+    var panel = document.createElement('div');
+    panel.className = 'v121-transport-index';
+    panel.innerHTML = '<div class="v121-transport-tabs" role="group" aria-label="סוגי תחבורה">' +
+      '<button type="button" disabled>טיסות</button><button type="button" data-mode="rail" aria-pressed="false">רכבות</button><button type="button" data-mode="public" aria-pressed="true">תחבורה מקומית</button></div>' +
+      '<div class="v121-transport-rows"><h2>כלי תחבורה</h2>' +
+      '<a href="#transport-search"><i class="fa-solid fa-route" aria-hidden="true"></i> חיפוש מסלול</a>' +
+      '<button type="button" disabled><i class="fa-solid fa-file-lines" aria-hidden="true"></i> פרטי הזמנה · לא זמין</button>' +
+      '<a href="#transport-sources"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> מקורות ותעריפים</a>' +
+      '<a href="#transport-rental"><i class="fa-solid fa-car-side" aria-hidden="true"></i> השכרת רכב</a></div>' +
+      '<button type="button" class="v121-transport-add" disabled>הוסף מקטע נסיעה</button>' +
+      '<p class="v121-transport-note">הוספת מקטע וסטטוס בזמן אמת אינם זמינים במסך זה.</p>';
+    heading.after(panel);
+    var form = section.querySelector('[data-transport-form]');
+    form.id = 'transport-search';
+    var layout=section.querySelector('.transport-layout');
+    layout.hidden=true;
+    section.querySelector('.fare-guide').id = 'transport-sources';
+    form.elements.mode.value = 'public';
+    var tabs = [...panel.querySelectorAll('[data-mode]')];
+    function syncMode() { tabs.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === form.elements.mode.value))); }
+    tabs.forEach(button => button.addEventListener('click', () => { form.elements.mode.value = button.dataset.mode; syncMode(); }));
+    form.elements.mode.addEventListener('change', syncMode);
+    var links = [...panel.querySelectorAll('a')], openLink = null;
+    function reveal(link) {
+      openLink = link;
+      links.forEach(item => {
+        var target = section.querySelector(item.getAttribute('href'));
+        var expanded = item === link;
+        item.setAttribute('aria-expanded',String(expanded));
+        if (!target) return;
+        target.hidden = !expanded;
+        if (target.matches('details')) target.open = expanded;
+      });
+      layout.hidden = !link || link.getAttribute('href') === '#transport-rental';
+    }
+    links.forEach(link => {
+      link.setAttribute('aria-controls',link.hash.slice(1));
+      link.addEventListener('click',event => {
+        event.preventDefault();
+        var target = section.querySelector(link.getAttribute('href'));
+        if (!target) return;
+        if (openLink === link) {reveal(null);return;}
+        reveal(link);
+        target.scrollIntoView({block:'start'});
+        target.querySelector('input, a, summary')?.focus({preventScroll:true});
+      });
+    });
+    reveal(null);
+    section.addEventListener('keydown',event => {
+      if (event.key !== 'Escape' || !openLink) return;
+      var trigger = openLink;
+      event.preventDefault();
+      event.stopPropagation();
+      reveal(null);
+      trigger.focus();
+    });
+  }
+  function wireV121Header(section) {
+    var slot = section.querySelector('.v121-transport-trip-controls');
+    var mount = window.TravelMateAppShell?.mountTripHeader;
+    if (!slot || !mount) return;
+    var release = null, retired = false;
+    function unmount() { release?.(); release = null; }
+    function sync() {
+      if (retired || !slot.isConnected || document.body.dataset.tripView !== 'transport') {
+        unmount();
+        return;
+      }
+      if (!release) release = mount(slot);
+    }
+    function retire() { retired = true; unmount(); }
+    window.addEventListener('travelmate:viewchange', sync);
+    window.addEventListener('travelmate:mate-dock-returned', function () {
+      if (!slot.querySelector('[data-trip-profile-avatar]')) unmount();
+      sync();
+    });
+    window.addEventListener('travelmate:account-context-changed', retire);
+    window.addEventListener('pagehide', unmount);
+    window.addEventListener('pageshow', sync);
+    sync();
+  }
   function createSection(trip) {
     if (document.getElementById('transport')) return document.getElementById('transport');
     var city = trip.city || trip.destination || trip.country || '';
@@ -102,7 +194,9 @@
       '<p class="transport-note"><i class="fa-solid fa-circle-info"></i> המחיר הסופי נקבע אצל המפעיל. TravelMate מציג קישורים והשוואות ואינו מוכר כרטיסים.</p></aside></div>';
     var main = document.querySelector('main.content');
     var anchor = document.getElementById('car-rental') || main.querySelector('.external-resources');
+    applyV121Presentation(section, trip);
     main.insertBefore(section, anchor || null);
+    wireV121Header(section);
     return section;
   }
   function mergeCarRental(section) {
@@ -110,17 +204,237 @@
     if (!carRental || carRental.closest('.transport-car-panel')) return;
     var panel = document.createElement('details');
     panel.className = 'transport-car-panel';
+    if (section.hasAttribute('data-v121-transport')) {panel.id='transport-rental';panel.hidden=true;}
     panel.innerHTML = '<summary><span class="transport-car-icon"><i class="fa-solid fa-car-side"></i></span><span><strong>השכרת רכב</strong><small>חיפוש רכב, רישיון, ביטוח, אגרות וחניה</small></span><i class="fa-solid fa-chevron-down transport-car-chevron"></i></summary>';
     panel.appendChild(carRental);
     section.appendChild(panel);
     carRental.hidden = false;
     carRental.classList.add('transport-car-rental');
   }
+  function transportContext() {
+    var c=window.TravelMateNext25Source?.snapshot(), cloud=window.TravelMateCloud;
+    var params=new URLSearchParams(location.search);
+    if (!c || !c.userId || c.userId!==cloud?.currentUserId?.() || c.epoch==null ||
+        c.tripId!==params.get('id') || params.getAll('id').length!==1 || params.getAll('owner').length>1 ||
+        (params.has('owner') && c.ownerId!==params.get('owner'))) return null;
+    var row=window.TravelMateTripStore?.getRouteTrip(c.tripId,c.ownerId);
+    if (!row || String(row.id)!==c.tripId || String(row.ownerId)!==c.ownerId) return null;
+    return {user:c.userId,owner:c.ownerId,id:c.tripId,epoch:c.epoch,
+      generation:cloud.currentIdentityGeneration?.(),trip:row};
+  }
+
+  function canonicalSegments(trip) {
+    var activities=Array.isArray(trip?.activities) ? trip.activities : [];
+    var ids=new Map(), segments=[];
+    activities.forEach(function(item){
+      if(item?.id==null || !String(item.id))return;
+      var id=String(item.id);ids.set(id,(ids.get(id)||0)+1);
+    });
+    activities.forEach(function(item){
+      if(item?.id==null || ids.get(String(item.id))!==1 ||
+         !/^(?:transport|תחבורה)$/i.test(String(item.category||'').trim()) ||
+         typeof item.title!=='string' || !item.title.trim() ||
+         typeof item.date!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.date))return;
+      var day=Date.parse(item.date+'T00:00:00Z');
+      if(!Number.isFinite(day) || new Date(day).toISOString().slice(0,10)!==item.date)return;
+      var segment={id:String(item.id),label:item.title.trim(),date:item.date};
+      ['origin','destination'].forEach(function(key){
+        if(typeof item[key]==='string' && item[key].trim())segment[key]=item[key].trim();
+      });
+      segments.push(segment);
+    });
+    return segments;
+  }
+
+  window.TravelMateTransportSegments=Object.freeze({
+    contains:function(trip,id){return canonicalSegments(trip).some(segment=>segment.id===id);}
+  });
+
+  function wireSavedSegments(section) {
+    if(document.body.dataset.screenId!=='06')return;
+    var list=document.createElement('section'), items=document.createElement('div'), detail=null;
+    var title=document.createElement('h2');title.textContent='מקטעי תחבורה שמורים';
+    var receipt=document.createElement('p');receipt.setAttribute('role','status');receipt.dataset.transportExpenseReceipt='';
+    list.dataset.transportSegments='';list.append(title,receipt,items);section.append(list);
+    function liveContext(){
+      if(!section.isConnected || document.body.dataset.tripView!=='transport')return null;
+      var c=transportContext();
+      return c && c.user===c.owner && Number.isSafeInteger(c.generation) ? c : null;
+    }
+    function close(restore,fromHistory){
+      var old=detail;if(!old)return;
+      detail=null;old.release?.();old.slot.remove();
+      old.background.forEach(function(entry){entry.node.hidden=entry.hidden;entry.node.inert=entry.inert;});
+      if(!fromHistory)window.TravelMateHistory?.closeOverlay('transport-item');
+      if(restore && liveContext()){
+        refresh();
+        var attribute=old.mode==='document'?'transportDocument':'transportExpense';
+        var opener=[...items.querySelectorAll('button')].find(node=>node.dataset[attribute]===old.itemId);
+        (opener||title).focus({preventScroll:true});
+      }
+    }
+    function open(item,mode) {
+      var initial=liveContext(), navigation=window.TravelMateHistory;
+      if(detail || !initial || !navigation)return;
+      var cloud=window.TravelMateCloud, revision=JSON.stringify(item);
+      function current(){
+        var now=liveContext();
+        return now && cloud===window.TravelMateCloud && now.owner===initial.owner && now.id===initial.id &&
+          now.epoch===initial.epoch && now.generation===initial.generation &&
+          canonicalSegments(now.trip).some(segment=>JSON.stringify(segment)===revision);
+      }
+      if(!current())return;
+      receipt.textContent='';
+      var slot=document.createElement('section');slot.dataset.transportItemDetail='';slot.dir='rtl';
+      slot.setAttribute('role','dialog');slot.setAttribute('aria-modal','true');slot.setAttribute('aria-label',mode==='document'?'מסמך למקטע התחבורה':'הוצאה למקטע התחבורה');
+      var background=[...section.children].map(node=>({node,hidden:node.hidden,inert:node.inert}));
+      background.forEach(function(entry){entry.node.hidden=true;entry.node.inert=true;});
+      section.append(slot);
+      var source={ownerId:initial.owner,tripId:initial.id,kind:'transportActivity',itemId:item.id,
+        current,back:function(){close(Boolean(current()));}};
+      var release=mode==='document'?window.TravelMateVault40?.mountRelatedDocument(slot,source):
+        window.TravelMateBudget40?.openTransportDraft(slot,{...source,label:item.label,date:item.date,finish:function(){
+          queueMicrotask(function(){if(!detail && current())receipt.textContent='ההוצאה נשמרה במכשיר. הסנכרון לענן ממתין לאישור.';});
+        }});
+      if(!release){
+        slot.remove();background.forEach(function(entry){entry.node.hidden=entry.hidden;entry.node.inert=entry.inert;});
+        return;
+      }
+      detail={slot,release,background,itemId:item.id,current,mode};
+      navigation.pushOverlay('transport-item',function(){close(Boolean(current()),true);});
+    }
+    function refresh(){
+      if(detail){if(!detail.current())close(false);else return;}
+      var scope=liveContext(), segments=canonicalSegments(scope?.trip);
+      if(!scope)receipt.textContent='';
+      var focused=document.activeElement?.dataset.transportExpense, focusedDocument=document.activeElement?.dataset.transportDocument;
+      items.replaceChildren();
+      title.tabIndex=-1;
+      if(!segments.length){
+        var empty=document.createElement('p');empty.textContent='אין מקטע תחבורה שמור וזמין בטיול זה.';items.append(empty);return;
+      }
+      segments.forEach(function(item){
+        var row=document.createElement('article'), label=document.createElement('strong'), info=document.createElement('p');
+        var expense=document.createElement('button');
+        label.textContent=item.label;info.textContent=[item.date,item.origin,item.destination].filter(Boolean).join(' · ');
+        expense.type='button';expense.textContent='הוצאה עבור '+item.label;expense.dataset.transportExpense=item.id;
+        expense.addEventListener('click',function(){if(expense.isConnected)open(item,'expense');});
+        var documents=document.createElement('button');documents.type='button';documents.dataset.transportDocument=item.id;
+        documents.textContent='מסמכי הנסיעה עבור '+item.label;
+        documents.addEventListener('click',function(){if(documents.isConnected)open(item,'document');});
+        row.append(label,info,expense,documents);items.append(row);
+        if(focused===item.id)expense.focus({preventScroll:true});
+        if(focusedDocument===item.id)documents.focus({preventScroll:true});
+      });
+    }
+    ['travelmate:activities-updated','travelmate:planner-rendered','travelmate:places-updated'].forEach(function(name){document.addEventListener(name,refresh);});
+    ['travelmate:viewchange','travelmate:feature-ready','travelmate:trip-synced','travelmate:local-trips-updated'].forEach(function(name){window.addEventListener(name,refresh);});
+    ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','travelmate:trip-write-forbidden','pagehide']
+      .forEach(function(name){window.addEventListener(name,function(){close(false);receipt.textContent='';items.replaceChildren();});});
+    section.addEventListener('keydown',function(event){
+      if(event.key==='Escape' && detail?.slot.contains(event.target) && !event.defaultPrevented){
+        event.preventDefault();event.stopPropagation();close(Boolean(detail.current()));
+      }
+    });
+    refresh();
+  }
+
+  function wireDateToPlan(section, form) {
+    if (document.body.dataset.screenId!=='06') return;
+    var input=form.elements.date, picked='', busy=false;
+    var button=document.createElement('button'), status=document.createElement('p');
+    button.type='button';button.dataset.transportPlanDate='';
+    button.textContent='פתיחת התוכנית לפי תאריך החיפוש';
+    status.setAttribute('role','status');
+    status.textContent='פתיחת התוכנית לפי תאריך החיפוש אינה משנה מקטעים שמורים.';
+    form.append(button,status);
+    var context=transportContext;
+    function validDay(scope,date) {
+      if (!scope || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+      var day=Date.parse(date+'T00:00:00Z'), first=Date.parse(scope.trip.start+'T00:00:00Z'), days=Number(scope.trip.days);
+      return Number.isFinite(day) && Number.isFinite(first) && new Date(day).toISOString().slice(0,10)===date &&
+        Number.isInteger(days) && days>0 && day>=first && day<first+Math.min(days,60)*86400000 &&
+        (!scope.trip.end || date<=scope.trip.end);
+    }
+    function update() {button.disabled=busy || picked!==input.value || !validDay(context(),picked);}
+    function pick(){picked=input.value;update();}
+    input.addEventListener('input',pick);
+    input.addEventListener('change',pick);
+    update();
+    button.addEventListener('click',async function(){
+      var origin=context(), date=picked, navigation=window.TravelMateHistory;
+      if (button.disabled || document.body.dataset.tripView!=='transport' ||
+          !navigation || !validDay(origin,date)) return;
+      busy=true;update();
+      function current(){
+        var c=context();
+        return section.isConnected && c?.user===origin.user && c.owner===origin.owner && c.id===origin.id &&
+          c.epoch===origin.epoch && c.generation===origin.generation && validDay(c,date);
+      }
+      try {
+        if (!await window.TravelMateFeatures?.load('plan') || !current() || picked!==date || input.value!==date ||
+            document.body.dataset.tripView!=='transport') return;
+        var opened=await new Promise(function(resolve){
+          var waiting=new AbortController(), options={signal:waiting.signal}, entered=false;
+          var timer=setTimeout(function(){finish(false);},6000);
+          function finish(ok){clearTimeout(timer);waiting.abort();resolve(ok);}
+          function check(){
+            if (waiting.signal.aborted || !entered) return;
+            if (!current() || document.body.dataset.tripView!=='plan') {finish(false);return;}
+            var planner=window.TravelMatePlanner, plan=planner?.context();
+            if (!plan || String(plan.trip.id)!==origin.id || String(plan.trip.ownerId)!==origin.owner ||
+                plan.userId!==origin.user || plan.epoch!==origin.epoch) return;
+            var chips=document.querySelectorAll('#plan .v121-plan-native [data-wave-plan-date]');
+            var chip=[...chips].find(node=>node.dataset.wavePlanDate===date);
+            if (!chip || chip.disabled || !chip.getClientRects().length) return;
+            if (chip.getAttribute('aria-pressed')!=='true') chip.click();
+            var activeChip=document.querySelector('#plan .v121-plan-native [data-wave-plan-date="'+date+'"][aria-pressed="true"]');
+            if (activeChip) {activeChip.focus({preventScroll:true});finish(true);}
+          }
+          window.addEventListener('travelmate:viewchange',function(event){
+            if (event.detail?.view==='plan') {entered=true;queueMicrotask(check);}
+            else if (entered) finish(false);
+          },options);
+          window.addEventListener('travelmate:feature-ready',check,options);
+          document.addEventListener('travelmate:planner-ready',check,options);
+          document.addEventListener('travelmate:planner-rendered',check,options);
+          ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','pagehide'].forEach(function(name){
+            window.addEventListener(name,function(){finish(false);},options);
+          });
+          navigation.navigate('plan');
+          if (document.body.dataset.tripView==='plan') {entered=true;queueMicrotask(check);}
+        });
+        if (!opened || !current()) {
+          if (current() && document.body.dataset.tripView==='plan') {
+            navigation.navigate('transport');
+            status.textContent='התאריך הזה אינו זמין בתוכנית הטיול.';
+            button.focus({preventScroll:true});
+          }
+          return;
+        }
+        var entry=history.state;
+        navigation.pushOverlay('transport-date-plan',function(){
+          // Native Back has already reached the underlying Plan entry. A
+          // programmatic section change still owns the overlay entry here.
+          var target=history.state;
+          if (!current() || target?.travelMateHistory!==entry?.travelMateHistory ||
+              target?.travelMateView!=='plan' || target.travelMateOverlay) return;
+          queueMicrotask(function(){
+            if (!current() || document.body.dataset.tripView!=='plan') return;
+            navigation.navigate('transport');
+            if (button.isConnected && document.body.dataset.tripView==='transport') button.focus({preventScroll:true});
+          });
+        });
+      } finally {busy=false;update();}
+    });
+  }
   function wire(section, trip) {
     var form = section.querySelector('[data-transport-form]');
     var results = section.querySelector('[data-transport-results]');
     var destinationInput = form.elements.destination;
     var savedDestination = form.elements.savedDestination;
+    wireDateToPlan(section,form);
+    wireSavedSegments(section);
     function refreshDestinations() {
       var selected = savedDestination.value;
       var places = itineraryPlaces(latestTrip(trip));

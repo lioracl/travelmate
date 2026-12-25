@@ -93,3 +93,27 @@ test('Trip Replay keeps a manually timed mode even when coordinates are unavaila
   assert.match(text,/מונית/);
   assert.match(text,/22 דק׳/);
 });
+test('Trip Analytics preserves the canonical source for zero-minute transitions', () => {
+  const {context, analytics} = load();
+  const previous = {id:'start', date:'2028-04-12', time:'09:00', done:true, lat:1, lon:1};
+  const next = {id:'finish', date:previous.date, time:'10:00', done:true, lat:1.01, lon:1.01};
+  const cases = [
+    {fields:{travelMinutesBefore:0}, expected:'manual', minutes:0},
+    {fields:{travelMinutesBefore:0, transitionMinutes:18}, expected:'manual', minutes:0},
+    {fields:{transitionMinutes:0}, expected:'manual', minutes:0},
+    {fields:{travelMinutesBefore:18}, expected:'manual', minutes:18},
+    {fields:{travelMinutesBefore:-2}, expected:'estimate'},
+    {fields:{}, expected:'estimate'}
+  ];
+
+  const outcomes = cases.map(({fields, expected, minutes}) => {
+    const destination = {...next, ...fields};
+    const transition = context.estimateTravelMinutes(previous, destination);
+    assert.equal(transition.source, expected);
+    if (minutes !== undefined) assert.equal(transition.minutes, minutes);
+    const result = analytics.build({activities:[previous, destination]});
+    assert.equal(result.movement.travelMinutes, transition.minutes);
+    return result.movement.manualTimeCoverage;
+  });
+  assert.deepEqual(outcomes, [1, 1, 1, 1, 0, 0]);
+});

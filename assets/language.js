@@ -6,8 +6,6 @@
   var current = readLanguage();
   var originals = new WeakMap();
   var attributeOriginals = new WeakMap();
-  var trackedNodes = new Set();
-  var trackedElements = new Set();
   var observer;
 
   var en = {
@@ -218,7 +216,7 @@
 
   function translateTextNode(node) {
     if (!node || node.nodeType !== Node.TEXT_NODE || shouldSkip(node.parentElement)) return;
-    if (!originals.has(node)) { originals.set(node, node.nodeValue); trackedNodes.add(node); }
+    if (!originals.has(node)) originals.set(node, node.nodeValue);
     var original = originals.get(node);
     node.nodeValue = current === 'en' ? translateValue(original) : original;
   }
@@ -232,7 +230,6 @@
       if (!element.hasAttribute(name)) return;
       if (!(name in saved)) saved[name] = element.getAttribute(name);
       element.setAttribute(name, current === 'en' ? translateValue(saved[name]) : saved[name]);
-      trackedElements.add(element);
     });
   }
 
@@ -253,12 +250,7 @@
     document.documentElement.lang = current;
     document.documentElement.dir = current === 'en' ? 'ltr' : 'rtl';
     document.body && document.body.classList.toggle('language-english', current === 'en');
-    trackedNodes.forEach(function (node) { if (node.isConnected) node.nodeValue = current === 'en' ? translateValue(originals.get(node)) : originals.get(node); });
-    trackedElements.forEach(function (element) {
-      if (!element.isConnected) return;
-      var saved = attributeOriginals.get(element) || {};
-      Object.keys(saved).forEach(function (name) { element.setAttribute(name, current === 'en' ? translateValue(saved[name]) : saved[name]); });
-    });
+    // Reapply only to the live tree. Removed views can be collected because the originals are weakly keyed.
     process(document.body);
     var selector = document.querySelector('[data-language-selector]');
     if (selector) {

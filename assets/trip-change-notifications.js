@@ -52,6 +52,91 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   root.TravelMateTripChangeNotifications = helpers;
   if (typeof document === 'undefined') return;
+  var settingsHash='#travelmate-notification-settings', settingsReceiptKey='travelmate:notification-settings-return';
+  function sessionLineage(session) {
+    try {
+      var claims=session.access_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');
+      var id=JSON.parse(root.atob(claims)).session_id;
+      return typeof id==='string' && id ? id : null;
+    } catch (error) { return null; }
+  }
+
+  if (document.body.classList.contains('home-page')) {
+    var restoringSettings=false;
+    async function restoreSettings() {
+      if (restoringSettings || root.location.hash!==settingsHash) return;
+      var owner=root.TravelMateHomeOwner, profile=root.TravelMateProfile40, account=owner?.snapshot();
+      if (!account?.ready || !profile || !root.TravelMateUserProfile ||
+          !document.querySelector('[data-v121-home] .v121-home-dock')) return;
+      restoringSettings=true;
+      var receipt;
+      try {
+        receipt=JSON.parse(root.sessionStorage.getItem(settingsReceiptKey)||'null');
+        root.sessionStorage.removeItem(settingsReceiptKey);
+        var currentURL=new URL(root.location.href);currentURL.hash='';
+        root.history.replaceState(root.history.state,'',currentURL);
+        var source=new URL(document.referrer), expected=new URL('trip/custom/index.html',currentURL);
+        var entry=root.navigation?.currentEntry;
+        if (source.origin!==expected.origin || source.pathname!==expected.pathname ||
+            !receipt || receipt.expires<Date.now() || receipt.actor!==account.user?.id) return;
+        var session=await root.TravelMateCloud?.getSession?.();
+        var latest=owner.snapshot();
+        if (root.location.href===currentURL.href && (!entry || root.navigation.currentEntry===entry) &&
+            receipt.expires>=Date.now() && !profile.isOpen() && !document.querySelector('dialog[open]') &&
+            latest.ready && latest.generation===account.generation && latest.user?.id===receipt.actor &&
+            session?.user?.id===receipt.actor && Number(session.expires_at)*1000>Date.now() &&
+            sessionLineage(session)===receipt.lineage) {
+          profile.open('18',document.querySelector('[data-v121-home] h1'));
+        }
+      } catch (error) { /* A missing or retired receipt leaves normal Home active. */ }
+    }
+    root.addEventListener('travelmate:home-rendered',restoreSettings);
+    root.addEventListener('travelmate:home-auth',restoreSettings);
+    root.addEventListener('travelmate:assistant-shell-ready',restoreSettings);
+    queueMicrotask(restoreSettings);
+    helpers.openAccount = function (opener) {
+      var owner = root.TravelMateHomeOwner, navigation = root.TravelMateHomeNavigation;
+      var account = owner?.snapshot();
+      if (!account?.ready || !account.user?.id || !navigation ||
+          document.querySelector('.trip-notification-panel:not([hidden])')) return false;
+      var panel = document.createElement('dialog');
+      panel.className = 'trip-notification-panel';
+      panel.dataset.waveScreen = '49';
+      panel.innerHTML = '<header><h2 id="account-notifications-title">מרכז התראות ועדכונים</h2><button type="button" aria-label="סגירת ההתראות">‹</button></header>' +
+        '<div class="trip-notification-status">עדכוני טיול מוצגים מתוך טיול משותף שנבחר. לא נבחר טיול במסך זה.</div>' +
+        '<footer><button type="button" data-trip-notification-settings>הגדרות התראות</button></footer>';
+      panel.setAttribute('aria-labelledby', 'account-notifications-title');
+      var listeners = new AbortController();
+      function close(fromHistory, restoreFocus) {
+        if (!panel.isConnected) return;
+        listeners.abort();
+        panel.close(); panel.remove();
+        if (!fromHistory) navigation.closeOverlay('notifications49');
+        if (restoreFocus && opener?.isConnected) opener.focus();
+      }
+      var options = { signal: listeners.signal };
+      panel.querySelector('button').addEventListener('click', function () { close(false, true); }, options);
+      panel.querySelector('[data-trip-notification-settings]').addEventListener('click',function () {
+        var profile=root.TravelMateProfile40, current=owner.snapshot();
+        if (!profile || !current?.ready || current.user?.id!==account.user.id || current.generation!==account.generation) return;
+        close(true,false);
+        if (!profile.open('18',opener) && opener?.isConnected) opener.focus();
+        navigation.closeOverlay('notifications49');
+      },options);
+      panel.addEventListener('cancel', function (event) { event.preventDefault(); close(false, true); }, options);
+      root.addEventListener('travelmate:account-context-changed', function () { close(false, false); }, options);
+      root.addEventListener('travelmate:home-auth', function () {
+        var current=owner.snapshot();
+        if (!current?.ready || current.user?.id!==account.user.id || current.generation!==account.generation) close(false, false);
+      }, options);
+      root.addEventListener('pagehide', function () { close(false, false); }, options);
+      document.body.append(panel);
+      panel.showModal();
+      navigation.pushOverlay('notifications49', function () { close(true, true); });
+      return true;
+    };
+    return;
+  }
 
   var cloud = root.TravelMateCloud;
   if (!cloud) return;
@@ -59,10 +144,115 @@
 
   var state = {
     trip: null, session: null, members: [], events: [], lastReadId: 0,
-    unsubscribe: null, authSubscription: null, open: false, activated: false,
-    refreshPromise: null, lastRefreshAt: 0, opener: null, accountToken: 0
+    unsubscribe: null, authSubscription: null, open: false, panelSequence: 0, activated: false,
+    refreshPromise: null, refreshIdentity: '', lastRefreshAt: 0, opener: null, accountToken: 0,
+    lease: null, leaseTimer: null, leaseSubscription: null, feedPromise: null, pendingSignIn: null,
+    frozen: false,
+    startToken: 0, tripEpoch: 0, unloaded: false, suspended: false, registrationEpoch: 0,
+    routeIdentity: routeIdentity(), suspendedIdentity: null, retirementReason: null, identityGeneration: null
   };
   var ui = {};
+  var offlineNotice;
+  function syncOfflineNotice() {
+    if (navigator.onLine !== false) {
+      if (offlineNotice) offlineNotice.remove();
+      return;
+    }
+    if (!offlineNotice) {
+      offlineNotice = document.createElement('p');
+      offlineNotice.dataset.tripPublicOfflineNotice = '';
+      offlineNotice.setAttribute('role', 'status');
+    }
+    if (!offlineNotice.isConnected) document.body.appendChild(offlineNotice);
+    offlineNotice.textContent = 'לא מקוון. חלק מהפעולות אינן זמינות כעת.';
+  }
+
+  function routeIdentity() {
+    // Non-browser contract harnesses have no Location; browsers always do.
+    if (!root.location) return null;
+    var query = new URLSearchParams(root.location.search);
+    return JSON.stringify([root.location.pathname, query.get('id'), query.get('owner'), query.get('invite')]);
+  }
+  function matchingRoute() { return routeIdentity() === state.routeIdentity; }
+  function accountIdentity() {
+    return JSON.stringify([typeof cloud.currentUserId === 'function' ? cloud.currentUserId() : currentUserId(),
+      typeof cloud.currentIdentityGeneration === 'function' ? cloud.currentIdentityGeneration() : null]);
+  }
+  function admittedMembership() {
+    return leaseCurrent() && Boolean(state.unsubscribe) && verifiesMembership(state.members);
+  }
+  function verifiesMembership(members) {
+    if (!Array.isArray(members) || members.length < 2) return false;
+    var matches = members.filter(function (member) { return member?.user_id === currentUserId(); });
+    return matches.length === 1 && (currentUserId() === ownerId() ? matches[0].role === 'owner' :
+      ['editor', 'viewer'].includes(matches[0].role));
+  }
+  function currentLease() {
+    if (state.unloaded || state.frozen || document.visibilityState === 'hidden' || !matchingRoute() ||
+        !state.trip || !currentUserId() || navigator.onLine === false) return null;
+    var lease = cloud.currentSessionLease?.();
+    return lease && lease.lineage && lease.actor === currentUserId() &&
+      lease.generation === state.identityGeneration && lease.expiresAt > Date.now() ? lease : null;
+  }
+  function leaseCurrent() {
+    return state.lease !== null && currentLease() === state.lease;
+  }
+  function retirePresentation() {
+    state.accountToken += 1;
+    state.refreshPromise = null; state.refreshIdentity = ''; state.lastRefreshAt = 0;
+    stopRealtime();
+    clearNotificationData();
+  }
+  function reconcileLease() {
+    var lease = currentLease(), previous = state.lease;
+    // Only the canonical authority can extend the lineage already admitted for this page.
+    if (!lease || previous && lease.lineage !== previous.lineage) {
+      clearTimeout(state.leaseTimer);
+      state.leaseTimer = null;
+      if (state.unsubscribe || state.feedPromise || state.refreshPromise || state.members.length || state.open) retirePresentation();
+      return false;
+    }
+    if (lease !== previous) {
+      retirePresentation();
+      state.lease = lease;
+      clearTimeout(state.leaseTimer);
+      state.leaseTimer = null;
+    }
+    if (state.leaseTimer === null) {
+      state.leaseTimer = setTimeout(function () {
+        state.leaseTimer = null;
+        if (state.lease === lease) refreshAndSubscribe(false);
+      }, Math.min(2147483647, Math.max(0, lease.expiresAt - Date.now())));
+    }
+    return true;
+  }
+  function clearNotificationData() {
+    state.events = []; state.members = []; state.lastReadId = 0;
+    closePanel(false); setLaunchersVisible(false);
+    state.opener = null;
+    if (ui.list) ui.list.textContent = '';
+    if (ui.status) ui.status.textContent = '';
+    if (ui.readAll) ui.readAll.disabled = true;
+    [ui.desktopButton, ui.mobileButton].forEach(function (button) {
+      if (!button) return;
+      var badge = button.querySelector('[data-trip-notification-badge]'); if (badge) badge.remove();
+      button.setAttribute('aria-label', 'פתיחת עדכוני הטיול');
+      button.setAttribute('aria-expanded', 'false');
+    });
+    publishContext(0);
+  }
+  // Retire private DOM synchronously, before asynchronous unsubscribe settles.
+  function retireNotifications(suspended, reason) {
+    var resumable = suspended === true && (!state.unloaded || state.suspended || state.retirementReason === 'beforeunload');
+    if (!state.suspended) state.suspendedIdentity = resumable ? accountIdentity() : null;
+    state.unloaded = true; state.suspended = resumable; state.activated = false;
+    state.retirementReason = reason || 'context'; state.registrationEpoch += 1;
+    state.tripEpoch += 1; state.session = null; state.lease = null; state.pendingSignIn = null;
+    clearTimeout(state.leaseTimer); state.leaseTimer = null;
+    retirePresentation();
+    if (state.leaseSubscription) { state.leaseSubscription(); state.leaseSubscription = null; }
+    if (state.authSubscription) { state.authSubscription(); state.authSubscription = null; }
+  }
 
   function escapeHtml(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (character) {
@@ -76,6 +266,11 @@
 
   function ownerId() {
     return state.trip ? String(state.trip.ownerId || currentUserId()) : '';
+  }
+  function contextIdentity() {
+    return JSON.stringify([state.accountToken, state.tripEpoch, accountIdentity(), routeIdentity(), currentUserId(), ownerId(),
+      state.trip && String(state.trip.id || ''), state.trip && String(state.trip.version || ''),
+      state.trip && String(state.trip.updatedAt || '')]);
   }
 
   function memberName(userId) {
@@ -130,6 +325,23 @@
       '<div class="trip-notification-status" data-trip-notification-status role="status" aria-live="polite"></div>' +
       '<div class="trip-notification-list" data-trip-notification-list></div>' +
       '<footer><button type="button" data-trip-notification-read-all><i class="fa-solid fa-check-double" aria-hidden="true"></i> סמן הכול כנקרא</button><small>העדכונים נשמרים בענן ומושלמים אחרי חזרה מחיבור לא מקוון.</small></footer>';
+    if (document.body.dataset.screenId === '06') {
+      ui.panel.dataset.waveScreen = '49';
+      ui.panel.querySelector('#trip-notification-title').textContent = 'מרכז התראות ועדכונים';
+      ui.panel.querySelector('[data-trip-notification-close] i').className = 'fa-solid fa-chevron-right';
+      var settings=document.createElement('button');
+      settings.type='button';settings.dataset.tripNotificationSettings='';settings.textContent='הגדרות התראות';
+      settings.addEventListener('click',function () {
+        if (!state.open || !reconcileLease() || !admittedMembership()) return;
+        var lineage=sessionLineage(state.session), actor=currentUserId();
+        if (!lineage) return;
+        try {
+          root.sessionStorage.setItem(settingsReceiptKey,JSON.stringify({actor:actor,lineage:lineage,expires:Date.now()+15000}));
+          root.location.assign(new URL('../../index.html'+settingsHash,root.location.href));
+        } catch (error) { ui.status.textContent='הגדרות החשבון אינן זמינות כעת.'; }
+      });
+      ui.panel.querySelector('footer')?.append(settings);
+    }
     document.body.appendChild(ui.panel);
     ui.list = ui.panel.querySelector('[data-trip-notification-list]');
     ui.status = ui.panel.querySelector('[data-trip-notification-status]');
@@ -144,6 +356,11 @@
       if (item) openEvent(item);
     });
     ui.panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { event.preventDefault(); closePanel(); } });
+    if (ui.panel.dataset.waveScreen === '49') {
+      document.addEventListener('click', function (event) {
+        if (state.open && event.target.closest('[data-v121-dock] :is(.ai-orb,[data-mobile-menu])')) closePanel(false);
+      }, true);
+    }
   }
 
   function setLaunchersVisible(visible) {
@@ -152,11 +369,12 @@
   }
 
   root.TravelMateTripChangeContext = Object.freeze({ snapshot: function () {
-    return Object.freeze({ ready: Boolean(state.session && state.members.length > 1), unreadCount: unreadCount(state.events, currentUserId(), state.lastReadId) });
+    var ready = admittedMembership();
+    return Object.freeze({ ready: ready, unreadCount: ready ? unreadCount(state.events, currentUserId(), state.lastReadId) : 0 });
   }});
 
   function publishContext(count) {
-    root.dispatchEvent(new CustomEvent('travelmate:trip-change-context', { detail: { ready: Boolean(state.session && state.members.length > 1), unreadCount: Number(count || 0) } }));
+    root.dispatchEvent(new CustomEvent('travelmate:trip-change-context', { detail: { ready: admittedMembership(), unreadCount: admittedMembership() ? Number(count || 0) : 0 } }));
   }
 
   function updateBadges() {
@@ -177,6 +395,7 @@
   }
 
   function render() {
+    if (!admittedMembership()) return;
     updateBadges();
     var mine = currentUserId();
     var items = externalEvents(state.events, mine).slice().sort(function (a, b) { return numericId(b.id) - numericId(a.id); }).slice(0, 40);
@@ -194,86 +413,116 @@
     }).join('');
   }
 
-  function mergeEvent(event) {
-    if (!event || !numericId(event.id)) return;
-    var existing = state.events.findIndex(function (item) { return String(item.id) === String(event.id); });
-    if (existing === -1) state.events.push(event);
-    else state.events[existing] = event;
-    state.events.sort(function (a, b) { return numericId(a.id) - numericId(b.id); });
-    if (state.events.length > 100) state.events = state.events.slice(-100);
-  }
-
   async function refresh(force) {
-    if (!state.session || !state.trip || navigator.onLine === false) {
-      if (ui.status) ui.status.textContent = navigator.onLine === false ? 'לא מקוון · העדכונים יושלמו כשהחיבור יחזור.' : '';
-      return;
-    }
-    if (state.refreshPromise) return state.refreshPromise;
+    if (!reconcileLease() || !state.unsubscribe) return;
+    var identity = contextIdentity();
+    if (state.refreshPromise && state.refreshIdentity === identity) return state.refreshPromise;
     if (!force && Date.now() - state.lastRefreshAt < 5000) return;
     var token = state.accountToken;
+    state.refreshIdentity = identity;
+    var requestOwner = ownerId(), requestTrip = String(state.trip.id);
     state.refreshPromise = (async function () {
       try {
         ui.status.textContent = 'מסנכרן עדכונים…';
         var values = await Promise.all([
-          cloud.listTripChangeEvents(ownerId(), state.trip.id, 100),
-          cloud.getTripChangeReadState(ownerId(), state.trip.id),
-          cloud.listTripMembers(ownerId(), state.trip.id)
+          cloud.listTripChangeEvents(requestOwner, requestTrip, 100),
+          cloud.getTripChangeReadState(requestOwner, requestTrip),
+          cloud.listTripMembers(requestOwner, requestTrip)
         ]);
-        if (token !== state.accountToken) return;
+        if (token !== state.accountToken || identity !== contextIdentity()) return;
+        if (!leaseCurrent()) { reconcileLease(); return; }
+        if (!verifiesMembership(values[2])) { retirePresentation(); return; }
         state.events = values[0] || [];
         state.lastReadId = numericId(values[1] && values[1].last_read_event_id);
-        state.members = values[2] || [];
-        var member = state.members.some(function (item) { return String(item.user_id) === currentUserId(); });
-        if (!member) { setLaunchersVisible(false); await stopRealtime(); return; }
-        setLaunchersVisible(state.members.length > 1);
+        state.members = values[2];
+        setLaunchersVisible(true);
         state.lastRefreshAt = Date.now();
         ui.status.textContent = '';
         render();
       } catch (error) {
-        if (token !== state.accountToken) return;
+        if (token !== state.accountToken || identity !== contextIdentity()) return;
         console.error('TravelMate trip change refresh failed', error);
-        state.events = [];
-        state.members = [];
-        state.lastReadId = 0;
-        render();
-        setLaunchersVisible(false);
-        await stopRealtime();
-        ui.status.textContent = 'לא ניתן לרענן כרגע את עדכוני הטיול.';
+        retirePresentation();
       } finally {
-        if (token === state.accountToken) state.refreshPromise = null;
+        if (token === state.accountToken && identity === state.refreshIdentity) state.refreshPromise = null;
       }
     })();
     return state.refreshPromise;
   }
 
-  async function stopRealtime() {
+  function stopRealtime() {
+    state.startToken += 1;
+    state.feedPromise = null;
     if (!state.unsubscribe) return;
     var unsubscribe = state.unsubscribe;
     state.unsubscribe = null;
     try { unsubscribe(); } catch (error) {}
   }
 
-  async function startRealtime() {
-    await stopRealtime();
-    if (!state.session || !state.trip || navigator.onLine === false) return;
-    var token = state.accountToken;
-    state.unsubscribe = await cloud.subscribeToTripChangeEvents(ownerId(), state.trip.id, function (event) {
-      if (token !== state.accountToken) return;
-      mergeEvent(event);
-      render();
-      if (ui.desktopButton && ui.desktopButton.hidden) refresh(true);
-      if (String(event.actor_user_id || '') !== currentUserId()) ui.status.textContent = 'נוסף עדכון חדש לטיול.';
+  function startRealtime() {
+    if (state.feedPromise) return state.feedPromise;
+    var startToken = ++state.startToken, identity = contextIdentity();
+    function current() {
+      return startToken === state.startToken && identity === contextIdentity() && leaseCurrent();
+    }
+    var followupAfter = null;
+    function refreshFromSignal() {
+      // A read already in flight can predate this signal. Read again once it settles.
+      if (!current() || !state.unsubscribe) return;
+      var pending = state.refreshIdentity === identity && state.refreshPromise;
+      if (!pending) { refresh(true); return; }
+      if (followupAfter === pending) return;
+      followupAfter = pending;
+      function followUp() {
+        if (followupAfter !== pending) return;
+        followupAfter = null;
+        if (current() && state.unsubscribe) refresh(true);
+      }
+      pending.then(followUp, followUp);
+    }
+    state.feedPromise = Promise.resolve().then(function () {
+      if (!current()) return;
+      return cloud.subscribeToTripChangeEvents(ownerId(), String(state.trip.id), refreshFromSignal, function (status) {
+        if (!current()) return;
+        retirePresentation();
+        if (status.eventType === 'MEMBERSHIP_CHANGED') refreshAndSubscribe(true);
+      });
+    }).then(function (unsubscribe) {
+      if (!current()) { if (typeof unsubscribe === 'function') unsubscribe(); return; }
+      if (typeof unsubscribe !== 'function') { retirePresentation(); return; }
+      state.unsubscribe = unsubscribe;
+    }).catch(function (error) {
+      if (current()) {
+        console.error('TravelMate trip change realtime failed', error);
+        retirePresentation();
+      }
+    }).finally(function () {
+      if (startToken === state.startToken) state.feedPromise = null;
     });
+    return state.feedPromise;
   }
 
-  async function markThrough(eventId) {
+  async function markThrough(eventId, panelSequence) {
     var value = numericId(eventId);
-    if (!value || !state.session) return;
+    if (!value || !reconcileLease() || !admittedMembership()) return;
+    var token = state.accountToken, tripId = String(state.trip.id), userId = currentUserId(), identity = contextIdentity();
+    function current() {
+      return admittedMembership() && token === state.accountToken && identity === contextIdentity() && state.trip &&
+        String(state.trip.id) === tripId && currentUserId() === userId;
+    }
     try {
       var saved = await cloud.markTripChangesRead(ownerId(), state.trip.id, value);
+      if (!current()) return;
+      var restoreFocus = panelSequence === state.panelSequence && state.open && document.activeElement === ui.readAll;
       state.lastReadId = Math.max(state.lastReadId, numericId(saved));
       render();
+      if (restoreFocus && panelSequence === state.panelSequence && state.open && current() &&
+          !ui.panel.hidden && ui.readAll.disabled && ui.close.isConnected &&
+          (document.activeElement === ui.readAll || document.activeElement === document.body)) {
+        ui.close.focus({preventScroll:true});
+      }
     } catch (error) {
+      if (!current()) return;
       console.error('TravelMate mark trip changes read failed', error);
       ui.status.textContent = 'העדכון נפתח, אך סימון הקריאה לא נשמר כרגע.';
     }
@@ -282,28 +531,41 @@
   async function markAllRead() {
     if (!state.events.length) return;
     var latest = state.events.reduce(function (max, event) { return Math.max(max, numericId(event.id)); }, 0);
-    if (latest) await markThrough(latest);
+    if (latest) await markThrough(latest, state.panelSequence);
   }
 
   function openPanel(opener) {
-    if (!state.session || state.members.length < 2 || !state.members.some(function (member) { return String(member.user_id) === currentUserId(); }) || (opener && opener.hidden)) return;
+    if (!reconcileLease() || !admittedMembership() || (opener && opener.hidden)) return;
     state.opener = opener || document.activeElement;
+    state.panelSequence += 1;
     state.open = true;
     ui.panel.hidden = false;
     document.body.classList.add('trip-notifications-open');
+    if (ui.panel.dataset.waveScreen === '49' && root.TravelMateHistory) {
+      document.dispatchEvent(new Event('travelmate:request-close-mobile-menu'));
+      root.TravelMateHistory.pushOverlay('notifications49', function () { closePanel(true, true); });
+    }
     [ui.desktopButton, ui.mobileButton].forEach(function (button) { if (button) button.setAttribute('aria-expanded', 'true'); });
     render();
     refresh(true);
     ui.close.focus();
   }
 
-  function closePanel(restoreFocus) {
+  function closePanel(restoreFocus, fromHistory) {
     if (!ui.panel || ui.panel.hidden) return;
     state.open = false;
     ui.panel.hidden = true;
     document.body.classList.remove('trip-notifications-open');
+    if (!fromHistory && ui.panel.dataset.waveScreen === '49') root.TravelMateHistory?.closeOverlay('notifications49');
     [ui.desktopButton, ui.mobileButton].forEach(function (button) { if (button) button.setAttribute('aria-expanded', 'false'); });
-    if (restoreFocus !== false && state.opener && typeof state.opener.focus === 'function' && !state.opener.hidden) state.opener.focus();
+    var target = state.opener;
+    state.opener = null;
+    if (restoreFocus !== false && target?.isConnected && typeof target.focus === 'function' && !target.hidden) {
+      if (ui.panel.dataset.waveScreen === '49' && target.closest('.sidebar') && !document.body.classList.contains('mobile-menu-open')) {
+        target = document.querySelector('[data-v121-dock] [data-mobile-menu]') || target;
+      }
+      target.focus();
+    }
   }
 
   function findLocalRecord(event) {
@@ -314,11 +576,60 @@
     return list.find(function (item) { return String(item.id) === String(event.entity_id); }) || null;
   }
 
-  function focusExactEvent(event) {
+  function openActivityFromNotification(event, identity) {
+    var controller = new AbortController(), timer, deadline = Date.now() + 3500;
+    var options = { capture: true, signal: controller.signal };
+    function cancel() { clearTimeout(timer); controller.abort(); }
+    // A later user action, route or account owns the presentation and focus.
+    document.addEventListener('pointerdown', cancel, options);
+    document.addEventListener('keydown', cancel, options);
+    document.addEventListener('click', function (e) { if (e.isTrusted) cancel(); }, options);
+    root.addEventListener('pagehide', cancel, options);
+    root.addEventListener('travelmate:viewchange', function (e) {
+      if (e.detail && e.detail.view !== 'plan') cancel();
+    }, options);
+    function retry() {
+      if (Date.now() >= deadline) cancel();
+      else timer = setTimeout(openWhenReady, 75);
+    }
+    function openWhenReady() {
+      if (controller.signal.aborted || !admittedMembership() || identity !== contextIdentity()) { cancel(); return; }
+      var activity = findLocalRecord(event);
+      if (!activity) { cancel(); return; }
+      var plan = document.querySelector('.v121-plan-native');
+      // The router may still be releasing the notification overlay.
+      if (document.body.dataset.tripView !== 'plan' || !plan || !plan.getClientRects().length) { retry(); return; }
+      if (plan.closest('[hidden],[inert]') || document.querySelector('.v121-activity-page')) { cancel(); return; }
+      var row = Array.from(plan.querySelectorAll('[data-wave-activity-id]')).find(function (node) {
+        return node.dataset.waveActivityId === String(activity.id);
+      });
+      var button = row && row.querySelector('[data-wave-activity-open]');
+      if (button && !button.disabled && button.getClientRects().length) {
+        cancel();
+        root.TravelMateActivityPresentation.open(activity.id, button);
+        return;
+      }
+      var day = Array.from(plan.querySelectorAll('[data-wave-plan-date]')).find(function (node) {
+        return node.dataset.wavePlanDate === String(activity.date);
+      });
+      if (day && day.getAttribute('aria-pressed') !== 'true') { day.click(); retry(); return; }
+      cancel();
+    }
+    openWhenReady();
+  }
+
+  function focusExactEvent(event, admittedIdentity) {
+    if (!admittedMembership() || admittedIdentity !== contextIdentity()) return;
     if (!event.entity_id || event.action === 'removed') return;
+    var identity = contextIdentity();
     var deadline = Date.now() + 3500;
     var record = findLocalRecord(event);
+    if (event.entity_type === 'activity' && record && typeof root.TravelMateActivityPresentation?.open === 'function') {
+      openActivityFromNotification(event, admittedIdentity);
+      return;
+    }
     function attempt() {
+      if (!admittedMembership() || identity !== contextIdentity()) return;
       if (event.entity_type === 'activity' && record && record.date && root.TravelMatePlanner && typeof root.TravelMatePlanner.openDay === 'function') root.TravelMatePlanner.openDay(record.date);
       var nodes = event.entity_type === 'activity' ? document.querySelectorAll('[data-activity-id]') : document.querySelectorAll('[data-saved-shelf-id]');
       var target = [].find.call(nodes, function (node) {
@@ -343,6 +654,8 @@
   }
 
   async function openEvent(event) {
+    if (!reconcileLease() || !admittedMembership()) return;
+    var admittedIdentity = contextIdentity();
     closePanel(false);
     markThrough(event.id);
     var view = targetView(event);
@@ -352,52 +665,147 @@
       if (link) link.click();
     }
     if (event.entity_id && event.action !== 'removed' && (event.entity_type === 'activity' || event.entity_type === 'place')) {
-      Promise.resolve().then(function () { focusExactEvent(event); });
+      Promise.resolve().then(function () { focusExactEvent(event, admittedIdentity); });
     }
   }
 
   async function resetForSession(session) {
-    state.accountToken += 1;
-    await stopRealtime();
+    state.pendingSignIn = null;
+    clearTimeout(state.leaseTimer); state.leaseTimer = null; state.lease = null;
     state.session = session || null;
-    state.events = [];
-    state.members = [];
-    state.lastReadId = 0;
-    state.lastRefreshAt = 0;
-    state.refreshPromise = null;
-    closePanel(false);
-    setLaunchersVisible(false);
-    render();
-    if (!state.session || !state.trip) return;
+    state.identityGeneration = typeof cloud.currentIdentityGeneration === 'function' ? cloud.currentIdentityGeneration() : null;
+    retirePresentation();
+    if (state.unloaded || !state.session || !state.trip) return;
     state.trip.ownerId = state.trip.ownerId || state.session.user.id;
-    await refresh(true);
-    if (state.members.some(function (item) { return String(item.user_id) === currentUserId(); })) {
-      try { await startRealtime(); } catch (error) { console.error('TravelMate trip change realtime failed', error); }
-    }
+    await refreshAndSubscribe();
   }
 
-  async function initialize() {
-    state.trip = await tripReady;
-    if (!state.trip) return;
-    createUi();
-    var session = await cloud.getSession();
-    await resetForSession(session);
-    state.activated = true;
-    state.authSubscription = await cloud.onAuthChange(function (event, nextSession) {
-      var nextId = nextSession && nextSession.user ? String(nextSession.user.id) : '';
-      if (nextId === currentUserId() && event !== 'SIGNED_OUT') return;
-      resetForSession(nextSession).catch(function (error) { console.error('TravelMate notification auth reset failed', error); });
+  function finishPendingSignIn() {
+    var pending = state.pendingSignIn, lease = currentLease();
+    if (!pending || pending.verifying || !lease || lease.generation !== pending.generation ||
+        lease.lineage === pending.previousLineage) return;
+    pending.verifying = true;
+    // Canonical lease publication and the SDK callback can arrive in either order.
+    cloud.getSession().then(function (verified) {
+      if (state.pendingSignIn !== pending) return;
+      var live = currentLease();
+      if (live && verified?.user?.id === live.actor && live.generation === pending.generation &&
+          live.lineage !== pending.previousLineage && sessionLineage(verified) === pending.sessionId) {
+        return resetForSession(verified);
+      }
+    }).catch(function () {}).finally(function () {
+      if (state.pendingSignIn !== pending) return;
+      pending.verifying = false;
+      if (currentLease()?.lineage !== lease.lineage) finishPendingSignIn();
     });
   }
 
+  async function initialize() {
+    var admission = state.accountToken;
+    var requestedReady = root.travelMateTripReady || tripReady;
+    var trip = await requestedReady;
+    if (!trip || state.unloaded || admission !== state.accountToken || requestedReady !== (root.travelMateTripReady || tripReady) || !matchingRoute()) return;
+    state.trip = trip;
+    if (!ui.panel) createUi();
+    syncOfflineNotice();
+    var session = await cloud.getSession();
+    if (state.unloaded || admission !== state.accountToken) return;
+    if (typeof cloud.onSessionLeaseChange === 'function') {
+      state.leaseSubscription = cloud.onSessionLeaseChange(function () {
+        refreshAndSubscribe(true);
+        finishPendingSignIn();
+      });
+    }
+    var initialRefresh = resetForSession(session);
+    if (state.unloaded) return;
+    state.activated = true;
+    var registrationEpoch = state.registrationEpoch, disposed = false;
+    var authHandle = await cloud.onAuthChange(function (event, nextSession) {
+      if (state.unloaded || disposed || registrationEpoch !== state.registrationEpoch) return;
+      var nextId = nextSession && nextSession.user ? String(nextSession.user.id) : '';
+      if (nextId === currentUserId() && event !== 'SIGNED_OUT') {
+        var sessionId = sessionLineage(nextSession);
+        if (event !== 'SIGNED_IN' || !sessionId || sessionId === sessionLineage(state.session)) return;
+        if (state.pendingSignIn?.sessionId !== sessionId) {
+          state.pendingSignIn = {sessionId:sessionId, generation:state.identityGeneration,
+            previousLineage:state.lease?.lineage, verifying:false};
+          retirePresentation();
+        }
+        finishPendingSignIn();
+        return;
+      }
+      resetForSession(nextSession).catch(function (error) { console.error('TravelMate notification auth reset failed', error); });
+    });
+    var subscription = authHandle && authHandle.data && authHandle.data.subscription;
+    if (!subscription && authHandle && typeof authHandle.unsubscribe === 'function') subscription = authHandle;
+    var disposeAuth = function () {
+      if (disposed) return;
+      disposed = true;
+      if (subscription && typeof subscription.unsubscribe === 'function') {
+        try { subscription.unsubscribe(); } catch (error) {}
+      }
+    };
+    if (state.unloaded || registrationEpoch !== state.registrationEpoch) disposeAuth(); else state.authSubscription = disposeAuth;
+    await initialRefresh;
+  }
+
+  async function refreshAndSubscribe(force) {
+    if (!reconcileLease()) return;
+    var identity = contextIdentity();
+    if (!state.unsubscribe) await startRealtime();
+    if (identity === contextIdentity() && leaseCurrent()) return refresh(force);
+  }
+
+  root.addEventListener('travelmate:canonical-trip-replaced', function (event) {
+    if (state.unloaded || !state.session || !state.trip) return;
+    var detail = event.detail || {}, id = String(state.trip.id), owner = ownerId();
+    if (String(detail.userId || '') !== currentUserId() || String(detail.tripId || '') !== id ||
+        !detail.trip || String(detail.trip.id) !== id || String(detail.trip.ownerId || '') !== owner) return;
+    var store = root.TravelMateTripStore;
+    var latest = store && typeof store.getTrip === 'function' && store.getTrip(id, owner);
+    if (!latest || String(latest.id) !== id || String(latest.ownerId || '') !== owner) return;
+    state.trip = latest;
+    state.tripEpoch += 1;
+    retirePresentation();
+    refreshAndSubscribe(true);
+  });
+
   root.addEventListener('online', function () {
     if (!state.activated || !state.session) return;
-    refresh(true).then(startRealtime).catch(function (error) { console.error('TravelMate notification reconnect failed', error); });
+    refreshAndSubscribe(true);
   });
-  root.addEventListener('focus', function () { if (state.activated && state.session) refresh(false); });
-  root.addEventListener('travelmate:sync-restored', function () { if (state.activated && state.session) refresh(true); });
-  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && state.activated && state.session) refresh(false); });
-  root.addEventListener('beforeunload', function () { stopRealtime(); });
+  root.addEventListener('offline', function () { if (state.session) reconcileLease(); });
+  root.addEventListener('online', syncOfflineNotice);
+  root.addEventListener('offline', syncOfflineNotice);
+  root.addEventListener('focus', function () { if (state.session) refreshAndSubscribe(true); });
+  root.addEventListener('travelmate:sync-restored', function () { if (state.session) refreshAndSubscribe(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (!state.session) return;
+    if (document.visibilityState === 'hidden') reconcileLease();
+    else { refreshAndSubscribe(true); finishPendingSignIn(); }
+  });
+  document.addEventListener('freeze', function () {
+    state.frozen = true;
+    if (state.session) reconcileLease();
+  });
+  document.addEventListener('resume', function () {
+    state.frozen = false;
+    if (state.session) { refreshAndSubscribe(true); finishPendingSignIn(); }
+  });
+  root.addEventListener('travelmate:account-context-changed', function () { retireNotifications(false, 'account'); });
+  root.addEventListener('popstate', function () { if (state.trip && !matchingRoute()) retireNotifications(false, 'route'); });
+  root.addEventListener('pagehide', function (event) { retireNotifications(event.persisted, 'pagehide'); });
+  root.addEventListener('pageshow', function (event) {
+    if (!event.persisted || !state.suspended) return;
+    var suspendedEpoch = state.registrationEpoch;
+    // The canonical trip owner replaces its readiness promise during pageshow.
+    Promise.resolve().then(function () {
+      if (!state.suspended || suspendedEpoch !== state.registrationEpoch || !matchingRoute() || state.suspendedIdentity !== accountIdentity()) return;
+      state.suspended = false; state.unloaded = false;
+      initialize().catch(function (error) { console.error('TravelMate notification resume failed', error); });
+    });
+  });
+  root.addEventListener('beforeunload', function () { retireNotifications(false, 'beforeunload'); });
 
   initialize().catch(function (error) { console.error('TravelMate trip change notifications failed', error); });
 })(typeof window !== 'undefined' ? window : globalThis);

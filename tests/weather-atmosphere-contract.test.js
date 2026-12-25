@@ -220,6 +220,20 @@ test('weather context exposes exact hourly evidence without new GPS', () => {
 });
 
 
-test('legacy forecast cache without hourly data is refreshed', () => {
-  assert.ok(js.includes('cached && cached.data && cached.data.hourly && Array.isArray(cached.data.hourly.time)'));
+test('forecast cache refreshes missing, empty or truncated hourly data; complete cache stays reusable', async () => {
+  const start=js.indexOf('  async function fetchForecast('),end=js.indexOf('  function adviceFor(',start);
+  assert.ok(start>=0&&end>start);
+  const complete={current:{temperature_2m:20},hourly:{time:['2026-12-20T09:00'],weather_code:[0],precipitation_probability:[10],temperature_2m:[20],wind_speed_10m:[5]}};
+  async function run(cached,online=true){
+    let calls=0,writes=0;
+    const context={owns:()=>true,navigator:{onLine:online},localStorage:{getItem:()=>JSON.stringify({savedAt:Date.now(),data:cached}),setItem:()=>writes++},forecastCacheLifetime:60000,fetchJson:async()=>{calls++;return complete},wait:async()=>{}};
+    const forecast=vm.runInNewContext(js.slice(start,end)+'\nfetchForecast',context);
+    const result=await forecast({latitude:32,longitude:34},false,1);
+    return {calls,writes,source:result.source};
+  }
+  for(const hourly of [undefined,{time:[]},{...complete.hourly,temperature_2m:[]}]){
+    assert.deepEqual(await run({current:complete.current,hourly}),{calls:1,writes:1,source:'provider'});
+  }
+  assert.deepEqual(await run(complete),{calls:0,writes:0,source:'cache'});
+  assert.deepEqual(await run({current:complete.current},false),{calls:0,writes:0,source:'cache'});
 });

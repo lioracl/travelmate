@@ -13,10 +13,13 @@ test('skip links target focusable main content on every entry point', () => {
   });
 });
 
-test('Navo restores launcher focus before history-backed close', () => {
+test('Mate restores eligible launcher focus after history-backed close', () => {
   const source = read('assets/ai-assistant.js');
   assert.match(source, /history\.back\(\);/);
-  assert.match(source, /requestAnimationFrame\(function \(\) \{ if \(document\.contains\(ui\.orb\)\) ui\.orb\.focus\(\); \}\)/);
+  assert.match(source, /popstate[\s\S]*?if \(state\.open && !\(history\.state && history\.state\.travelMateOverlay === 'ai'\)\) \{ setOpen\(false, true\); \}/);
+  assert.match(source, /else \{ unlockPageScroll\(\); if \(document\.contains\(ui\.orb\)\) restoreNativeFocus\(\); \}/);
+  assert.match(source, /token!==mateOpenToken[\s\S]*state\.open\|\|!ui\.panel\.hidden/);
+  assert.match(source, /if\(eligible\(ui\.orb\)\)ui\.orb\.focus\(\)/);
 });
 
 
@@ -32,9 +35,9 @@ test('settings dialog traps focus and restores the launcher', () => {
   assert.match(source, /dialogReturnFocus = document\.activeElement/);
   assert.match(source, /closeButton\.focus\(\)/);
   assert.match(source, /function trapDialogFocus\(event\)/);
-  assert.match(source, /document\.contains\(target\)/);
-  assert.match(source, /target\.focus\(\)/);
-  assert.match(source, /target\.offsetParent === null/);
+  assert.match(source, /node\?\.isConnected/);
+  assert.match(source, /candidates\.find\(available\)\?\.focus\(/);
+  assert.match(source, /node\.getBoundingClientRect\(\)/);
   assert.match(source, /querySelector\('\[data-mobile-menu\]'\)/);
   assert.match(source, /matchMedia\('\(max-width: 900px\)'\)\.matches/);
 });

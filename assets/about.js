@@ -509,6 +509,8 @@
   }
   window.TravelMateSystemStatus = systemStatus;
 
+  if (document.currentScript?.hasAttribute('data-about-metadata-only')) return;
+
   function diagnosticValue(value) {
     return String(value).replace(/[&<>"']/g, function (char) { return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]; });
   }
@@ -539,17 +541,26 @@
   function modalHtml() {
     return '<section class="about-backdrop" data-about-modal aria-hidden="true"><div class="about-dialog" role="dialog" aria-modal="true" aria-labelledby="about-title"><header><div class="about-brand"><span><i class="fa-solid fa-route"></i></span><div><small>TravelMate</small><h2 id="about-title">אודות האפליקציה</h2></div></div><button class="about-close" type="button" data-about-close aria-label="סגירת אודות"><i class="fa-solid fa-xmark"></i></button></header><div class="about-content"><div class="about-version"><span>גרסה</span><strong>' + release.version + '</strong><small>' + release.label + ' · ' + release.date + '</small>' + webBuildHtml() + '</div><section><h3>הטיול שלך, במקום אחד</h3><p>TravelMate מרכזת את תכנון הטיול, המסלול, המקומות, התחבורה, המסמכים, התקציב והשיחה הקבוצתית בחוויה אחת שמסתנכרנת בין המכשירים.</p></section><section><h3>מה כלול בגרסה הזו?</h3><ul>' + releaseGroupsHtml() + '</ul></section><section class="about-rights"><h3><i class="fa-solid fa-copyright"></i> בעלות וזכויות שימוש</h3><p>© 2026 TravelMate. כל הזכויות שמורות לבעלי האפליקציה: <strong>ליאור אחלאו</strong> ו־<strong>נטלי ציינ׳י</strong>.</p><p>אין להעתיק, לשכפל, להפיץ, לפרסם, לשנות, למסחר או לעשות שימוש בקוד, בעיצוב, בתוכן, במאגרי המידע או במותג ללא אישור מראש ובכתב מבעלי האפליקציה. השימוש באפליקציה מותר בהתאם להרשאה ולתנאים שניתנו על ידי הבעלים.</p><p class="about-third-party">שמות, סמלים ושירותים של ספקים חיצוניים המופיעים באפליקציה שייכים לבעליהם, והשימוש בהם כפוף לתנאים של אותם ספקים.</p></section><section class="about-versioning"><h3>איך מספר הגרסה מתעדכן?</h3><div><span><b>1.0.1</b> תיקון נקודתי</span><span><b>1.1</b> פיצ׳ר או שיפור משמעותי</span><span><b>2.0</b> שינוי עמוק באפליקציה</span></div></section></div><footer><span><i class="fa-solid fa-shield-halved"></i> נבנה כדי לשמור את הטיול פרטי, נגיש ומסודר.</span><button type="button" data-about-close aria-label="סגירת אודות">סגירה</button></footer></div></section>';
   }
-  var aboutReturnFocus = null;
-  function openAbout() {
+  var aboutReturnFocus = null, aboutFocusTimer;
+  function openAbout(opener) {
     refreshWorkerDiagnostic();
     var modal = document.querySelector('[data-about-modal]');
     if (!modal) return;
-    aboutReturnFocus = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    window.clearTimeout(aboutFocusTimer);
+    aboutReturnFocus = opener;
     modal.classList.add('open');
     modal.setAttribute('aria-hidden', 'false');
     document.body.classList.add('about-open');
     var close = modal.querySelector('[data-about-close]');
     if (close) close.focus();
+  }
+  function visibleAboutControl(node) {
+    if (!node?.isConnected || node.matches(':disabled,[aria-disabled="true"]') ||
+        node.closest('[hidden],[inert],[aria-hidden="true"]') || window.getComputedStyle(node).visibility !== 'visible') return false;
+    if (node.tabIndex < 0 && !node.hasAttribute('tabindex')) return false;
+    var returnRect = node.getBoundingClientRect();
+    return returnRect.width > 0 && returnRect.height > 0 && returnRect.left >= 0 && returnRect.top >= 0 &&
+      returnRect.right <= window.innerWidth && returnRect.bottom <= window.innerHeight;
   }
   function closeAbout() {
     var modal = document.querySelector('[data-about-modal]');
@@ -557,14 +568,22 @@
     modal.classList.remove('open');
     modal.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('about-open');
-    var returnTarget = aboutReturnFocus && aboutReturnFocus.isConnected ? aboutReturnFocus : null;
-    var returnRect = returnTarget && returnTarget.getBoundingClientRect ? returnTarget.getBoundingClientRect() : null;
-    var returnVisible = Boolean(returnRect && returnRect.width && returnRect.height && returnRect.left >= 0 && returnRect.top >= 0 && returnRect.right <= window.innerWidth && returnRect.bottom <= window.innerHeight);
-    var mobileMenu = Array.prototype.find.call(document.querySelectorAll('[data-mobile-menu]'), function (button) { return button.getClientRects().length; });
-    var mobileViewport = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
-    var focusTarget = mobileViewport && mobileMenu ? mobileMenu : (returnVisible ? returnTarget : mobileMenu);
+    var returnTarget = aboutReturnFocus;
     aboutReturnFocus = null;
-    if (focusTarget) window.setTimeout(function () { if (focusTarget.isConnected) focusTarget.focus(); }, 0);
+    aboutFocusTimer = window.setTimeout(function () {
+      if (!modal.isConnected || modal.classList.contains('open')) return;
+      var other = document.activeElement?.closest?.('[aria-modal="true"],dialog[open]');
+      if (other && other !== modal && !modal.contains(other) &&
+          !other.closest('[hidden],[inert],[aria-hidden="true"],.modal-backdrop:not(.open)') &&
+          other.getClientRects().length && getComputedStyle(other).visibility === 'visible') return;
+      var mobileMenu = Array.from(document.querySelectorAll('[data-mobile-menu]')).find(visibleAboutControl);
+      var mobileViewport = window.matchMedia('(max-width: 900px)').matches;
+      var candidates = [mobileViewport && mobileMenu, returnTarget,
+        ...document.querySelectorAll('[data-about-open]'), mobileMenu,
+        ...document.querySelectorAll('.sidebar nav a[aria-current], #main-content[tabindex], .sidebar nav a[href]')];
+      var focusTarget = candidates.find(visibleAboutControl);
+      if (focusTarget) focusTarget.focus();
+    }, 0);
   }
   function addSidebarEntry() {
     var sidebar = document.querySelector('.sidebar');
@@ -600,7 +619,8 @@
     addSidebarEntry();
     addHomeEntry();
     document.addEventListener('click', function (event) {
-      if (event.target.closest('[data-about-open]')) { event.preventDefault(); openAbout(); return; }
+      var opener = event.target.closest('[data-about-open]');
+      if (opener) { event.preventDefault(); openAbout(opener); return; }
       if (event.target.closest('[data-about-close]') || event.target.matches('[data-about-modal]')) closeAbout();
     });
     document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeAbout(); });

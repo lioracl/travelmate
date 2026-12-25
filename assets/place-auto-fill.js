@@ -85,20 +85,21 @@
   }
 
   function currentTrip() {
-    var id = new URLSearchParams(location.search).get('id');
-    return window.TravelMateTripStore ? window.TravelMateTripStore.getTrip(id) : null;
+    var route = new URLSearchParams(location.search);
+    return window.TravelMateTripStore?.getRouteTrip?.(route.get('id'),route.get('owner')) || null;
   }
 
-  function saveTrip(trip) {
+  async function saveTrip(trip, baseline, scope) {
     var store = window.TravelMateTripStore;
-    if (!store || !trip) return false;
-    var saved = store.updateTrip(trip.id, function (current) {
-      current.savedPlaces = trip.savedPlaces || current.savedPlaces || [];
-      current.activities = trip.activities || current.activities || [];
-      return current;
-    });
-    if (!saved) return false;
-    window.TravelMateEvents.emit(window.TravelMateEvents.names.placesUpdated, { tripId: trip.id, source: 'auto-places' });
+    if (!store || !scope?.current(currentTrip())) return false;
+    try {
+      var saved = await store.saveTripFields(trip, baseline, ['savedPlaces', 'activities'], scope.options);
+      if (!scope.admitted(saved) || !scope.current(currentTrip())) return false;
+    } catch (error) {
+      if (scope.current(currentTrip()) && window.showDayToast) window.showDayToast('שמירת המקומות לא אושרה. אפשר לבדוק את העריכה ולנסות שוב.');
+      return false;
+    }
+    window.TravelMateEvents.emit(window.TravelMateEvents.names.placesUpdated, { tripId: trip.id, ownerId: trip.ownerId, source: 'auto-places' });
     return true;
   }
 
@@ -710,6 +711,9 @@
 
   async function createPreview(event) {
     event.preventDefault();
+    var scope = state.editScope;
+    function currentPreview() { return scope && scope === state.editScope && scope.current(currentTrip()); }
+    if (!currentPreview()) return;
     var settings = selectedSettings();
     var status = dialog.querySelector('[data-auto-place-status]');
     if (!settings.dates.length) {
@@ -727,24 +731,31 @@
     status.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> מאתר מקומות ובונה מסלול מוצע…';
     dialog.querySelector('[data-auto-place-build]').disabled = true;
     try {
-      state.origin = await resolveOrigin(settings, state.trip);
-      state.rainyDates = settings.weatherAware ? await weatherFor(state.origin, settings.dates) : [];
+      var origin = await resolveOrigin(settings, state.trip);
+      if (!currentPreview()) return;
+      state.origin = origin;
+      var rainy = settings.weatherAware ? await weatherFor(origin, settings.dates) : [];
+      if (!currentPreview()) return;
+      state.rainyDates = rainy;
       var searchResult = await findProposalWithRetries(settings, status);
+      if (!currentPreview()) return;
       state.candidates = searchResult.candidates;
       state.proposal = searchResult.proposal;
       state.settings = settings;
       status.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> מתאים תמונה אמיתית לכל מקום…';
       await enrichPlaceImages(state.proposal);
+      if (!currentPreview()) return;
       renderPreview();
       var previewBody = dialog.querySelector('.auto-place-dialog-body');
       if (previewBody) previewBody.scrollTop = 0;
       status.textContent = 'נבנתה הצעה סביב ' + state.origin.label + (state.rainyDates.length ? ' · ימים עם סיכוי לגשם הותאמו למקומות מקורים.' : '') + ' בדוק ואשר את המקומות הרצויים.';
     } catch (error) {
+      if (!currentPreview()) return;
       state.proposal = [];
       renderPreview();
       status.textContent = error.message || 'לא הצלחנו לבנות את התוכנית.';
     } finally {
-      dialog.querySelector('[data-auto-place-build]').disabled = false;
+      if (currentPreview()) dialog.querySelector('[data-auto-place-build]').disabled = false;
     }
   }
 
@@ -757,8 +768,11 @@
       return;
     }
     var fresh = currentTrip();
-    if (!fresh) return;
+    var scope = state.editScope;
+    if (!fresh || !scope?.current(fresh)) return;
+    var baseline = JSON.parse(JSON.stringify(fresh));
     await enrichPlaceImages(selected);
+    if (scope !== state.editScope || !scope.current(currentTrip())) return;
     if (state.replacementTarget && state.replacementTarget.type === 'activity') {
       var activity = (fresh.activities || []).find(function (item) { return String(item.id) === String(state.replacementTarget.id); });
       if (!activity) return;
@@ -779,7 +793,7 @@
         done: false,
         canceled: false
       });
-      saveTrip(fresh);
+      if (!await saveTrip(fresh, baseline, scope)) return;
       window.TravelMateEvents.emit(window.TravelMateEvents.names.activitiesUpdated, { tripId: fresh.id, source: 'auto-places' });
       closeDialog();
       if (window.showDayToast) window.showDayToast('הפעילות הוחלפה מתוך חיפוש המקומות המלא.');
@@ -797,7 +811,7 @@
         selected: true
       });
       fresh.savedPlaces[placeIndex] = placeReplacement;
-      saveTrip(fresh);
+      if (!await saveTrip(fresh, baseline, scope)) return;
       window.TravelMateEvents.emit(window.TravelMateEvents.names.activitiesUpdated, { tripId: fresh.id, source: 'auto-places' });
       closeDialog();
       if (window.showDayToast) window.showDayToast('המקום הוחלף מתוך חיפוש המקומות המלא.');
@@ -815,7 +829,7 @@
     selected.forEach(function (place) {
       if (!existing[String(place.name).toLowerCase() + '|' + place.date]) fresh.savedPlaces.push(place);
     });
-    saveTrip(fresh);
+    if (!await saveTrip(fresh, baseline, scope)) return;
     closeDialog();
     if (window.showDayToast) window.showDayToast('הימים מולאו אוטומטית במקומות שבחרת.');
   }
@@ -911,7 +925,12 @@
       dialog.querySelector('[data-auto-place-form]').hidden = false;
       dialog.querySelector('[data-auto-place-status]').textContent = 'אפשר לשנות את ההגדרות ולבנות הצעה חדשה.';
     });
-    dialog.querySelector('[data-auto-place-apply]').addEventListener('click', applyProposal);
+    dialog.querySelector('[data-auto-place-apply]').addEventListener('click', async function (event) {
+      var button = event.currentTarget;
+      if (button.disabled) return;
+      button.disabled = true;
+      try { await applyProposal(); } finally { button.disabled = false; }
+    });
     dialog.addEventListener('change', function (event) {
       var dateInput = event.target.closest('[data-auto-place-date]');
       var timeInput = event.target.closest('[data-auto-place-time]');
@@ -974,6 +993,7 @@
   function openDialog() {
     state.trip = currentTrip();
     if (!state.trip) return;
+    state.editScope = window.TravelMateTripStore.captureEditScope(state.trip);
     if (!dialog) buildDialog(state.trip);
     state.replacementTarget = null;
     state.candidates = [];
@@ -1000,6 +1020,7 @@
     var activity = trip && (trip.activities || []).find(function (item) { return String(item.id) === String(activityId); });
     if (!activity) return;
     state.trip = trip;
+    state.editScope = window.TravelMateTripStore.captureEditScope(trip);
     if (!dialog) buildDialog(trip);
     state.replacementTarget = { type: 'activity', id: activity.id, date: activity.date, time: activity.time || '09:30', duration: Number(activity.duration || 90) };
     state.candidates = [];
@@ -1030,6 +1051,7 @@
     var place = trip && (trip.savedPlaces || []).find(function (item) { return String(item.id) === String(placeId); });
     if (!place) return;
     state.trip = trip;
+    state.editScope = window.TravelMateTripStore.captureEditScope(trip);
     if (!dialog) buildDialog(trip);
     state.replacementTarget = { type: 'place', id: place.id, date: place.date, time: place.time || '09:30', duration: Number(place.duration || 90) };
     state.candidates = [];
@@ -1055,6 +1077,7 @@
 
   function closeDialog() {
     if (!dialog) return;
+    state.editScope = null;
     dialog.hidden = true;
     document.body.classList.remove('auto-place-open');
   }
@@ -1062,6 +1085,7 @@
   async function replacementFor(placeId) {
     var trip = currentTrip();
     if (!trip) return;
+    var scope = window.TravelMateTripStore.captureEditScope(trip), baseline = JSON.parse(JSON.stringify(trip));
     var place = (trip.savedPlaces || []).find(function (item) { return item.id === placeId; });
     if (!place) return;
     var origin = place.lat && place.lon ? { lat: Number(place.lat), lon: Number(place.lon), label: place.name } :
@@ -1090,7 +1114,7 @@
         done: false,
         canceled: false
       });
-      saveTrip(trip);
+      if (!await saveTrip(trip, baseline, scope)) return;
       if (window.showDayToast) window.showDayToast('הפעילות הוחלפה אוטומטית ב־' + replacement.name);
     } catch (error) {
       alert(error.message || 'לא הצלחנו להחליף את הפעילות.');
@@ -1111,6 +1135,7 @@
   async function replacementForActivity(activityId) {
     var trip = currentTrip();
     if (!trip) return;
+    var scope = window.TravelMateTripStore.captureEditScope(trip), baseline = JSON.parse(JSON.stringify(trip));
     var activity = (trip.activities || []).find(function (item) { return item.id === activityId; });
     if (!activity) return;
     document.dispatchEvent(new CustomEvent('travelmate:auto-activity-replacing', { detail: { id: activityId, loading: true } }));
@@ -1136,7 +1161,7 @@
         image: replacement.image,
         done: false
       });
-      saveTrip(trip);
+      if (!await saveTrip(trip, baseline, scope)) return;
       window.TravelMateEvents.emit(window.TravelMateEvents.names.activitiesUpdated, { tripId: trip.id, source: 'auto-places' });
     } catch (error) {
       alert(error.message || 'לא הצלחנו להחליף את הפעילות.');
@@ -1181,14 +1206,14 @@
   async function enrichExistingPlaceImages() {
     var trip = currentTrip();
     if (!trip || !trip.savedPlaces) return;
-    state.trip = trip;
+    var scope = window.TravelMateTripStore.captureEditScope(trip), baseline = JSON.parse(JSON.stringify(trip));
     var missing = trip.savedPlaces.filter(function (place) {
       return place && place.name && place.autoGenerated && place.imageResolutionVersion !== 2;
     });
     if (!missing.length) return;
     missing.forEach(function (place) { place.image = ''; });
     await enrichPlaceImages(missing);
-    if (missing.some(function (place) { return place.image; })) saveTrip(trip);
+    if (missing.some(function (place) { return place.image; })) await saveTrip(trip, baseline, scope);
   }
 
   window.TravelMateAutoPlaces = { open: openDialog, replace: openPlaceReplacement, replaceQuick: replacementFor, replaceActivity: openActivityReplacement, replaceActivityQuick: replacementForActivity, replaceDay: replacementForDay };

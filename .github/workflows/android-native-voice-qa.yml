@@ -4,7 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - 'codex/android-native-voice-final-gate-20261015'
+      - development
+    paths:
+      - ota-overlay.json
 
 permissions:
   contents: read

@@ -18,7 +18,11 @@ for(const width of [360,390,430])for(const theme of ['light','dark'])test(width+
  await page.goto('/trip/custom/index.html?id=smart-advisory-qa&view=overview',{waitUntil:'domcontentloaded'});
  await expect(page.locator('body')).toHaveAttribute('data-trip-view','overview');
  await page.waitForFunction(()=>Boolean(window.TravelMateFeatures));
- await page.evaluate(()=>TravelMateFeatures.load('intelligence'));
+ expect(await page.evaluate(()=>TravelMateFeatures.load('intelligence'))).toBe(false);
+ await page.goto('/trip/custom/index.html?id=smart-advisory-qa&view=plan',{waitUntil:'domcontentloaded'});
+ await expect(page.locator('body')).toHaveAttribute('data-trip-view','plan');
+ await page.waitForFunction(()=>Boolean(window.TravelMateFeatures));
+ expect(await page.evaluate(()=>TravelMateFeatures.load('plan'))).toBe(true);
  const actual=await page.evaluate(()=>{
   const trip=TravelMateTripStore.getTrip('smart-advisory-qa'),before=JSON.stringify(trip),now=new Date();
   const model=TravelMateToday.model(trip,now),suggestion=TravelMateSmartTripMode.buildSuggestion(trip,now,{}, {ready:false});
@@ -26,7 +30,18 @@ for(const width of [360,390,430])for(const theme of ['light','dark'])test(width+
   return {current:model.currentOrNext,next:request.nextFixedActivity,available:request.availableMinutes,kind:suggestion.kind,href:suggestion.action.href,unchanged:before===JSON.stringify(trip),gps:window.smartQaGpsCalls};
  });
  expect(actual).toEqual({current:null,next:null,available:null,kind:'free-window',href:'#places',unchanged:true,gps:0});
- await page.getByRole('link',{name:'למצוא מקום',exact:true}).click();
+ const before=await page.evaluate(()=>JSON.stringify(TravelMateTripStore.getTrip('smart-advisory-qa')));
+ await page.getByLabel('כלי תוכנית',{exact:true}).click();
+ const opener=page.locator('#plan [data-wave-plan-smart]');
+ await opener.click();
+ const modal=page.getByRole('dialog',{name:'טיול חכם — הצעה לפני ואחרי',exact:true});
+ await expect(modal).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(modal).toHaveCount(0);
+ await expect(opener).toBeFocused();
+ await opener.click();
+ await modal.getByRole('button',{name:'מעבר למקומות',exact:true}).click();
+ expect(await page.evaluate(()=>JSON.stringify(TravelMateTripStore.getTrip('smart-advisory-qa')))).toBe(before);
  await expect(page.locator('body')).toHaveAttribute('data-trip-view','places');
  await expect(page.locator('[data-contextual-window-label]')).toBeHidden();
  expect(await page.evaluate(()=>window.smartQaGpsCalls)).toBe(0);expect(providerRequests).toBe(0);
