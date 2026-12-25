@@ -5,7 +5,7 @@
   // TripStore owns savedPlaces. Only explicit placement delegates a write to Plan.
   var root = null, identity = null, screen = '08', selectedId = null, invoker = null, hubScrollTop = 0;
   var disposed = false, accountRetired = false, renderVersion = 0, overlay = false, lastEntry = null, query = '', category = 'all', savedMode = 'all', sortOrder = 'original', radius = 250;
-  var mapZoom = 1, mapLabels = true, mapSelection = null, mapCategories = new Set(), mapResults = false;
+  var mapZoom = 1, mapLabels = true, mapSelection = null, mapCategories = new Set(), mapResults = false, mapFilterOrigin = false;
   var placementOrigin = '11', placementOpenerKey = null, placementAdmission = null, savedDetailOpener = null, providerDetail = null, releaseHeader = null;
   var calendarView=null, calendarRows=null;
   var draftPicker = null, placeViewVersion=0, planFreeTime=null, cancelProviderSearch=null, homeNearby=null, homeNearbyChecking=false;
@@ -149,6 +149,10 @@
   function back() {
     if (draftPicker) history.back();
     else if (providerDetail) history.back();
+    else if (screen==='64' && mapFilterOrigin) {
+      open('10');
+      root?.querySelector('[data-p40-key="screen-64"]')?.focus();
+    }
     else if (screen === '65') returnFromPlacement();
     else if (screen === '53') { open('11',null,selectedId);root?.querySelector('[data-p40-directions]')?.focus(); }
     else if (planFreeTime && ['11','60'].includes(screen)) open('55');
@@ -299,8 +303,9 @@
     var c = context();
     if (identity && !same(identity,c)) { dispose(); return; }
     if (id === '08') { closeSub(true); return; }
-    if(id!=='10')mapResults=false;
-    else if(!mapFiltersChosen && category!=='all')mapCategories.add(category);
+    mapFilterOrigin=id==='64' && screen==='10';
+    if(id!=='10' && !mapFilterOrigin)mapResults=false;
+    else if(id==='10' && !mapFiltersChosen && category!=='all')mapCategories.add(category);
     if (['11','53','65'].includes(id) && !uniquePlace(c,placeId)) { announce('המקום אינו זמין בהקשר הטיול הנוכחי.'); return; }
     const cloud=window.TravelMateCloud;
     if(!linksChecked && trigger?.isConnected && !draftPicker && (id==='11'||id==='12') &&
@@ -1524,7 +1529,7 @@
     var destination = c ? [c.trip.city,c.trip.country].filter(Boolean).join(' · ') : 'היעד אינו זמין';
     var apply=el('button','p40-primary','החלת מסננים');
     apply.type='submit'; apply.disabled=!c; apply.prepend(icon('magnifying-glass'));
-    var cancel=button('ביטול שינוי מסננים',function(){closeSub(true);});
+    var cancel=button('ביטול שינוי מסננים',function(){if(mapFilterOrigin) back(); else closeSub(true);});
     form.append(searchField,el('p','p40-note',destination),categoryField,sortField,
       el('p','p40-note','מיון לפי מרחק, פתוח עכשיו ו־GPS אינם זמינים בסינון המקומי.'),apply,cancel);
     var version=renderVersion;
@@ -1533,7 +1538,7 @@
       if (disposed || screen!=='64' || version!==renderVersion || !form.isConnected) return;
       if (!same(c,context())) { dispose(); return; }
       query=term.value.trim(); chooseLocalCategory(categorySelect.value); sortOrder=sort.value;
-      closeSub(true);
+      if(mapFilterOrigin) back(); else closeSub(true);
       announce('המסננים הוחלו על המקומות השמורים.');
     });
     body.append(form);
