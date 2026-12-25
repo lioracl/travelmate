@@ -89,7 +89,7 @@ jobs:
 
           const repository = 'lioracl/travelmate';
           const baseline = 'e8513167165b0363a497199e83e176c868173923';
-          const expectedFirstParent = '4dccac9b476f45a240e886951cd0463db4f99910';
+          const expectedFirstParent = 'ff22db80324106e1f03639545fbcecd62ea44514';
           const integrationWorkflow = 370262450;
           const expectedJobs = new Set(['node', 'protected-smoke', 'browser (1)', 'browser (2)',
             'browser (3)', 'browser (4)', 'integration-verdict']);
@@ -186,7 +186,7 @@ jobs:
 
           const priorSha = 'e8513167165b0363a497199e83e176c868173923';
           const publicSite = 'https://lioracl.github.io/travelmate/';
-          const liveStamp = ['build-info.json', 188, '4aa91dc854afb8bdfa487e0df99155d1ba639a128d8f46f12de27b3491902ba2'];
+          const liveStamp = ['build-info.json', 188, 'e370106936530062b957444a36fa181b3fbf80c2c5c3091d41c0314369dff5ed'];
           const existingOTA = [
             ['ota/latest.json', 2095, '6bd0e4f2ded671520f3e0a900ef764dc23f7ee241d27e69c070dfa1d8b5dd4f9'],
             [`ota/${priorSha}/manifest.json`, 2095, '6bd0e4f2ded671520f3e0a900ef764dc23f7ee241d27e69c070dfa1d8b5dd4f9'],
