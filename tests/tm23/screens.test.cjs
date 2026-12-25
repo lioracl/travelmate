@@ -1070,3 +1070,75 @@ test('Z1 adaptive Home and personal summary both skip impossible days and deleti
   h.env.renderedTrips=new Map(rows.map(x=>[x.id,x]));
   assert.equal(h.summary().nextTrip,valid.name);
 });
+
+
+function appearanceFixture(screen) {
+ const state = {theme:'light', accent:'blue', fail:false};
+ const f = profile17(screen, ({win,doc}) => {
+  doc.documentElement ||= doc.createElement('html');
+  doc.documentElement.dataset.theme = state.theme;
+  win.TravelMateUserProfile.preferenceOptions = {pace: []};
+  const sync = (kind, value) => {
+   state[kind] = value;
+   if (kind === 'theme') doc.documentElement.dataset.theme = value;
+   win.dispatchEvent({type:'travelmate:' + kind + '-change'});
+  };
+  state.sync = sync;
+  win.TravelMateTheme = {
+   getPreference: () => state.theme, getAccent: () => state.accent,
+   set: value => { if (state.fail) throw Error('theme owner unavailable'); sync('theme', value); return {value, persisted:true}; },
+   setAccent: value => { if (state.fail) throw Error('accent owner unavailable'); sync('accent', value); return {value, persisted:true}; }
+  };
+ });
+ return {f,state};
+}
+
+test('18 • device accent and theme changes update controls and preserve their focus', () => {
+ const {f,state} = appearanceFixture('18');
+ f.cmd('mode-light').focus();
+ state.sync('theme', 'dark');
+ state.sync('accent', 'green');
+ assert.equal(f.cmd('mode-dark').getAttribute('aria-pressed'), 'true');
+ assert.equal(f.cmd('mode-light').getAttribute('aria-pressed'), 'false');
+ assert.equal(f.cmd('accent-green').getAttribute('aria-pressed'), 'true');
+ assert.equal(f.doc.querySelector('.pf40').dataset.renderTheme, 'dark');
+ assert.equal(f.doc.activeElement, f.cmd('mode-light'));
+});
+test('39 • a failed appearance request keeps the actual choice and announces the failure', () => {
+ const {f,state} = appearanceFixture('39');
+ state.fail = true;
+ f.cmd('color-green').click();
+ assert.equal(f.cmd('color-blue').getAttribute('aria-pressed'), 'true');
+ assert.equal(f.cmd('color-green').getAttribute('aria-pressed'), 'false');
+ assert.equal(f.doc.querySelector('.pf40').dataset.actionState, 'LOCAL_NOT_APPLIED');
+ assert.equal(f.doc.activeElement, f.cmd('color-green'));
+});
+test('36 • external appearance changes leave the account editor nodes in place', () => {
+ const {f,state} = appearanceFixture('36');
+ const entry = f.cmd('edit-account-profile');
+ entry.focus();
+ state.sync('theme', 'dark');
+ state.sync('accent', 'green');
+ assert.equal(f.cmd('edit-account-profile'), entry);
+ assert.equal(f.doc.activeElement, entry);
+ assert.equal(f.doc.querySelector('.pf40').dataset.renderTheme, 'dark');
+ assert.equal(f.doc.querySelector('.pf40').dataset.previewAccent, 'green');
+});
+
+test('18 • theme and accent events preserve a focused checkbox and the scroll position', () => {
+ const {f,state} = appearanceFixture('18');
+ const root = f.doc.querySelector('.pf40');
+ const toggle = root.querySelectorAll('input').find(item => item.dataset.pf40Field === 'continuousVoice');
+ toggle.focus();
+ root.scrollTop = 143;
+ state.sync('theme', 'dark');
+ state.sync('accent', 'green');
+ assert.equal(f.doc.activeElement, toggle);
+ assert.equal(root.scrollTop, 143);
+ assert.ok(toggle.isConnected);
+ const external = f.doc.createElement('button');
+ f.doc.body.append(external);
+ external.focus();
+ state.sync('theme', 'light');
+ assert.equal(f.doc.activeElement, external);
+});
