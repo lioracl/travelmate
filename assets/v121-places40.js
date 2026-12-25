@@ -154,10 +154,10 @@
     else if (planFreeTime && ['11','60'].includes(screen)) open('55');
     else if (screen === '54') { open('52'); root?.querySelector('[data-p40-key="screen-54"]')?.focus(); }
     else if (screen === '11' && savedDetailOpener) {
-      var key = savedDetailOpener;
-      open('12');
+      var entry = savedDetailOpener;
+      open(entry.screen);
       Array.from(root?.querySelectorAll('[data-p40-key]') || [])
-        .find(function(node){return node.dataset.p40Key === key;})?.focus();
+        .find(function(node){return node.dataset.p40Key === entry.key;})?.focus();
     }
     else if (screen==='56' && homeNearby?.destination===window.navigation?.currentEntry?.key) history.back();
     else if (screen !== '08') closeSub(true);
@@ -308,7 +308,8 @@
         cloud.budgetProjectionState(c.tripId,c.userId,c.trip.cloudRevision)!=='available') {
       void openWithLinks(c,id,trigger,placeId,cloud);return;
     }
-    if (id === '11' && trigger) savedDetailOpener = screen === '12' ? trigger.dataset.p40Key || null : null;
+    if (id === '11' && trigger) savedDetailOpener = ['12','52','54'].includes(screen) && trigger.dataset.p40Key
+      ? {screen:screen,key:trigger.dataset.p40Key} : null;
     else if (!['11','53','65'].includes(id)) savedDetailOpener = null;
     if (!overlay) {
       invoker = trigger || document.activeElement;
@@ -383,7 +384,9 @@
       '65':{'11':'חזרה לפרטי המקום','12':'חזרה למקומות השמורים','54':'חזרה לטיולי יום ואטרקציות'}[placementOrigin]};
     if(screen==='56' && homeNearby)labels['56']='חזרה לבית האישי';
     if (screen === '11' && providerDetail) labels['11'] = 'חזרה למקומות בסביבה';
-    if (screen === '11' && savedDetailOpener) labels['11'] = 'חזרה למקומות השמורים';
+    if (screen === '11' && savedDetailOpener) labels['11'] = {
+      '12':'חזרה למקומות השמורים','52':'חזרה למידע על היעד','54':'חזרה לטיולי יום ואטרקציות'
+    }[savedDetailOpener.screen];
     backButton.setAttribute('aria-label', labels[screen] || 'חזרה לרשימת המקומות');
     actions.append(backButton);
     if (['08','09','10','11'].includes(screen) && !providerDetail) actions.append(saved);
@@ -978,9 +981,13 @@
     var currentBatch=null, mapRequest=null;
     var mapPanel=el('div','p40-provider-map');
     mapPanel.hidden=true;
+    mapPanel.tabIndex=-1;
+    mapPanel.setAttribute('role','region');
+    mapPanel.setAttribute('aria-label','מפת המקומות');
     var manualForm=el('div','p40-card');
     manualForm.hidden=true;
     function hideResultMap(){
+      var restoreFocus=results.hidden && mapPanel.contains(document.activeElement);
       mapRequest?.abort();
       mapRequest=null;
       mapPanel.replaceChildren();
@@ -990,6 +997,7 @@
       manualToggle.textContent='בחירת נקודה במפה';
       results.hidden=false;
       mapToggle.textContent='הצגת התוצאות על המפה';
+      if (restoreFocus && mapToggle.isConnected && !mapToggle.hidden) mapToggle.focus();
     }
     function renderProvider(place, resultCurrent, batch) {
       var row=el('article','p40-place'), save=button('שמירת '+place.name,async function(control) {
@@ -1173,6 +1181,10 @@
         if(!mounted)throw Error('MAP_UNAVAILABLE');
         results.hidden=true;
         onlineStatus.textContent='';
+        if (document.activeElement===control || document.activeElement===document.body) {
+          mapPanel.scrollIntoView({block:'center',behavior:'instant'});
+          mapPanel.focus({preventScroll:true});
+        }
       }catch(error){
         if(request.signal.aborted)return;
         hideResultMap();
@@ -1807,6 +1819,7 @@
       var grid = el('div','p40-destination-grid');
       local.forEach(function(place) {
         var item = button('',function(node){open('11',node,place.id);},'p40-destination-place');
+        item.dataset.p40Key = 'destination-detail:'+place.id;
         var photo = media(place);
         photo.setAttribute('aria-hidden','true');
         item.append(photo,el('span','p40-destination-place-name',place.name));
@@ -1848,6 +1861,7 @@
       var copy=el('div','p40-outing-copy'), actions=el('div','p40-outing-actions');
       copy.append(el('h3','',place.name),el('p','',label(place)));
       var details=button('פרטים',function(node){open('11',node,place.id);},'p40-button','circle-info');
+      details.dataset.p40Key='outing-detail:'+place.id;
       details.setAttribute('aria-label','פרטים על '+place.name);
       var schedule=button('שיבוץ בתוכנית',function(node){void openPlacement(c,place.id,node,'54');},'p40-button','calendar-plus');
       schedule.dataset.p40Key='outing-schedule:'+place.id;

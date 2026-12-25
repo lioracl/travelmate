@@ -170,8 +170,10 @@
     var archiveTrip = currentUrl.searchParams.get('id');
     if (document.referrer) {
       var from = new URL(document.referrer);
+      var homeDirectory = new URL('../../', location.href);
+      var homeDocument = new URL('index.html', homeDirectory);
       archiveSummaryEntry = from.origin === location.origin &&
-        from.pathname === new URL('../../index.html', location.href).pathname &&
+        (from.pathname === homeDirectory.pathname || from.pathname === homeDocument.pathname) &&
         from.searchParams.get('screen') === '61' && from.searchParams.get('trip') === archiveTrip;
     } else {
       // Referrer privacy can hide the previous URL while preserving app-owned navigation state.

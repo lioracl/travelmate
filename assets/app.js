@@ -169,10 +169,13 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
   }
   function refreshBudgetFx(event){
     if (activeView() !== 'budget') return;
-    if (!window.TravelMateBudgetRead?.context()) {
+    var context=window.TravelMateBudgetRead?.context();
+    if (context?.authority !== 'available') {
       window.TravelMateFx?.retireBudget();
       return;
     }
+    if (event?.type === 'travelmate:trip-cloud-refreshed' &&
+        (event.detail?.id !== context.tripId || event.detail?.ownerId !== context.ownerId)) return;
     if (typeof window.TravelMateCurrencyMetadata?.lookup !== 'function') return;
     loadScript('trip-experience.js',true).then(function (ready) {
       if (ready && activeView() === 'budget') return window.TravelMateFx.refreshBudget(event?.type === 'online');
@@ -351,6 +354,7 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
     var featureReady=coreReady.then(function(){return loadFeature(initialView)});
     window.addEventListener('online',refreshBudgetFx);
     window.addEventListener('travelmate:trip-finance-authority-changed',refreshBudgetFx);
+    window.addEventListener('travelmate:trip-cloud-refreshed',refreshBudgetFx);
     Promise.all([baseReady,loadStyle(finalStyle),coreReady,featureReady,initialView==='overview'?baseReady.then(loadTodayActivities):Promise.resolve(true)]).then(function(){if(initialView==='overview')scheduleIdleFeature('intelligence',250)});
   }
   window.addEventListener('travelmate:viewchange',function(event){

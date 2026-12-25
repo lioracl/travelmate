@@ -87,6 +87,11 @@
     syncWeatherMotion();
     decorateCountryFlag();
     decorateNextMeta();
+    var heroTools = document.querySelector('[data-v06-hero-tools]');
+    if (heroTools) {
+      var toolsScope = window.TravelMateNext25Source?.snapshot();
+      heroTools.hidden = !alive || !toolsScope?.userId || toolsScope.ownerId !== toolsScope.userId;
+    }
     unavailable.forEach(function (entry) {
       document.querySelectorAll(entry[0]).forEach(function (node) {
         if (entry[1] === '01' || (entry[1] === '17' && (node.closest('[data-chat58-tools]') || window.TravelMateAppShell?.ownsTripHeader?.(node) || avatarShortcutScope(node))) || (entry[1] === '07' && window.TravelMateActivityPresentation) || (entry[1] === '15' && window.TravelMateBudget40 && window.TravelMateBudget40.isAvailable()) || (entry[1] === '28' && window.TravelMateSmart28) || admittedPlacesEntry(node, entry[1])) {
@@ -195,11 +200,15 @@
     old.dock.parentNode?.removeChild(old.dock);
     old.parent.insertBefore(old.dock,old.next?.parentNode===old.parent?old.next:null);
     old.more.setAttribute('aria-expanded','false');
+    old.opener.setAttribute('aria-expanded','false');
     old.background.forEach(function(entry){entry.node.inert=entry.inert;});
     old.root.replaceChildren();
     old.root.remove();
     if (!fromHistory) old.history.closeOverlay('tools51');
-    if (restore && old.more.isConnected) old.more.focus({preventScroll:true});
+    if (restore) {
+      var target = old.opener.isConnected ? old.opener : old.more;
+      if (target.isConnected) target.focus({preventScroll:true});
+    }
   }
   function toolElement(tag,text,parent) {
     var node = document.createElement(tag);
@@ -372,12 +381,13 @@
     return scope.userId===hint.user && scope.ownerId===hint.user && String(scope.tripId)===hint.trip;
   }
 
-  function openTools() {
+  function openTools(event) {
     if (tools || !alive || sleeping) return;
     var scope=window.TravelMateNext25Source?.snapshot(),history=window.TravelMateHistory;
     var dock=document.querySelector('[data-v121-dock]');
     var more=dock?.querySelector('[data-mobile-menu]');
     if (!scope?.userId || scope.ownerId!==scope.userId || !history || !more || dock.closest('[role="dialog"]')) return;
+    var opener=event?.currentTarget || more;
     var root=toolElement('section'), stage=toolElement('div','',root);
     root.className='v121-tools51';root.dataset.waveScreen='51';root.dir='rtl';
     root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
@@ -385,7 +395,7 @@
     stage.className='v121-tools51-stage';
     var background=Array.from(document.body.children).filter(node=>node!==dock && node.tagName!=='SCRIPT' && !node.matches('[data-security-dialog],.trip-notification-panel'))
       .map(node=>({node,inert:node.inert}));
-    var session={scope,history,root,dock,more,background,parent:dock.parentNode,next:dock.nextSibling,events:new AbortController()};
+    var session={scope,history,root,dock,more,opener,background,parent:dock.parentNode,next:dock.nextSibling,events:new AbortController()};
     tools=session;
     var signal=session.events.signal;
     function row(label,parent,action) {
@@ -509,6 +519,7 @@
     document.dispatchEvent(new Event('travelmate:request-close-mobile-menu'));
     background.forEach(function(entry){entry.node.inert=true;});
     more.setAttribute('aria-expanded','true');
+    opener.setAttribute('aria-expanded','true');
     root.append(dock);document.body.append(root);
     session.releaseHeader=window.TravelMateAppShell?.mountTripHeader?.(headerSlot);
     heading.focus();
@@ -529,6 +540,7 @@
     },{signal});
   }
   toolsLaunch?.addEventListener('click',openTools);
+  document.querySelector('[data-v06-hero-tools] button')?.addEventListener('click',openTools);
   window.addEventListener('pageshow',()=>queueMicrotask(restoreHomeShortcut));
   window.addEventListener('travelmate:feature-ready', restoreHomeShortcut);
   Promise.resolve(window.travelMateTripReady).then(()=>{markUnavailable();restoreHomeShortcut();},()=>{});
@@ -701,6 +713,7 @@
     if (orb) (dockView && host ? host : document.body).appendChild(orb);
   });
   document.addEventListener('visibilitychange', syncWeatherMotion);
+  window.addEventListener('travelmate:weather-context-change', syncWeatherMotion);
   window.addEventListener('pagehide', function () { sleeping = true; leavingForAllTrips = null; syncWeatherMotion(); });
   window.addEventListener('pageshow', function () { sleeping = false; syncWeatherMotion(); });
   // Observe only class changes that can cover the compact card, not every
