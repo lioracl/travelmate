@@ -65,19 +65,61 @@ test('native challenge rejects forged origins, sources and old frames after rese
   h.context.captchaController.restart();h.listeners.message(event);assert.equal(h.context.captchaToken,'');
   assert.equal(h.scripts.length,0,'native parent must not render localhost Turnstile');
 });
-test('hosted challenge only initializes for its exact native parent and reports lifecycle',()=>{
-  const messages=[],scripts=[];let listener,options;const nonce='a'.repeat(32);
-  const parent={postMessage:(data,origin)=>messages.push({data,origin})};
-  const window={parent,addEventListener:(_,fn)=>{listener=fn;},turnstile:{render:(_,o)=>{options=o;}}};
-  const document={createElement:()=>({}),head:{appendChild:s=>scripts.push(s)}};
-  vm.runInNewContext(fs.readFileSync('auth/turnstile.js','utf8'),{window,document,location:{hash:'#nonce='+nonce},URLSearchParams});
-  assert.equal(messages[0].origin,'https://localhost');
-  const e={source:parent,origin:'https://localhost',data:{channel:'travelmate-captcha',nonce,type:'init',theme:'dark'}};
-  listener({...e,origin:'https://evil.invalid'});listener({...e,source:{}});assert.equal(scripts.length,0);
-  listener(e);listener(e);assert.equal(scripts.length,1);scripts[0].onload();assert.equal(options.theme,'dark');
-  options.callback('single-use');options['expired-callback']();options['error-callback']('110200');
-  assert.deepEqual(messages.map(m=>m.data.type),['ready','token','expired','error']);
-  assert.ok(messages.every(m=>m.origin==='https://localhost'&&m.data.nonce===nonce));
+const hostedParents = ['https://localhost', 'https://travelmate-qa-a.localhost'];
+for (const parentOrigin of hostedParents) {
+  test('hosted challenge locks lifecycle messages to ' + parentOrigin, () => {
+    const messages = [], scripts = [];
+    let listener, options;
+    const nonce = 'a'.repeat(32);
+    const parent = {postMessage: (data, origin) => messages.push({data, origin})};
+    const window = {
+      parent,
+      addEventListener: (_, fn) => { listener = fn; },
+      turnstile: {render: (_, settings) => { options = settings; }}
+    };
+    const document = {createElement: () => ({}), head: {appendChild: script => scripts.push(script)}};
+    vm.runInNewContext(fs.readFileSync('auth/turnstile.js', 'utf8'), {
+      window, document, location: {hash: '#nonce=' + nonce}, URLSearchParams
+    });
+    assert.deepEqual(messages.map(({data, origin}) => [data.type, data.value, origin]),
+      hostedParents.map(origin => ['ready', '', origin]));
+    const data = {channel: 'travelmate-captcha', nonce, type: 'init', theme: 'dark'};
+    const event = {source: parent, origin: parentOrigin, data};
+    const otherParent = hostedParents.find(origin => origin !== parentOrigin);
+    for (const origin of [
+      'https://evil.invalid', 'http://localhost', 'https://localhost:444',
+      'https://travelmate-qa-a.localhost.evil.invalid', 'null'
+    ]) listener({...event, origin});
+    listener({...event, source: {}});
+    listener({...event, data: {...data, nonce: 'b'.repeat(32)}});
+    listener({...event, data: {...data, channel: 'other-channel'}});
+    listener({...event, data: {...data, type: 'token'}});
+    assert.equal(scripts.length, 0);
+    assert.equal(messages.length, 2);
+    listener(event);
+    listener(event);
+    listener({...event, origin: otherParent});
+    assert.equal(scripts.length, 1);
+    scripts[0].onload();
+    assert.equal(options.theme, 'dark');
+    options.callback('single-use');
+    options['expired-callback']();
+    options['error-callback']('110200');
+    const lifecycle = messages.slice(2);
+    assert.deepEqual(lifecycle.map(({data}) => data.type), ['token', 'expired', 'error']);
+    assert.ok(messages.every(({data}) => data.nonce === nonce));
+    assert.ok(lifecycle.every(({origin}) => origin === parentOrigin));
+  });
+}
+
+test('hosted challenge declines invalid URL nonce and top-level documents', () => {
+  const script = fs.readFileSync('auth/turnstile.js', 'utf8');
+  const fail = () => assert.fail('Invalid handshake must not start or send a message');
+  const invalid = {parent: {postMessage: fail}, addEventListener: fail};
+  vm.runInNewContext(script, {window: invalid, location: {hash: '#nonce=invalid'}, URLSearchParams});
+  const top = {postMessage: fail, addEventListener: fail};
+  top.parent = top;
+  vm.runInNewContext(script, {window: top, location: {hash: '#nonce=' + 'a'.repeat(32)}, URLSearchParams});
 });
 
 for(const terminal of ['error','timeout','close'])test('native rejects late token after '+terminal+' and accepts only fresh retry',()=>{
