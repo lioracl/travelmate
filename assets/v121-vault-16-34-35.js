@@ -383,7 +383,7 @@
     var categories=Array.from(documents.querySelectorAll('[data-document-filter]')).filter(function(control){
       return !['all','mate'].includes(control.dataset.documentFilter);
     });
-    var groupForCategory=global.TravelMateDocuments?.groupForCategory;
+    var groupForCategory=global.TravelMateDocuments?.groupForCategory || global.TravelMateVaultLocal?.groupForCategory;
     categories.forEach(function(control){
       var label=control.querySelector('span')?.textContent.trim();
       if(!label || groupForCategory?.(label)!==control.dataset.documentFilter)return;
