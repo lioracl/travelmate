@@ -22,7 +22,10 @@ async function seedLocalSdk(page, configuration) {
           sessionStorage.getItem('tm98-owned-fixture:'+tripId) !== foreign) return;
     }
 
-    let current = actor;
+    const voiceActorKey = voice ? 'tm98-voice-switch-account' : null;
+    const switchedVoiceActor = voiceActorKey && sessionStorage.getItem(voiceActorKey);
+    if (switchedVoiceActor && switchedVoiceActor !== 'B') throw Error('VOICE_FIXTURE_ACTOR');
+    let current = switchedVoiceActor || actor;
     let ownedActorKey;
     const fixtureTrips = new Map();
     let projectionDate;
@@ -112,6 +115,10 @@ async function seedLocalSdk(page, configuration) {
         const qa = window.qaVoice;
         if (qa) {
           qa.requests.push({name, ...args});
+          if (sessionStorage.getItem('tm98-voice-fence-requests') !== null) {
+            const count = Number(sessionStorage.getItem('tm98-voice-fence-requests'));
+            sessionStorage.setItem('tm98-voice-fence-requests', String(count + 1));
+          }
           if (qa.pending) return new Promise(resolve => { qa.resolve = resolve; });
         }
         return {data: {answer: 'תשובה מדומה מבוקרת'}, error: null};
@@ -260,6 +267,7 @@ async function seedLocalSdk(page, configuration) {
         switchToB() {
           if (current !== 'voice-retest') throw Error('UNEXPECTED_SYNTHETIC_ACTOR');
           current = 'B';
+          sessionStorage.setItem(voiceActorKey, current);
           for (const callback of subscriptions) callback('SIGNED_IN', session());
         }
       });
