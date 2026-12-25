@@ -6,11 +6,22 @@ on:
   pull_request:
     branches: [preview]
   workflow_dispatch:
+    inputs:
+      preview_sha:
+        description: Exact merged Preview SHA approved for deployment
+        required: true
+        type: string
+      development_sha:
+        description: Reviewed development parent of the Preview merge
+        required: true
+        type: string
+      integration_qa_run_id:
+        description: Reviewed full Integration QA run ID for this Preview SHA
+        required: true
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: travelmate-pages-${{ github.ref }}
@@ -45,8 +56,13 @@ jobs:
           test -f supabase/migrations/20260914041455_trip_revision_and_tombstones.sql
 
   deploy:
-    if: github.event_name == 'push'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/preview' && github.sha == inputs.preview_sha && github.run_attempt == 1
     needs: verify
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -59,6 +75,77 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
+
+      - name: Verify exact Preview merge and full Integration QA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_PREVIEW_SHA: ${{ inputs.preview_sha }}
+          APPROVED_DEVELOPMENT_SHA: ${{ inputs.development_sha }}
+          APPROVED_QA_RUN_ID: ${{ inputs.integration_qa_run_id }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+
+          const repository = 'lioracl/travelmate';
+          const baseline = 'e8513167165b0363a497199e83e176c868173923';
+          const integrationWorkflow = 370262450;
+          const expectedJobs = new Set(['node', 'protected-smoke', 'browser (1)', 'browser (2)',
+            'browser (3)', 'browser (4)', 'integration-verdict']);
+          const sha = /^[a-f0-9]{40}$/;
+
+          function requireCheck(value, explanation) {
+            if (!value) throw new Error(explanation);
+          }
+
+          async function gatePreviewDeployment(env, git, get) {
+            const preview = env.APPROVED_PREVIEW_SHA || '';
+            const development = env.APPROVED_DEVELOPMENT_SHA || '';
+            const runId = env.APPROVED_QA_RUN_ID || '';
+            requireCheck(env.GITHUB_REPOSITORY === repository &&
+              env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_RUN_ATTEMPT === '1' &&
+              env.GITHUB_REF === 'refs/heads/preview' &&
+              env.GITHUB_SHA === preview && sha.test(preview) && sha.test(development) &&
+              /^[1-9][0-9]{0,14}$/.test(runId), 'Wrong manual Preview deployment scope');
+            const parents = git(['rev-list','--parents','-n','1','HEAD']).trim().split(/\s+/);
+            requireCheck(parents.length === 3 && parents[0] === preview &&
+              parents[1] === baseline && parents[2] === development, 'Unexpected Preview merge parents');
+            requireCheck(git(['rev-parse','HEAD^{tree}']).trim() ===
+              git(['rev-parse',development+'^{tree}']).trim(), 'Preview merge content differs from the reviewed development commit');
+            const run = await get('/actions/runs/'+runId);
+            requireCheck(String(run.id) === runId && run.workflow_id === integrationWorkflow &&
+              run.path === '.github/workflows/travelmate-integration-qa.yml' &&
+              run.head_sha === preview && run.head_branch === 'preview' && run.event === 'workflow_dispatch' &&
+              run.status === 'completed' && run.conclusion === 'success' && run.run_attempt === 1,
+              'The approved exact-SHA Integration QA run is not a completed first-attempt PASS');
+            const payload = await get('/actions/runs/'+runId+'/attempts/1/jobs?per_page=100');
+            const jobs = payload.jobs;
+            requireCheck(payload.total_count === expectedJobs.size && Array.isArray(jobs) &&
+              jobs.length === expectedJobs.size && new Set(jobs.map(job => job.name)).size === expectedJobs.size &&
+              jobs.every(job => expectedJobs.has(job.name) && String(job.run_id) === runId &&
+                job.head_sha === preview && job.status === 'completed' && job.conclusion === 'success'),
+              'Expected all seven first-attempt Integration QA jobs on the exact Preview SHA');
+            const livePreview = await get('/git/ref/heads/preview');
+            requireCheck(livePreview.ref === 'refs/heads/preview' &&
+              livePreview.object?.type === 'commit' && livePreview.object.sha === preview, 'Preview ref changed');
+            return baseline;
+          }
+
+          async function githubGet(path) {
+            requireCheck(process.env.GH_TOKEN, 'Missing read-only GitHub API authentication');
+            const response = await fetch('https://api.github.com/repos/'+repository+path, {
+              redirect:'error',
+              headers:{ Accept:'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28',
+                Authorization:'Bearer '+process.env.GH_TOKEN },
+              signal:AbortSignal.timeout(15000),
+            });
+            requireCheck(response.ok, 'GitHub verification request failed (HTTP '+response.status+')');
+            return response.json();
+          }
+
+          const previous = await gatePreviewDeployment(process.env, args => execFileSync('git',args,{encoding:'utf8'}), githubGet);
+          appendFileSync(process.env.GITHUB_ENV, 'PREVIEW_PREVIOUS_SHA='+previous+'\n');
+          NODE
 
       - name: Prepare static site
         run: |
@@ -87,32 +174,83 @@ jobs:
           node tools/stamp-web-build.mjs _site
           touch _site/.nojekyll
 
-      - name: Read pinned native overlay
-        id: overlay
-        run: |
-          node -e "const p=require('./ota-overlay.json');if(!/^[a-f0-9]{40}$/.test(p.sha))throw Error('Exact overlay SHA required');require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'sha='+p.sha+'\n')"
-
-      - name: Checkout pinned native overlay
-        uses: actions/checkout@v7
-        with:
-          repository: lioracl/travelmate
-          ref: ${{ steps.overlay.outputs.sha }}
-          path: native-overlay
-          persist-credentials: false
-
-      - name: Build signed native OTA from this web SHA
+      - name: Preserve the existing signed Preview OTA
         env:
-          TRAVELMATE_OTA_PRIVATE_KEY: ${{ secrets.TRAVELMATE_OTA_PRIVATE_KEY }}
+          APPROVED_PREVIEW_SHA: ${{ inputs.preview_sha }}
         run: |
-          test -n "$TRAVELMATE_OTA_PRIVATE_KEY" || { echo '::error::OTA signing secret is required'; exit 1; }
-          node native-overlay/tools/stage-native-web.mjs _site ota-native
-          node native-overlay/tools/publish-ota.mjs ota-native _site/ota
-          node -e "const fs=require('fs');const a=JSON.parse(fs.readFileSync('_site/build-info.json')),b=JSON.parse(fs.readFileSync('ota-native/build-info.json'));if(a.sha!==b.sha||a.sha!==process.env.GITHUB_SHA)throw Error('Web/OTA SHA mismatch')"
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join, dirname } from 'node:path';
+
+          const priorSha = 'e8513167165b0363a497199e83e176c868173923';
+          const publicSite = 'https://lioracl.github.io/travelmate/';
+          const liveStamp = ['build-info.json', 188, '4aa91dc854afb8bdfa487e0df99155d1ba639a128d8f46f12de27b3491902ba2'];
+          const existingOTA = [
+            ['ota/latest.json', 2095, '6bd0e4f2ded671520f3e0a900ef764dc23f7ee241d27e69c070dfa1d8b5dd4f9'],
+            [`ota/${priorSha}/manifest.json`, 2095, '6bd0e4f2ded671520f3e0a900ef764dc23f7ee241d27e69c070dfa1d8b5dd4f9'],
+            [`ota/${priorSha}/bundle.zip`, 2758973, '0f2a696b92ae669527ac3fde1a35682d6ee0f8b881f19ba80b2007c5d4081519'],
+          ];
+
+          async function readExact([name, expectedLength, sha], request) {
+            const url = new URL(name, publicSite);
+            const response = await request(url, {
+              redirect: 'error',
+              headers: { 'Cache-Control': 'no-cache' },
+              signal: AbortSignal.timeout(30000),
+            });
+            if (response.status !== 200 || response.url !== url.href || !response.body) {
+              throw new Error(`Preview baseline response invalid for ${name}`);
+            }
+            const reader = response.body.getReader();
+            const bytes = Buffer.alloc(expectedLength);
+            let length = 0;
+            try {
+              for (;;) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (length + value.byteLength > expectedLength) throw new Error(`Preview baseline too large for ${name}`);
+                bytes.set(value, length);
+                length += value.byteLength;
+              }
+            } finally {
+              await reader.cancel();
+            }
+            if (length !== expectedLength || createHash('sha256').update(bytes).digest('hex') !== sha) {
+              throw new Error(`Preview baseline digest changed for ${name}`);
+            }
+            return bytes;
+          }
+
+          async function stageExistingPreviewOTA(site, env, request) {
+            if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/preview' ||
+                env.PREVIEW_PREVIOUS_SHA !== priorSha || env.GITHUB_SHA !== env.APPROVED_PREVIEW_SHA ||
+                !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA || '') ||
+                env.GITHUB_SHA === priorSha) throw new Error('Preview promotion event does not match the approved baseline');
+            const build = JSON.parse(readFileSync(join(site, 'build-info.json'), 'utf8'));
+            if (build.sha !== env.GITHUB_SHA || build.channel !== 'preview') throw new Error('Preview web build stamp mismatch');
+
+            await readExact(liveStamp, request);
+            const copies = [];
+            for (const item of existingOTA) copies.push([item[0], await readExact(item, request)]);
+            await readExact(liveStamp, request);
+            await readExact(existingOTA[0], request);
+
+            mkdirSync(join(site, 'ota'));
+            for (const [name, bytes] of copies) {
+              const dest = join(site, name);
+              mkdirSync(dirname(dest), { recursive: true });
+              writeFileSync(dest, bytes, { flag: 'wx' });
+            }
+          }
+
+          await stageExistingPreviewOTA('_site', process.env, fetch);
+          NODE
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
         with:
-          enablement: true
+          enablement: false
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
