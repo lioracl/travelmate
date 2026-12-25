@@ -30,7 +30,7 @@ body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top-widget]::before,
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top-widget]::after { content: none; }
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] .v06-weather-title { display: block; font-size: 16px; font-weight: 700; }
-body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-summary] { display: block; font-size: 10px; color: #4d6c93; margin-top: 4px; }
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-summary] { display: block; font-size: 10px; color: #304c70; margin-top: 4px; }
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] .weather-top-temperature { display: block; font-size: 36px; line-height: 1.3; font-weight: 700; }
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] .weather-top-icon { position: absolute; top: 45px; left: 20px; width: 44px; height: 44px; background: none; border: 0; }
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] .weather-top-icon svg { width: 44px; height: 44px; }
@@ -132,6 +132,8 @@ body#v121-trip[data-screen-id='06'][data-trip-view='overview'] #main-content [da
 /* Animate the admitted forecast icon, never the loading placeholder. */
 body#v121-trip[data-screen-id="06"] [data-weather-top-widget] .weather-top-icon svg{animation:v06-weather-drift 4s ease-in-out infinite;animation-play-state:paused}
 body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top-widget][data-weather-atmosphere]:not([data-weather-atmosphere="idle"])[data-v06-motion="running"] .weather-top-icon svg{animation-play-state:running}
+/* Keep the animated scene visible beside the RTL forecast text, away from its ink. */
+body#v121-trip[data-screen-id="06"][data-trip-view="overview"] [data-weather-top-widget] > .weather-atmosphere { mask-image: linear-gradient(to right,#000 35%,transparent 64%); }
 body#v121-trip[data-screen-id="06"] [data-weather-top-widget] > .weather-atmosphere[data-weather-atmosphere="idle"] { visibility: hidden; }
 body#v121-trip[data-screen-id="06"] [data-weather-top-widget]:not([data-v06-motion="running"]) > .weather-atmosphere > * { animation-play-state: paused; }
 @keyframes v06-weather-drift{50%{transform:translateY(-3px) rotate(3deg)}}
