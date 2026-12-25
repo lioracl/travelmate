@@ -496,17 +496,31 @@
           });
         const facts=element('section',null,body);
         facts.className='a63-card';
-        element('h2','מה עשיתי בפועל?',facts);
-        element('p',number.format(model.completedVisits)+' מתוך '+number.format(model.plannedItems)+' פריטים מתוכננים',facts);
+        const factsHeading=element('header',null,facts);
+        factsHeading.className='a63-summary-facts-heading';
+        element('h2','מה עשיתי בפועל?',factsHeading);
+        element('span','לפי הסימונים שלך',factsHeading);
+        const completion=element('div',null,facts);
+        completion.className='a63-summary-completion';
+        element('h3','פריטים שסומנו כהושלמו',completion);
+        element('p',number.format(model.completedVisits)+' מתוך '+number.format(model.plannedItems)+' פריטים מתוכננים',completion);
         if (model.plannedItems) {
-          const progress=element('progress',null,facts);
+          const progress=element('progress',null,completion);
           progress.max=model.plannedItems;
           progress.value=model.completedVisits;
           progress.setAttribute('aria-label','השלמת התכנון');
+          const percent=new Intl.NumberFormat('he-IL',{style:'percent',maximumFractionDigits:0});
+          element('p',percent.format(progress.position)+' הושלמו',completion).className='a63-summary-percentage';
         }
         summarySlots = {stats,facts};
         refreshFinancials();
         const launchReplay=button(replayReady?'הצג Replay':'Replay — לא זמין',body,()=>showRelated('48'),session);
+        if (replayReady) {
+          const mapIcon=element('i');
+          mapIcon.className='fa-solid fa-map';
+          mapIcon.setAttribute('aria-hidden','true');
+          launchReplay.prepend(mapIcon);
+        }
         launchReplay.disabled=!replayReady;
         button('אנליטיקה',body,showAnalytics,session);
         element('p','נתוני בריאות ויצירת סיפור אינם זמינים במסך זה.',body);
