@@ -981,9 +981,13 @@
     var currentBatch=null, mapRequest=null;
     var mapPanel=el('div','p40-provider-map');
     mapPanel.hidden=true;
+    mapPanel.tabIndex=-1;
+    mapPanel.setAttribute('role','region');
+    mapPanel.setAttribute('aria-label','מפת המקומות');
     var manualForm=el('div','p40-card');
     manualForm.hidden=true;
     function hideResultMap(){
+      var restoreFocus=results.hidden && mapPanel.contains(document.activeElement);
       mapRequest?.abort();
       mapRequest=null;
       mapPanel.replaceChildren();
@@ -993,6 +997,7 @@
       manualToggle.textContent='בחירת נקודה במפה';
       results.hidden=false;
       mapToggle.textContent='הצגת התוצאות על המפה';
+      if (restoreFocus && mapToggle.isConnected && !mapToggle.hidden) mapToggle.focus();
     }
     function renderProvider(place, resultCurrent, batch) {
       var row=el('article','p40-place'), save=button('שמירת '+place.name,async function(control) {
@@ -1176,6 +1181,10 @@
         if(!mounted)throw Error('MAP_UNAVAILABLE');
         results.hidden=true;
         onlineStatus.textContent='';
+        if (document.activeElement===control || document.activeElement===document.body) {
+          mapPanel.scrollIntoView({block:'center',behavior:'instant'});
+          mapPanel.focus({preventScroll:true});
+        }
       }catch(error){
         if(request.signal.aborted)return;
         hideResultMap();
