@@ -89,6 +89,7 @@ jobs:
 
           const repository = 'lioracl/travelmate';
           const baseline = 'e8513167165b0363a497199e83e176c868173923';
+          const expectedFirstParent = '4dccac9b476f45a240e886951cd0463db4f99910';
           const integrationWorkflow = 370262450;
           const expectedJobs = new Set(['node', 'protected-smoke', 'browser (1)', 'browser (2)',
             'browser (3)', 'browser (4)', 'integration-verdict']);
@@ -109,7 +110,7 @@ jobs:
               /^[1-9][0-9]{0,14}$/.test(runId), 'Wrong manual Preview deployment scope');
             const parents = git(['rev-list','--parents','-n','1','HEAD']).trim().split(/\s+/);
             requireCheck(parents.length === 3 && parents[0] === preview &&
-              parents[1] === baseline && parents[2] === development, 'Unexpected Preview merge parents');
+              parents[1] === expectedFirstParent && parents[2] === development, 'Unexpected Preview merge parents');
             requireCheck(git(['rev-parse','HEAD^{tree}']).trim() ===
               git(['rev-parse',development+'^{tree}']).trim(), 'Preview merge content differs from the reviewed development commit');
             const run = await get('/actions/runs/'+runId);

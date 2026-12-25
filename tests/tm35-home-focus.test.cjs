@@ -31,4 +31,3 @@ for(const kind of ['date','account']){
  test(kind+' preserves foreign modal ownership',()=>assert.deepEqual(fixture(kind,[{},{}],-1,false,true),{index:-1,prevented:false}));
 }
 test('date editor registers and removes document keydown listener',()=>{assert.match(source,/document\.addEventListener\('keydown', onDateKeydown\)/);assert.match(source,/document\.removeEventListener\('keydown', onDateKeydown\)/)});
-

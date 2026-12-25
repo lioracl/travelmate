@@ -1,8 +1,8 @@
 # TravelMate Pre-Codex Structural & Duplicate Feature Audit
 
-Date: 2026-09-24  
-Baseline branch: `preview`  
-Baseline commit: `dfb5499bd3cee5dae4f262502336461fbd0586a6`  
+Date: 2026-09-24\
+Baseline branch: `preview`\
+Baseline commit: `dfb5499bd3cee5dae4f262502336461fbd0586a6`\
 PWA baseline: `travelmate-smart-v190` / assets `20260924-05`
 
 ## Purpose

@@ -7,4 +7,3 @@ test('accent updates from another tab without reload',()=>{const e=engine();e.ch
 test('surface and dark theme sync across tabs without changing other preferences',()=>{const e=engine({'travelmate-accent':'emerald'});e.change('travelmate-theme','dark');e.change('travelmate-surface-theme','warm-sand');assert.equal(e.root.dataset.theme,'dark');assert.equal(e.root.dataset.surfaceTheme,'warm-sand');assert.equal(e.root.dataset.accent,'emerald')});
 test('session storage event cannot override local theme',()=>{const e=engine({'travelmate-theme':'dark'});e.change('travelmate-theme','light',{});assert.equal(e.root.dataset.theme,'dark')});
 test('remote preference clear resets all visual selections safely',()=>{const e=engine({'travelmate-theme':'dark','travelmate-accent':'plum','travelmate-surface-theme':'warm-sand'});e.change(null,null);assert.deepEqual([e.root.dataset.theme,e.root.dataset.accent,e.root.dataset.surfaceTheme],['light','ocean','ice-aqua'])});
-
