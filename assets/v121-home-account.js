@@ -290,8 +290,9 @@
  function archiveEntryBefore(entry) {
   var previous=entry && window.navigation.entries().find(item=>item.index===entry.index-1);
   if (!previous?.url) return null;
-  var url=new URL(previous.url), home=new URL('index.html',location.href);
-  return url.origin===home.origin && url.pathname===home.pathname &&
+  var url=new URL(previous.url), home=new URL('./',location.href);
+  return url.origin===home.origin &&
+    (url.pathname===home.pathname || url.pathname===new URL('index.html',home).pathname) &&
     url.searchParams.get('screen')==='20' && !url.searchParams.has('trip') ? previous : null;
  }
  async function archiveSessionId(actor) {
@@ -352,12 +353,13 @@
  function restoreArchiveSummaryFocus(snapshot) {
   var receipt=history.state?.travelMateArchiveSummaryFocus;
   if (!receipt || state.screen!=='61' || !snapshot.ready) return;
+  var control=host.querySelector('[data-home-action="archive-summary"]');
+  if (!control && receipt.trip===state.tripId && receipt.owner===snapshot.user?.id) return;
   var next=Object.assign({},history.state);
   delete next.travelMateArchiveSummaryFocus;
   history.replaceState(next,'',location.href);
   if (receipt.trip!==state.tripId || receipt.owner!==snapshot.user?.id ||
       !snapshot.trips.some(row=>String(row.id)===receipt.trip && row.ownerId===receipt.owner && row.v121Active===false)) return;
-  var control=host.querySelector('[data-home-action="archive-summary"]');
   if (control && !document.activeElement?.closest('input,select,textarea')) control.focus({preventScroll:true});
  }
  async function qualifyArchiveReturn(snapshot) {
@@ -775,6 +777,9 @@
   if(!owner())return;
   if(window.TravelMateProfile40?.isOpen()&&window.TravelMateProfile40.refresh())return;
   var d = data(state.screen==='01' || state.screen==='20');
+  var refocusSummary=state.screen==='61' && d.ready && d.generation===listGeneration &&
+    d.user?.id===renderedListAccount && document.activeElement?.matches('[data-home-action="archive-summary"]') &&
+    exactArchiveTrip(d,state.tripId,renderedListAccount);
   var openDateForm=host.querySelector('form[data-scope-generation]');
   if(openDateForm && (!d.ready || openDateForm.dataset.scopeUser!==String(d.user?.id||'') ||
      openDateForm.dataset.scopeGeneration!==String(d.generation))){
@@ -959,6 +964,7 @@
   var note=el('p','v121-home-foot','TravelMate');host.append(note);var bottom=dock();if(bottom.dataset.mateLease!=='true')host.append(bottom);
   void restoreTripReturnFocus(d);
   restoreArchiveSummaryFocus(d);
+  if (refocusSummary) host.querySelector('[data-home-action="archive-summary"]')?.focus({preventScroll:true});
   if (state.screen==='61') void qualifyArchiveReturn(d);
   else restoreArchiveListFocus(d);
  }
