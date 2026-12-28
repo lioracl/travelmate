@@ -86,3 +86,103 @@ test('owner binding, permission provenance and notification click stay fail-clos
   assert.match(sw,/target\.pathname\.slice\(base\.pathname\.length\)/);
   assert.match(sw,/match\.navigate\(target\.href\)/);
 });
+
+function reminderRuntime() {
+  const keys=new Map(),events={},notifications=[],when=new Date('2026-10-13T12:00:00');
+  class Clock extends Date {static now(){return +when}constructor(...args){super(...(args.length?args:[+when]))}}
+  const fixed={id:'1',date:'2026-10-13',time:'12:30',scheduleMode:'fixed',reminderEnabled:true};
+  const trip={id:'qa',ownerId:'A',activities:[{...fixed,title:'One'}],savedPlaces:[{...fixed,name:'Two'}]};
+  const fields={title:{},copy:{}};
+  const banner={hidden:true,isConnected:true,querySelector(s){return fields[s.includes('title')?'title':'copy']}};
+  const document={readyState:'loading',addEventListener(name,fn){events[name]=fn},getElementById(){return null},querySelector(){return banner}};
+  const state={trip,keys,banner,fields,events,notifications};
+  const localStorage={getItem:k=>{if(state.readBlocked)throw Error('read');return keys.get(k)},setItem(k,v){if(state.full)throw Error('quota');keys.set(k,v)}};
+  const window={TravelMateTripStore:{getTrips:()=>[trip],saveTripFields:async draft=>Object.assign(trip,draft),captureEditScope:()=>({options:{userId:'A',generation:1},admitted:t=>t===trip,current:t=>t===trip})},
+    addEventListener(name,fn){events[name]=fn},Notification:{permission:'granted'}};
+  const ready=new Promise(resolve=>{state.release=()=>resolve({showNotification:async(title)=>notifications.push(title)})});
+  vm.runInNewContext(read('assets/fixed-reminders.js'),{window,document,localStorage,Date:Clock,Notification:window.Notification,
+    navigator:{serviceWorker:{ready}},location:new URL('https://example.test/trip/custom/?id=qa&owner=A'),URL,URLSearchParams});
+  return Object.assign(state,{when,win:window,api:window.TravelMateFixedReminders});
+}
+test('coincident reminders retain distinct activity and place, drop retired items and clear the private banner',async()=>{
+  const r=reminderRuntime();
+  r.api.refresh();
+  assert.match(r.fields.copy.textContent,/One.*Two/);
+  r.trip.activities[0].done=true;
+  r.events['travelmate:local-trips-updated']();
+  assert.equal(r.fields.title.textContent,'Two');
+  r.release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(r.notifications,['TravelMate · Two']);
+  r.events['travelmate:account-context-changed']();
+  assert.ok(r.banner.hidden);
+  assert.equal(r.fields.title.textContent+r.fields.copy.textContent,'');
+});
+for(const fault of ['full','readBlocked'])test('fixed reminder recovery keeps unrelated keys and suppresses repeat delivery during '+fault,async()=>{
+  const r=reminderRuntime(),key='travelmate-fixed-reminders-fired-v1';
+  r.keys.set(key,JSON.stringify({other:+new Date('2026-10-13T11:00:00')}));
+  r[fault]=true;
+  r.api.refresh();
+  r.events.click({target:{closest:selector=>selector.includes('dismiss')}});
+  r.api.refresh();
+  assert.ok(r.banner.hidden);
+  assert.deepEqual(Object.keys(JSON.parse(r.keys.get(key))),['other']);
+  r[fault]=false;
+  r.api.refresh();
+  const value=JSON.parse(r.keys.get(key));
+  assert.ok(value.other);
+  assert.equal(Object.keys(value).length,3);
+  r.release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(r.notifications,['TravelMate · One','TravelMate · Two']);
+});
+test('delayed service worker cannot deliver an abandoned reminder after re-enabling the same row',async()=>{
+  const r=reminderRuntime();
+  r.trip.savedPlaces=[];
+  const row={matches:()=>false,dataset:{activityId:'1'}},button={closest:()=>row};
+  const click=async()=>{
+    r.events.click({target:{closest:selector=>selector==='[data-fixed-reminder]'?button:null},preventDefault(){}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(button.disabled,false);
+  };
+  r.api.refresh();
+  await click();
+  assert.equal(r.trip.activities[0].reminderEnabled,false);
+  await click();
+  assert.equal(r.trip.activities[0].reminderEnabled,true);
+  r.release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(r.notifications,['TravelMate · One']);
+});
+
+for(const kind of ['activity','place'])for(const mode of ['valid','equal','elapsed','moved','completed','deleted','duplicate','switched','concurrent enable','permission denied']){
+ test('Deferred '+kind+' reminder permission: '+mode,async()=>{
+  const r=reminderRuntime(),list=kind==='place'?r.trip.savedPlaces:r.trip.activities;
+  const record=list[0];record.reminderEnabled=false;
+  const calls=[],messages=[];let resolve;
+  r.win.Notification.permission='default';
+  r.win.Notification.requestPermission=()=>new Promise(done=>{resolve=done});
+  r.win.showDayToast=m=>messages.push(m);
+  const write=r.win.TravelMateTripStore.saveTripFields;
+  r.win.TravelMateTripStore.saveTripFields=async(...args)=>{calls.push(args[2][0]);return write(...args)};
+  const row={matches:()=>kind==='place',dataset:{activityId:'1',savedPlaceId:'1'}},button={closest:()=>row};
+  const click=()=>r.events.click({target:{closest:s=>s==='[data-fixed-reminder]'?button:null},preventDefault(){}});
+  click();click();assert.equal(button.disabled,true);assert.equal(calls.length,0);
+  if(mode==='equal')r.when.setMinutes(30);
+  if(mode==='elapsed')r.when.setMinutes(31);
+  if(mode==='moved')record.time='13:15';
+  if(mode==='completed')record.done=true;
+  if(mode==='deleted')record.deletedAt='2026-10-13';
+  if(mode==='duplicate')list.push({...record});
+  if(mode==='switched')r.win.TravelMateTripStore.getTrips=()=>[{...r.trip,ownerId:'B'}];
+  if(mode==='concurrent enable')record.reminderEnabled=true;
+  resolve(mode==='permission denied'?'denied':'granted');
+  await new Promise(done=>setImmediate(done));
+  const ok=['valid','permission denied'].includes(mode);
+  assert.equal(button.disabled,false);assert.equal(calls.length,ok?1:0);
+  assert.equal(messages.some(m=>m.includes('תזכורת הופעלה')),ok);
+  assert.equal((kind==='place'?r.trip.savedPlaces:r.trip.activities)[0].reminderEnabled,ok||mode==='concurrent enable');
+  if(ok)assert.equal(calls[0],kind==='place'?'savedPlaces':'activities');
+  if(mode==='switched')assert.deepEqual(messages,[]);
+ });
+}

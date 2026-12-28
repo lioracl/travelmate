@@ -18,3 +18,4 @@ html body.tm-new-design #transport .official-fares{background:linear-gradient(13
 #transport .transport-note{margin-top:10px}
 @media(max-width:700px){#transport .transport-card{padding:13px}#transport .transport-title{align-items:flex-start}#transport .transport-title>span{width:40px;height:40px;flex:0 0 40px}#transport .transport-form{gap:9px}#transport .transport-empty{min-height:94px}#transport .fare-row{padding:9px 0}}
 @media(max-width:900px){body.tm-new-design[data-trip-view="transport"] #transport{color:#173f32;-webkit-text-fill-color:#173f32}}
+#transport[data-v121-transport] #transport-search[hidden],#transport[data-v121-transport] .transport-layout[hidden]{display:none}

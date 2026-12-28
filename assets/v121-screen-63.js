@@ -52,6 +52,8 @@
 
   function itineraryFor(scope) {
     const trip = global.TravelMateTripStore.getTrip(scope.tripId, scope.userId);
+    if (!trip || trip.ownerId!==scope.userId || String(trip.id)!==scope.tripId)
+      throw new Error('TRIP_CONTEXT_CHANGED');
     const visitFields = ['id','title','name','date','localDate','time','done','category','lat','latitude',
       'lon','lng','longitude','travelMode','transportMode','travelMinutesBefore','transitionMinutes','travelMinutes'];
     const visits = rows => Array.isArray(rows) ? rows.map(row => scalarFields(row,visitFields)) : [];
@@ -79,9 +81,15 @@
     return control;
   }
 
-  function close(restore, fromHistory, stayOnTrip) {
-    if (!active) return;
-    const session = active;
+  function identityChanged({scope}) {
+    const cloud = global.TravelMateCloud;
+    return retired || scope.generation !== cloud?.currentIdentityGeneration?.() ||
+      (typeof cloud?.currentUserId === 'function' && scope.userId !== cloud.currentUserId());
+  }
+
+  function close(session, restore, fromHistory, stayOnTrip) {
+    if (!session || session !== active) return;
+    const replacing = identityChanged(session);
     active = null;
     session.clearFinancials?.();
     session.events.abort();
@@ -92,8 +100,13 @@
     root.replaceChildren();
     root.remove();
     background.forEach(([node, inert]) => { node.inert = inert; });
-    if (!fromHistory) history.closeOverlay('analytics63', session.archiveEntry && stayOnTrip);
-    if (restore) {
+    // The SDK identity can change before the account event obtains the trip
+    // lock. Only the coordinator may navigate away from that document.
+    if (!fromHistory) {
+      if (replacing) history.retireOverlay('analytics63');
+      else history.closeOverlay('analytics63', session.archiveEntry && stayOnTrip);
+    }
+    if (restore && !replacing) {
       const target = session.launcher.getClientRects().length ? session.launcher : dock.querySelector('[data-mobile-menu]');
       if (target?.isConnected) target.focus({preventScroll:true});
     }
@@ -103,7 +116,7 @@
     const details = element('details', null, parent);
     element('summary', title, details);
     details.addEventListener('toggle', () => {
-      if (active === session && !same(session.scope, admission())) close(false);
+      if (active === session && !same(session.scope, admission())) close(session, false);
     }, {signal:session.events.signal});
     return details;
   }
@@ -111,8 +124,10 @@
   function render(session, analytics) {
     const {root, scope} = session;
     // Retained itinerary and Replay inputs have no trip-level budget or expense records.
-    const itinerary = itineraryFor(scope);
-    const model = analytics.build(itinerary);
+    let itinerary = itineraryFor(scope);
+    let model = analytics.build(itinerary);
+    let itineraryKey = JSON.stringify(itinerary);
+    let refreshRelated = null;
     const date = new Intl.DateTimeFormat('he-IL',{day:'numeric',month:'numeric',timeZone:'UTC'});
     const number = new Intl.NumberFormat('he-IL',{maximumFractionDigits:2});
     const moneyFormatters = new Map();
@@ -124,7 +139,7 @@
     if (source && source !== 'none') hero.style.backgroundImage = 'linear-gradient(0deg,#163356de,#16335630),' + source;
     const toolbar = element('div', null, hero);
     toolbar.className = 'a63-toolbar';
-    const back = button('', toolbar, () => close(true), session);
+    const back = button('', toolbar, () => close(session, true), session);
     back.className = 'a63-main-back';
     back.setAttribute('aria-label','חזרה');
     const backIcon = element('i',null,back);
@@ -156,7 +171,7 @@
       session.releaseHeader = () => { if (retired) return; retired = true; observer.disconnect(); root.inert = previousInert; release(); };
       syncDialog();
     }
-    element('p', itinerary.name || 'הטיול הנוכחי', hero);
+    const tripLabel = element('p', itinerary.name || 'הטיול הנוכחי', hero);
     const heading = element('h1', 'אנליטיקה ונתוני הטיול', hero);
     heading.tabIndex = -1;
     element('p', 'המספרים מאחורי החוויות', hero);
@@ -169,41 +184,46 @@
     element('small','לפי נתוני הטיול השמורים',intro);
     const metrics = element('dl', null, content);
     metrics.className = 'a63-metrics';
-    [
-      ['completed','הושלמו',model.completedVisits],
-      ['planned','תוכננו',model.plannedItems],
-      ['remaining','חסרים',Math.max(0,model.plannedItems - model.completedVisits)]
-    ].forEach(([key,label,value]) => {
-      const row = element('div', null, metrics);
-      element('dt', label, row);
-      element('dd', number.format(value), row).dataset.a63Value = key;
-    });
-
     const chart = element('section', null, content);
     chart.className = 'a63-card a63-chart';
-    element('h2', 'פעילויות לפי יום', chart);
-    if (!model.days.length) element('p','עדיין אין פעילויות שסומנו כהושלמו.',chart);
-    else {
-      const max = Math.max(...model.days.map(row => row.completedVisits));
-      const series = element('ul', null, chart);
-      series.className = 'a63-series';
-      model.days.forEach(row => {
-        const item = element('li', null, series);
-        const day = date.format(new Date(row.date + 'T12:00:00Z'));
-        const label = day + ' · ' + number.format(row.completedVisits);
-        const meter = element('meter', null, item);
-        meter.max = max;
-        meter.value = row.completedVisits;
-        meter.setAttribute('aria-label',label);
-        const bar = element('span',null,item);
-        bar.className = 'a63-bar';
-        bar.style.setProperty('--a63-ratio',String(row.completedVisits / max));
-        bar.setAttribute('aria-hidden','true');
-        element('span',label,item);
+    function renderMetrics() {
+      metrics.replaceChildren();
+      chart.replaceChildren();
+      [
+        ['completed','הושלמו',model.completedVisits],
+        ['planned','תוכננו',model.plannedItems],
+        ['remaining','חסרים',Math.max(0,model.plannedItems - model.completedVisits)]
+      ].forEach(([key,label,value]) => {
+        const row = element('div', null, metrics);
+        element('dt', label, row);
+        element('dd', number.format(value), row).dataset.a63Value = key;
       });
-    }
 
-    element('p','פעילויות שסומנו כהושלמו · לא מד צעדים',chart).className = 'a63-chart-note';
+      element('h2', 'פעילויות לפי יום', chart);
+      if (!model.days.length) element('p','עדיין אין פעילויות שסומנו כהושלמו.',chart);
+      else {
+        const max = Math.max(...model.days.map(row => row.completedVisits));
+        const series = element('ul', null, chart);
+        series.className = 'a63-series';
+        model.days.forEach(row => {
+          const item = element('li', null, series);
+          const day = date.format(new Date(row.date + 'T12:00:00Z'));
+          const label = day + ' · ' + number.format(row.completedVisits);
+          const meter = element('meter', null, item);
+          meter.max = max;
+          meter.value = row.completedVisits;
+          meter.setAttribute('aria-label',label);
+          const bar = element('span',null,item);
+          bar.className = 'a63-bar';
+          bar.style.setProperty('--a63-ratio',String(row.completedVisits / max));
+          bar.setAttribute('aria-hidden','true');
+          element('span',label,item);
+        });
+      }
+
+      element('p','פעילויות שסומנו כהושלמו · לא מד צעדים',chart).className = 'a63-chart-note';
+    }
+    renderMetrics();
     const disclosures = element('div',null,content);
     disclosures.className = 'a63-disclosures';
     const confidence = controlledDisclosure(disclosures,'דיוק הנתונים',session);
@@ -223,12 +243,17 @@
       arrow.setAttribute('aria-hidden','true');
       return meta;
     }
-    disclosureCaption(confidence,'circle-info').textContent = model.status.distance === 'estimated'
-      ? 'מרחק משוער · ללא נתוני בריאות' : 'אין מרחק מאומת · ללא נתוני בריאות';
+    const distanceCaption = disclosureCaption(confidence,'circle-info');
     element('p','הביקורים מבוססים על סימון השלמה. תכנון אינו ביקור מאומת.',confidence);
-    element('p',model.status.distance === 'estimated'
-      ? 'מרחק משוער: ' + number.format(model.movement.distanceKm) + ' ק״מ.'
-      : 'אין נתוני מרחק מאומתים.',confidence);
+    const distance = element('p',null,confidence);
+    function renderDistance() {
+      distanceCaption.textContent = model.status.distance === 'estimated'
+        ? 'מרחק משוער · ללא נתוני בריאות' : 'אין מרחק מאומת · ללא נתוני בריאות';
+      distance.textContent = model.status.distance === 'estimated'
+        ? 'מרחק משוער: ' + number.format(model.movement.distanceKm) + ' ק״מ.'
+        : 'אין נתוני מרחק מאומתים.';
+    }
+    renderDistance();
     element('p','לא נאספים צעדים או נתוני בריאות.',confidence);
     const disclosureNote = element('p',null,content);
     disclosureNote.className = 'a63-scope-note';
@@ -336,7 +361,7 @@
       glyph.setAttribute("aria-hidden","true");
       function filter() {
         if (active !== session || !search.isConnected) return;
-        if (!same(scope, admission())) { close(false); return; }
+        if (!same(scope, admission())) { close(session, false); return; }
         const query = input.value.trim().toLocaleLowerCase("he-IL");
         let count = 0;
         for (const {row,text} of rows) {
@@ -347,7 +372,7 @@
       }
       function setOpen(open) {
         if (active !== session || !search.isConnected) return;
-        if (!same(scope, admission())) { close(false); return; }
+        if (!same(scope, admission())) { close(session, false); return; }
         search.hidden = !open;
         toggle.setAttribute("aria-expanded",String(open));
         if (open) input.focus();
@@ -362,7 +387,7 @@
       },{signal:session.events.signal});
     }
     function renderRelated(id, target) {
-      if (active !== session || !same(scope, admission())) { close(false); return; }
+      if (active !== session || !same(scope, admission())) { close(session, false); return; }
       const nav = element('nav', null, target);
       nav.setAttribute('aria-label','ניווט בסיכום הטיול');
       const title = {'46':'זיכרונות ואלבום','47':'סיכום הטיול','48':'Replay — המסלול שלי'}[id];
@@ -488,12 +513,6 @@
         element('h2','הטיול במספרים',cover);
         const stats=element('dl',null,body);
         stats.className='a63-metrics';
-        [['ימים פעילים',model.activeDays],['ביקורים שסומנו',model.completedVisits]]
-          .forEach(([label,value])=>{
-            const tile=element('div',null,stats);
-            element('dt',label,tile);
-            element('dd',number.format(value),tile);
-          });
         const facts=element('section',null,body);
         facts.className='a63-card';
         const factsHeading=element('header',null,facts);
@@ -502,16 +521,27 @@
         element('span','לפי הסימונים שלך',factsHeading);
         const completion=element('div',null,facts);
         completion.className='a63-summary-completion';
-        element('h3','פריטים שסומנו כהושלמו',completion);
-        element('p',number.format(model.completedVisits)+' מתוך '+number.format(model.plannedItems)+' פריטים מתוכננים',completion);
-        if (model.plannedItems) {
-          const progress=element('progress',null,completion);
-          progress.max=model.plannedItems;
-          progress.value=model.completedVisits;
-          progress.setAttribute('aria-label','השלמת התכנון');
-          const percent=new Intl.NumberFormat('he-IL',{style:'percent',maximumFractionDigits:0});
-          element('p',percent.format(progress.position)+' הושלמו',completion).className='a63-summary-percentage';
-        }
+        refreshRelated=()=>{
+          stats.replaceChildren();
+          completion.replaceChildren();
+          [['ימים פעילים',model.activeDays],['ביקורים שסומנו',model.completedVisits]]
+            .forEach(([label,value])=>{
+              const tile=element('div',null,stats);
+              element('dt',label,tile);
+              element('dd',number.format(value),tile);
+            });
+          element('h3','פריטים שסומנו כהושלמו',completion);
+          element('p',number.format(model.completedVisits)+' מתוך '+number.format(model.plannedItems)+' פריטים מתוכננים',completion);
+          if (model.plannedItems) {
+            const progress=element('progress',null,completion);
+            progress.max=model.plannedItems;
+            progress.value=model.completedVisits;
+            progress.setAttribute('aria-label','השלמת התכנון');
+            const percent=new Intl.NumberFormat('he-IL',{style:'percent',maximumFractionDigits:0});
+            element('p',percent.format(progress.position)+' הושלמו',completion).className='a63-summary-percentage';
+          }
+        };
+        refreshRelated();
         summarySlots = {stats,facts};
         refreshFinancials();
         const launchReplay=button(replayReady?'הצג Replay':'Replay — לא זמין',body,()=>showRelated('48'),session);
@@ -525,39 +555,59 @@
         button('אנליטיקה',body,showAnalytics,session);
         element('p','נתוני בריאות ויצירת סיפור אינם זמינים במסך זה.',body);
       } else {
-        const replay=global.TravelMateTripReplay.build(itinerary);
         const map=element('section',null,body);
         map.className='a63-map';
         element('h2','מסלול הטיול',map);
         element('p','מפה חיה אינה זמינה. ציר הזמן משתמש בסימוני השלמה ובזיכרונות ששמרת.',map);
         element('h2','מה באמת בוצע?',body);
-        if (!replay.days.length) element('p','אין עדיין ביקורים או זיכרונות מתועדים.',body);
-        replay.days.forEach(day=>{
-          const group=controlledDisclosure(body,date.format(new Date(day.date+'T12:00:00Z')),session);
-          const list=element('ul',null,group);
-          day.done.forEach(item=>element('li',(item.time?item.time+' · ':'')+item.title+' · סומן שהושלם',list));
-          day.memories.forEach(item=>element('li',item.note,list));
-        });
-        button('סיכום הטיול',body,()=>showRelated('47'),session);
+        const toSummary=button('סיכום הטיול',body,()=>showRelated('47'),session);
         button('אנליטיקה',body,showAnalytics,session);
+        const days=new Map();
+        const empty=element('p','אין עדיין ביקורים או זיכרונות מתועדים.');
+        refreshRelated=()=>{
+          const replay=global.TravelMateTripReplay.build(itinerary);
+          const remaining=new Set(days.keys());
+          const focused=document.activeElement;
+          const inDay=Array.from(days.values()).some(group=>group.contains(focused));
+          if (replay.days.length) empty.remove();
+          else body.insertBefore(empty,toSummary);
+          replay.days.forEach(day=>{
+            let group=days.get(day.date);
+            if (!group) {
+              group=controlledDisclosure(body,date.format(new Date(day.date+'T12:00:00Z')),session);
+              days.set(day.date,group);
+              element('ul',null,group);
+            }
+            const list=group.querySelector('ul');
+            list.replaceChildren();
+            day.done.forEach(item=>element('li',(item.time?item.time+' · ':'')+item.title+' · סומן שהושלם',list));
+            day.memories.forEach(item=>element('li',item.note,list));
+            body.insertBefore(group,toSummary);
+            remaining.delete(day.date);
+          });
+          remaining.forEach(key=>{days.get(key).remove();days.delete(key);});
+          if (inDay) (focused.isConnected ? focused : relatedHeading).focus({preventScroll:true});
+        };
+        refreshRelated();
       }
       relatedHeading.focus({preventScroll:true});
     }
 
     let currentScreen='63', summaryFromAlbum=false;
     function backFromRelated() {
-      if (currentScreen==='46' || currentScreen==='63') close(true);
+      if (currentScreen==='46' || currentScreen==='63') close(session, true);
       else if (currentScreen==='47' && summaryFromAlbum) showRelated('46');
-      else if (currentScreen==='47' && session.archiveEntry) close(false);
+      else if (currentScreen==='47' && session.archiveEntry) close(session, false);
       else if (currentScreen==='48' && session.previous==='47') showRelated('47');
       else showAnalytics();
     }
     const related = element('div');
     related.className='a63-related';
     function showAnalytics() {
-      if (active !== session || !same(scope, admission())) { close(false); return; }
+      if (active !== session || !same(scope, admission())) { close(session, false); return; }
       clearFinancials();
       summarySlots = null;
+      refreshRelated = null;
       session.releaseHeader?.();
       session.releaseHeader = null;
       related.replaceChildren();
@@ -570,9 +620,10 @@
       heading.focus({preventScroll:true});
     }
     function showRelated(id) {
-      if (active !== session || !same(scope, admission())) { close(false); return; }
+      if (active !== session || !same(scope, admission())) { close(session, false); return; }
       clearFinancials();
       summarySlots = null;
+      refreshRelated = null;
       if (id==='47') {
         summaryFromAlbum=currentScreen==='46' || (currentScreen==='48' && session.previous==='47' && summaryFromAlbum);
       }
@@ -597,7 +648,7 @@
 
     root.append(session.dock);
     session.dock.addEventListener('click', event => {
-      if (event.target.closest('button')) close(false, false, true);
+      if (event.target.closest('button')) close(session, false, false, true);
     }, {capture:true,signal:session.events.signal});
     heading.focus({preventScroll:true});
     root.addEventListener('keydown', event => {
@@ -619,11 +670,37 @@
     disclosures.addEventListener('toggle',event => {
       if (event.target === financialNodes[0] && !financeContext()) refreshFinancials();
     }, {capture:true,signal:session.events.signal});
-    for (const event of ['travelmate:trip-finance-authority-changed','travelmate:local-trips-updated',
-      'travelmate:trip-synced','travelmate:trip-cloud-refreshed','focus','pageshow','popstate']) {
-      global.addEventListener(event, refreshFinancials, events);
+    // An opening read can finish after the archive is visible. Rebuild only
+    // factual fields, preserving the current route, controls and any album draft.
+    function refreshTrip() {
+      if (active!==session) return;
+      try {
+        if (!same(scope,admission())) { close(session, false);return; }
+        const latest=itineraryFor(scope);
+        const key=JSON.stringify(latest);
+        if (key!==itineraryKey) {
+          itinerary=latest;
+          itineraryKey=key;
+          model=analytics.build(itinerary);
+          tripLabel.textContent=itinerary.name || 'הטיול הנוכחי';
+          renderMetrics();
+          renderDistance();
+          refreshRelated?.();
+        }
+        refreshFinancials();
+      } catch (_) { close(session, false); }
     }
-    document.addEventListener('visibilitychange',refreshFinancials,events);
+    for (const event of ['travelmate:local-trips-updated','travelmate:trip-synced',
+      'travelmate:trip-cloud-refreshed','focus','pageshow']) {
+      global.addEventListener(event, refreshTrip, events);
+    }
+    global.addEventListener('travelmate:financial-context-retired', () => {
+      if (identityChanged(session)) close(session, false);
+      else clearFinancials();
+    }, events);
+    global.addEventListener('travelmate:trip-finance-authority-changed',refreshFinancials,events);
+    global.addEventListener('popstate',refreshFinancials,events);
+    document.addEventListener('visibilitychange',refreshTrip,events);
     if (['46','47'].includes(session.initialScreen)) showRelated(session.initialScreen);
     else { refreshFinancials(); mountHeader(); }
   }
@@ -657,13 +734,14 @@
       const background = [...document.body.children].filter(n=>n !== dock && n.tagName !== 'SCRIPT').map(n=>[n,n.inert]);
       const session = {root,scope:latest,history,dock,launcher,archiveEntry,initialScreen:launcher.dataset.a63Open,parent:dock.parentNode,next:dock.nextSibling,background,events:new AbortController()};
       active = session;
-      history.pushOverlay('analytics63', () => close(true,true), archiveEntry);
+      history.pushOverlay('analytics63', () => close(session, true, true), archiveEntry);
       document.dispatchEvent(new Event('travelmate:request-close-mobile-menu'));
       background.forEach(([n]) => { n.inert = true; });
       document.body.append(root);
       render(session, analytics);
     } catch (_) {
-      close(!archiveEntry, false, archiveEntry);
+      if (opening !== attempt) return;
+      close(active, !archiveEntry, false, archiveEntry);
       launcher.closest('details').querySelector('[data-a63-status]').textContent = 'לא ניתן להציג אנליטיקה עבור הטיול כרגע.';
     } finally {
       if (opening === attempt) opening = null;
@@ -690,12 +768,12 @@
       if (name === 'travelmate:account-context-changed') retired = true;
       if (name==='travelmate:account-context-changed' || name==='pagehide') archivePending = false;
       opening = null;
-      close(false, name==='pagehide', true);
+      close(active, false, name==='pagehide', true);
     });
   });
   ['travelmate:trip-synced','travelmate:local-trips-updated'].forEach(name => {
     global.addEventListener(name, () => {
-      if (active && !same(active.scope, admission())) close(false);
+      if (active && !same(active.scope, admission())) close(active, false);
     });
   });
 })(window);

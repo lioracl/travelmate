@@ -9,7 +9,7 @@ body#v121-trip[data-trip-view="places"][data-places40]::before,
 body#v121-trip[data-trip-view="places"][data-places40]::after {content:none}
 body#v121-trip[data-trip-view="places"][data-places40] .workspace {display:block;width:100%;max-width:430px;min-height:100dvh;margin:0 auto;padding:0;background:var(--p40-bg)}
 body#v121-trip[data-trip-view="places"][data-places40] .content {width:100%;max-width:none;padding:0 0 112px;margin:0;background:transparent}
-body#v121-trip[data-trip-view="places"][data-places40] main.content > :not(#places) {display:none}
+body#v121-trip[data-trip-view="places"][data-places40] main.content > :not(#places):not([data-fixed-reminder-banner]) {display:none}
 body#v121-trip[data-trip-view="places"][data-places40] .mobile-header,
 body#v121-trip[data-trip-view="places"][data-places40]:not(.mobile-menu-open) .sidebar,
 body#v121-trip[data-trip-view="places"][data-places40] [data-places-hub] {display:none}
@@ -613,6 +613,7 @@ html[data-theme="dark"] .p40[data-wave-screen="52"] .p40-info-row > i:first-chil
 .p40[data-wave-screen="65"] .p40-placement-form>.p40-note{grid-column:1/-1;margin:0}
 .p40[data-wave-screen="65"] .p40-placement-form>.p40-note:empty{display:none}
 .p40[data-wave-screen="65"] .p40-placement-form>button{min-width:0;font-size:13px;padding-inline:7px}
+.p40[data-wave-screen="65"] .p40-placement-form :is(input,button){scroll-margin-block-end:calc(112px + env(safe-area-inset-bottom))}
 .p40[data-wave-screen="65"] .p40-placement-summary .p40-photo{width:96px;height:84px;min-height:0;border-radius:12px;overflow:hidden}
 .p40[data-wave-screen="53"] .p40-map-message{width:100%;max-width:none;margin:0;gap:6px;padding:14px}
 
@@ -670,8 +671,8 @@ html[data-theme="light"] .p40[data-wave-screen="08"] .p40-categories .p40-chip[a
 }
 
 /* R212 L6: Screen56 action labels retain whole words in a two-column layout. */
-.p40[data-wave-screen="56"] .p40-body>.p40-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.p40[data-wave-screen="56"] .p40-body>.p40-tools>button{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;gap:8px;min-width:0;min-height:52px;padding:8px 10px;text-align:start;line-height:1.4;white-space:normal;word-break:normal;overflow-wrap:normal}
+.p40[data-wave-screen="56"] .p40-body>.p40-tools{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px}
+.p40[data-wave-screen="56"] .p40-body>.p40-tools>button{flex:1 1 calc(50% - 4px);display:grid;grid-template-columns:1.2em minmax(0,1fr);align-items:center;gap:8px;min-width:min(100%,10em);min-height:52px;padding:8px 10px;text-align:start;line-height:1.4;white-space:normal;word-break:normal;overflow-wrap:normal}
 
 /* Keep the local map and both location choices readable above the dock on compact Light screens. */
 html[data-theme="light"] .p40[data-wave-screen="09"] .p40-body {gap:6px}
@@ -721,3 +722,96 @@ html[data-theme="light"] .p40[data-wave-screen="08"] .p40-categories .p40-chip i
 .p40 .p40-manual-point input {
   min-height: 44px;
 }
+
+.p40[data-wave-screen="10"] .p40-saved-map {grid-row:5;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;overflow:auto}
+.p40 .p40-saved-map small {text-align:center;color:var(--p40-muted)}
+.p40 .p40-saved-canvas {width:100%;min-height:110px;flex:1;border-radius:16px;overflow:hidden;position:relative}
+.p40 .p40-saved-map [hidden] {display:none}
+
+/* Keep saved-map controls in flow when labels wrap or text is enlarged. */
+.p40[data-wave-screen="10"]:not([data-p40-map-results]):has(.p40-tools [data-p40-key="screen-08"]) {
+  overflow-y:auto;scroll-padding-block:6px
+}
+.p40[data-wave-screen="10"]:not([data-p40-map-results]) .p40-body:has(>.p40-tools [data-p40-key="screen-08"]) {
+  height:auto;min-height:100%;
+  grid-template-rows:44px minmax(48px,auto) auto auto minmax(130px,1fr) auto
+}
+.p40[data-wave-screen="10"] .p40-body:not(.p40-result-map):has(>.p40-tools [data-p40-key="screen-08"]) > :is(.p40-tools,.p40-categories) {
+  display:flex;flex-wrap:wrap;align-items:stretch;padding-block-end:0
+}
+.p40[data-wave-screen="10"] .p40-body:not(.p40-result-map):has(>.p40-tools [data-p40-key="screen-08"]) > :is(.p40-tools,.p40-categories) > button {
+  flex:1 1 4.8em;min-width:0;flex-direction:column;gap:2px;
+  padding:4px;line-height:1.15;overflow-wrap:anywhere
+}
+
+.p40[data-wave-screen="10"] .p40-map-full:has(>.p40-map-message) {
+  position:relative;grid-row:5;height:auto;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:4px;padding:0 6px
+}
+.p40[data-wave-screen="10"] .p40-map-full:has(>.p40-map-message) .p40-map-controls {
+  position:static;display:flex
+}
+
+/* Screen 10 provider results use document flow, not the saved-map control rows. */
+.p40[data-wave-screen="10"] .p40-result-map .p40-saved-map {
+  flex:none;min-height:110px;padding:6px 0
+}
+.p40[data-wave-screen="10"] .p40-result-map .p40-saved-canvas {
+  flex:none;height:clamp(180px,42dvh,420px)
+}
+.p40[data-wave-screen="10"] .p40-result-map .p40-results {
+  grid-auto-rows:minmax(44px,auto);padding-block-end:20px
+}
+.p40[data-wave-screen="11"] .p40-detail-hero>.p40-photo:has(>small) {
+  justify-content:flex-start;padding-block-start:48px;gap:3px
+}
+
+/* 11/12 share the calendar controller with Activity. The explicit action
+   needs its own row even after the local preview has been inserted. */
+.p40:is([data-wave-screen="11"],[data-wave-screen="12"]) :is([data-local-event-preview],[data-wave-single-ics],[data-wave-single-google],[data-calendar-confirm]),
+.p40[data-wave-screen="11"] .p40-tools:has(> [data-wave-single-ics]) > small {
+  box-sizing: border-box;
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  inline-size: 100%;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--p40-ink);
+}
+.p40:is([data-wave-screen="11"],[data-wave-screen="12"]) [data-local-event-preview] {
+  display: grid;
+  gap: 5px;
+  margin: 4px 0;
+  padding: 12px;
+  background: var(--p40-soft);
+  border-radius: 12px;
+  text-align: start;
+}
+.p40:is([data-wave-screen="11"],[data-wave-screen="12"]) [data-local-event-preview] .v121-event-boundary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.p40:is([data-wave-screen="11"],[data-wave-screen="12"]) button:is([data-wave-single-ics],[data-wave-single-google],[data-calendar-confirm]) {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--p40-line);
+  border-radius: 12px;
+  background: var(--p40-card);
+  color: #175a9d;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: normal;
+}
+html[data-theme="dark"] .p40:is([data-wave-screen="11"],[data-wave-screen="12"]) button:is([data-wave-single-ics],[data-wave-single-google],[data-calendar-confirm]) {
+  color: #a5d3ff;
+}
+
+/* Leave room for the shared 3px focus ring and its 3px offset inside clipped result cards. */
+.p40 [data-p40-provider-id] {flex-wrap:wrap;gap:7px;padding:7px}
+.p40 [data-p40-provider-id] > button {flex:1 1 9em;min-inline-size:0;overflow-wrap:anywhere}
+.p40 [data-p40-provider-id] > button:focus-visible {--tm-core-focus:inset 0 0 0 3px currentColor;box-shadow:var(--tm-core-focus)}
+
+.p40-saved-canvas [data-marker-place-id][aria-current=true] { outline:3px solid #133f69; outline-offset:3px; box-shadow:0 0 0 4px #fff; }

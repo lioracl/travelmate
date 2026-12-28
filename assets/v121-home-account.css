@@ -15,7 +15,7 @@ body.home-page .v121-home .v121-home-dock .v121-home-new>i{width:66px;height:66p
 body.home-page .v121-home-stats>div>strong{display:block;color:#2478cf;font-size:20px;margin-bottom:8px}body.home-page .v121-home-stats>div>small{display:block;font-size:10px;color:#80909b}
 /* Native approved account forms reuse the existing Auth owner without the Legacy split layout. */
 html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop{inset:150px 0 90px;padding:0 16px;background:transparent;align-items:flex-start;overflow:auto}
-html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split{--tm-auth-surface:#fff;--tm-auth-text:#254156;--tm-auth-muted:#748ba3;--tm-auth-field:#f0f8fd;--tm-auth-field-text:#254156;--tm-auth-field-muted:#8097ad;--tm-auth-line:#dce8f2;--tm-auth-focus:#1985f6;--tm-auth-action:#147ff0;--tm-auth-action-hover:#086de0;display:grid;grid-template-columns:1fr;grid-template-rows:auto auto auto;gap:12px;width:100%;max-width:398px;min-height:0;max-height:none;padding:20px;border:1px solid #e1ebf0;border-radius:22px;background:#fff;color:#254156;box-shadow:0 12px 28px #31577008;font-family:Rubik,Arial,sans-serif}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split{--tm-auth-surface:#fff;--tm-auth-text:#254156;--tm-auth-muted:#48657f;--tm-auth-field:#f0f8fd;--tm-auth-field-text:#254156;--tm-auth-field-muted:#8097ad;--tm-auth-line:#dce8f2;--tm-auth-focus:#1985f6;--tm-auth-action:#0967c7;--tm-auth-action-hover:#0856a6;display:grid;grid-template-columns:1fr;grid-template-rows:auto auto auto;gap:12px;width:100%;max-width:398px;min-height:0;max-height:none;padding:20px;border:1px solid #e1ebf0;border-radius:22px;background:#fff;color:#254156;box-shadow:0 12px 28px #31577008;font-family:Rubik,Arial,sans-serif}
 html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split:before{content:none}
 html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split :is(.cloud-account-copy,form){width:100%;padding:0;grid-column:1;justify-self:stretch;align-self:start;gap:12px}
 html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-account-copy{gap:6px}
@@ -53,6 +53,11 @@ html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-a
 .v121-home[data-screen-id="20"] .v121-archive-copy strong{font-size:13px}
 .v121-home[data-screen-id="20"] .v121-archive-copy small{font-size:11px;color:#5d758a}
 .v121-home[data-screen-id="20"] .v121-archive-status{padding:4px 7px;border-radius:10px;background:#e5f4ff;color:#456b8a;font-size:10px}
+.v121-home .v121-range-review:not([hidden]){display:grid;gap:8px;padding:14px;margin:12px 0;border:1px solid currentColor;border-radius:14px;background:transparent;color:var(--v121-home-heading,#173455);font-size:14px;line-height:1.55;text-align:start;overflow-wrap:anywhere;scroll-margin-block:90px}
+html[data-theme="dark"] .v121-home .v121-range-review:not([hidden]){color:#edf5ff;background:#172943}
+.v121-home .v121-range-review ul{list-style:disc;padding-inline-start:19px;margin:0}
+.v121-home .v121-range-review li+li{margin-top:6px}
+.v121-home .v121-range-review bdi{display:inline-block;margin-inline-start:8px;direction:ltr;font-variant-numeric:tabular-nums}
 .v121-home[data-screen-id="22"] .v121-edit-cancel{display:block;width:100%;min-height:44px;padding:10px;border:1px solid #edcfd6;border-radius:12px;background:#fff6f7;color:#a33c50}
 html[data-theme="dark"] .v121-home[data-screen-id="20"] .v121-archive-row{background:#172943;color:#edf5ff;border-color:#38536b}
 html[data-theme="dark"] .v121-home[data-screen-id="20"] .v121-archive-copy small{color:#bfd2e5}
@@ -234,4 +239,90 @@ html[data-theme="dark"] .v121-home:is([data-screen-id="19"],[data-screen-id="61"
 .v121-home .v121-home-inspiration :is(button, a):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
+}
+
+/* The primary action submits. Screen 24 already has its two mode tabs. */
+html body.home-page[data-home-screen="24"] .cloud-account-split:is([data-v121-auth-mode="recovery"],[data-v121-auth-mode="signup"]) .cloud-auth-secondary :is([data-cloud-signup],[data-cloud-forgot]) {
+  display: none;
+}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split :is(.cloud-auth-secondary button,.cloud-native-auth-tabs button) {
+  min-height: 44px;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-login-submit {
+  height: auto;
+  padding-block: 9px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-login-submit:disabled {
+  background: #465f7a;
+  border-color: #465f7a;
+  opacity: 1;
+}
+html:where(:not([data-theme="dark"])) body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-native-auth-tabs button {
+  color: #345879;
+}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-native-auth-tabs [aria-pressed="true"] {
+  color: #135599;
+}
+html[data-theme="dark"] body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-native-auth-tabs [aria-pressed="true"] {
+  color: white;
+  background: #365e80;
+}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split .cloud-auth-secondary .cloud-create-account {
+  color: var(--tm-auth-muted);
+  -webkit-text-fill-color: currentColor;
+}
+html body.home-page:is([data-home-screen="23"],[data-home-screen="24"]) .cloud-account-backdrop .cloud-account-split button:focus-visible {
+  outline: 2px solid var(--tm-auth-muted);
+  outline-offset: 2px;
+}
+
+/* The recovery dialog also opens over 19, outside the signed-out 23/24 form. */
+html body.home-page .cloud-account-backdrop .cloud-account-split[data-password-editing] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  gap: 18px;
+  min-height: 0;
+  height: auto;
+  width: min(420px, calc(100vw - 28px));
+  padding: 62px 20px 22px;
+  background-image: none;
+}
+html body.home-page .cloud-account-split[data-password-editing] :is(.cloud-native-auth-tabs,[data-native-guest]) {
+  display: none;
+}
+html body.home-page .cloud-account-backdrop .cloud-account-split[data-password-editing] :is(.cloud-account-copy,[data-cloud-password-form]) {
+  width: 100%;
+  grid-column: 1;
+  grid-row: auto;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+html body.home-page .cloud-account-split[data-password-editing] [data-cloud-password-form] :is(input,button) {
+  min-width: 0;
+  min-height: 44px;
+  width: 100%;
+}
+html body.home-page [data-password-updated] {
+  position: fixed;
+  inset-inline: 16px;
+  bottom: calc(110px + env(safe-area-inset-bottom));
+  z-index: 12000;
+  max-width: 360px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: #15436c;
+  color: white;
+  text-align: center;
+  line-height: 1.5;
+  pointer-events: none;
 }

@@ -45,6 +45,10 @@ html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-demo {
   background: var(--w29-card,#f4eafd); color: var(--w29-text,#9861c7); font-size: 10px;
 }
 html body#v121-trip #modal-weather-live.v121-weather29 h3 { margin: 0; font-size: 17px; font-weight: 800; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-card h3 {
+  padding-inline-end: 58px;
+  overflow-wrap: anywhere;
+}
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-updated {
   margin: 13px 0 0; font-size: 11px; color: var(--w29-muted,#7891b1);
 }
@@ -69,7 +73,7 @@ html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day[aria-
   background: var(--w29-selected,#d6e7ff); color: var(--w29-accent,#0e72f3);
 }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day small { font-size: 10px; }
-html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day b { font-size: 12px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day b { font-size: 12px; direction: ltr; }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-day-icon svg { width: 31px; height: 31px; }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hourly-toggle {
   display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 46px;
@@ -90,7 +94,7 @@ html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour[aria
 }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour time { font-size: 10px; }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour svg { width: 28px; height: 28px; }
-html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour b { font-size: 11px; }
+html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour b { font-size: 11px; direction: ltr; }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-hour-empty { grid-column: 1/-1; color: var(--w29-muted,#6985a5); font-size: 12px; }
 html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-metrics {
   display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 18px;
@@ -206,7 +210,6 @@ html body#v121-trip #modal-weather-live.v121-weather29 .v121-weather29-page {
     .v121-weather29-main { padding: 8px 12px; }
     .v121-weather29-card, .v121-weather29-scenario { padding: 10px; }
     .v121-weather29-demo { top: 9px; left: 12px; }
-    .v121-weather29-card h3 { padding-inline-end: 58px; }
     .v121-weather29-updated, .v121-weather29-source { margin-top: 4px; }
     .v121-weather29-summary { margin-bottom: 5px; }
     .v121-weather29-days { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }

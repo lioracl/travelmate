@@ -3,6 +3,27 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { openBudget, settle, values } = require('./tm22/budget-runtime.cjs');
 
+test('a visible resume retires expired converter proof without focus or input', async t => {
+  const f = await openBudget(t);
+  f.show('32');
+  const output = f.at('output');
+  f.field('fxFrom').value='EUR';
+  await f.field('fxFrom').emit('change');
+  f.field('direction').value='EUR:CZK';
+  f.field('fxAmount').value='100';
+  await f.field('fxAmount').emit('input');
+  assert.equal(output.dataset.quoteState,'ready');
+  f.win.document.hidden=true;
+  f.win.dispatchEvent(new f.win.Event('visibilitychange'));
+  assert.equal(f.slot.contains(output),true);
+  f.setNow(f.cloud.currentSessionLease().expiresAt+1);
+  f.win.document.hidden=false;
+  f.win.dispatchEvent(new f.win.Event('visibilitychange'));
+  assert.equal(f.slot.contains(output),false);
+  assert.equal(f.field('fxAmount'),null);
+  assert.equal(f.server.writes.length,0);
+});
+
 test('offline converter preserves same-currency math and retires when owner proof expires', async t => {
   const f = await openBudget(t, { quote:null, row:{expenses:[{...values,id:'synthetic-expense'}]} });
   assert.equal(f.reader.snapshot().expensesReady,true);

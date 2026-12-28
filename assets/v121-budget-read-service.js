@@ -97,7 +97,7 @@
     var time = Date.parse(value + 'T00:00:00Z');
     return Number.isFinite(time) && new Date(time).toISOString().slice(0,10) === value ? time / 86400000 : null;
   }
-  function model(c, requestedDate) {
+  function model(c, requestedDate, forConverter) {
     if (!c) return null;
     if (c.authority !== 'available') return freeze({
       ownerId:c.ownerId, userId:c.userId, tripId:c.tripId, epoch:c.epoch, generation:c.generation, shared:false,
@@ -127,6 +127,12 @@
     });
     var fx = candidates[0];
     var q = fx?.status === 'current' ? fx.data : null;
+    // Screen 32 may need a different pair than the expense totals. Keep the same
+    // admitted route and cache read. Never promote a stale or estimated fallback.
+    var alternate = forConverter && candidates[1]?.status === 'current' ? candidates[1] : null;
+    var origin = alternate === localQuote ? local : display;
+    var converterAlternate = alternate && (origin === 'EUR' || Object.hasOwn(alternate.data.rates,origin))
+      ? alternate.data : null;
     var cats = categoryNames.map(function(name, i){return {name:name, icon:categoryIcons[i], amount:records ? 0 : null};});
     var now = new Date();
     var today = calendarDay(now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0'));
@@ -206,6 +212,7 @@
     var secondary=currency(trip.secondaryCurrency);
     var secondarySpent=q&&secondary&&secondary!==display?convert(spent,display,secondary,q):null;
     return freeze({ownerId:c.ownerId, userId:c.userId, tripId:c.tripId, epoch:c.epoch, generation:c.generation, shared:c.shared, tripTitle:String(trip.name || trip.city || ''), mode:mode, currency:display, localCurrency:local,
+      ...(forConverter ? {converterAlternate:converterAlternate} : {}),
       secondaryCurrency:secondary, secondarySpent:secondarySpent, quote:q, limit:limit, spent:spent, remaining:remaining, day:daily,
       percent:percent, fxPending:spent == null, expensesReady:records !== null, categories:cats,
       fxQuoteStatus:fx?.status || 'unavailable', fxEstimate:fx && !q ? fx.data : null,
@@ -235,6 +242,10 @@
     return Object.freeze(value);
   }
   function snapshot() { return model(routeContext()); }
+  function converterSnapshot(expected) {
+    var c=routeContext();
+    return same(expected,c) ? model(c,undefined,true) : null;
+  }
   // A second route read could bind detail controls to a newer expense than the one displayed.
   function detailSnapshot(expected) {
     var c=routeContext();
@@ -283,6 +294,7 @@
     return dispose;
   }
   global.TravelMateBudgetRead = Object.freeze({
+    converterSnapshot:converterSnapshot,
     snapshot:snapshot, detailSnapshot:detailSnapshot, dailySnapshot:dailySnapshot, subscribe:subscribe, routeContext:routeContext, convert:convert,
     money:money, context:routeContext, same:same, model:currentModel, categoryIndex:categoryIndex
   });

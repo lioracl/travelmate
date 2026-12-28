@@ -255,7 +255,8 @@
     unavailableControls.append(blocked('avatar-camera', 'צילום', 'camera', '', 'UNAVAILABLE_PERMISSION'),
       blocked('avatar-upload', 'העלאה', 'image', '', 'UNAVAILABLE_PERMISSION'),
       blocked('avatar-generate', 'אווטאר', 'circle-user', '', 'UNAVAILABLE_SCREEN'));
-    var backButton = btn('avatar-cancel', 'חזרה לפרופיל', back, 'pf40-cta');
+    var returnLabel = session.stack.at(-1)?.screen === '36' ? 'חזרה לעריכת הפרופיל' : 'חזרה לפרופיל';
+    var backButton = btn('avatar-cancel', returnLabel, back, 'pf40-cta');
     backButton.prepend(icon('chevron-right'));
     box.append(avatar, el('h2', '', 'תמונת הפרופיל שלך'), unavailableControls,
       accountEditorEntry(), backButton, el('p', 'pf40-note', 'בחירת תמונה לחשבון נעשית באשף הפרופיל.'));
@@ -794,12 +795,38 @@
       var b = btn('mode-' + p[0], '', function () { setAppearance('theme', p[0], 'mode-' + p[0]); }); b.append(icon(p[2]), el('span', '', p[1])); b.setAttribute('aria-pressed', String(session.previewTheme === p[0])); n.append(b);
     }); parent.append(n);
   }
+  function otherAccent(key) {
+    var palette = window.TravelMateTheme?.accents;
+    if (!palette || !Object.prototype.hasOwnProperty.call(palette, key) || accents.some(function (p) { return p[0] === key; })) return null;
+    return palette[key].label;
+  }
+  function refreshAccentLabel(active) {
+    var current = otherAccent(active.previewAccent), previous = otherAccent(active.restoreAccent);
+    var helper = active.root.querySelector('[data-pf40-accent-summary]');
+    if (helper) helper.textContent = current ? 'הצבע הנוכחי הוא ' + current :
+      previous ? 'אפשר לחזור לצבע ' + previous + ' במסך מראה' : 'בחרו צבע אישי למראה האפליקציה';
+    var heading = active.root.querySelector('[data-pf40-accent-heading]');
+    if (heading) heading.textContent = current ? 'צבעי הממשק · ' + current : 'צבעי הממשק';
+    var restore = active.root.querySelector('[data-pf40-command="restore-device-accent"]');
+    if (!restore) return;
+    var moveFocus = document.activeElement === restore && !previous;
+    restore.hidden = !previous;
+    restore.disabled = !previous;
+    restore.querySelector('strong').textContent = previous ? 'חזרה לצבע ' + previous : '';
+    if (moveFocus) heading?.focus({preventScroll:true});
+  }
   function setAppearance(kind, value, focusKey) {
     var owner = window.TravelMateTheme, result = null;
     var key = kind === 'theme' ? 'previewTheme' : 'previewAccent';
-    var previous = session[key];
+    var active = session, previous = active[key], restore = active.restoreAccent;
     session[key] = value;
     try { result = kind === 'theme' ? owner?.set?.(value) : owner?.setAccent?.(value); } catch (_) {}
+    if (session !== active || !refresh()) return;
+    if (kind === 'accent' && result?.value === value && owner?.getAccent?.() === value) {
+      // Theme events are synchronous. A choice outside the five reference swatches
+      // can only be restored by an explicit action in this settings session.
+      active.restoreAccent = otherAccent(value) ? null : otherAccent(previous) ? previous : restore;
+    }
     if (owner && result?.value !== value) {
       session[key] = (kind === 'theme' ? owner.getPreference?.() : owner.getAccent?.()) || previous;
     }
@@ -817,11 +844,19 @@
   }
   function appearance(main) {
     var box = card('צבעי הממשק'), chips = el('div', 'pf40-chips');
+    var heading = box.querySelector('h2');
+    heading.dataset.pf40AccentHeading = '';
+    heading.tabIndex = -1;
     accents.forEach(function (p) { var b = btn('color-' + p[0], p[1], function () { setAppearance('accent', p[0], 'color-' + p[0]); }); b.setAttribute('aria-pressed', String(session.previewAccent === p[0])); chips.append(b); }); box.append(chips);
     box.append(row('display-mode', 'מצב תצוגה', 'בהיר / כהה / מערכת', 'gear', function () { session.modeExpanded = !session.modeExpanded; render(); session.root.querySelector('[data-pf40-command="display-mode"]')?.focus(); }, session.previewTheme === 'dark' ? 'כהה' : session.previewTheme === 'system' ? 'מערכת' : 'בהיר'));
     box.querySelector('[data-pf40-command="display-mode"]').setAttribute('aria-expanded', String(session.modeExpanded));
     if (session.modeExpanded) modes(box);
     box.append(unavailableRow('text-size', 'גודל טקסט', 'לפי הגדרות נגישות', 'circle-info', null, 'UNAVAILABLE_PERMISSION')); swatches(box);
+    box.append(row('restore-device-accent', '', 'בחירה מחדש במכשיר הזה', 'palette', function () {
+      var prior = session.restoreAccent;
+      if (session.screen !== '39' || !otherAccent(prior) || window.TravelMateTheme?.getAccent?.() !== session.previewAccent) return;
+      setAppearance('accent', prior, 'restore-device-accent');
+    }));
     main.append(box, info('Accent אינו משנה משמעות סכנה/הצלחה. טקסט על Accent מחויב בניגודיות AA.'));
   }
   function toggle(parent, key, title, glyph) {
@@ -837,7 +872,7 @@
     voiceBox.append(unavailableRow('voice-language', 'שפת תגובה קולית', '', 'volume-high', 'עברית', 'UNAVAILABLE_PERMISSION'), row('mate-style', 'MATE', 'סגנון השיחה במכשיר', 'waveform', function () { show('68', 'mate-style'); }, voiceLabel)); toggle(voiceBox, 'continuousVoice', 'מצב דיבור מתמשך', 'waveform'); main.append(voiceBox);
     var look = card('', 'pf40-settings-card'); look.append(row('appearance', 'מראה', 'ערכת נושא, צבעים ותצוגה', 'palette', function () { show('39', 'appearance'); }));
     var themeRow = el('div', 'pf40-inline-setting'); themeRow.append(el('span', '', 'ערכת נושא')); modes(themeRow); look.append(themeRow);
-    var accentRow = el('div', 'pf40-inline-setting'); var copy = el('span', '', 'צבע הדגשה של האפליקציה'); copy.append(el('small', '', 'בחרו צבע אישי למראה האפליקציה')); accentRow.append(copy); swatches(accentRow, true); look.append(accentRow); main.append(look);
+    var accentRow = el('div', 'pf40-inline-setting'); var copy = el('span', '', 'צבע הדגשה של האפליקציה'); var helper = el('small'); helper.dataset.pf40AccentSummary = ''; copy.append(helper); accentRow.append(copy); swatches(accentRow, true); look.append(accentRow); main.append(look);
     var alerts = card('', 'pf40-settings-card'); alerts.append(unavailableRow('alert-settings', 'התראות', 'התראות, עדכוני טיול והמלצות בזמן אמת', 'bell')); toggle(alerts, 'recommendations', 'המלצות ויעדים חדשים', 'bell'); toggle(alerts, 'transportUpdates', 'עדכוני טיסות ותחבורה', 'plane'); toggle(alerts, 'offers', 'מבצעים והצעות מיוחדות', 'ticket'); main.append(alerts);
     var privacy = card('', 'pf40-settings-card'); privacy.append((privacyAvailable(session.identity) ? row('privacy', 'פרטיות', 'נתונים והעדפות פרטיות', 'shield-halved', function () { show('40','privacy'); }) : unavailableRow('privacy', 'פרטיות', 'ניהול נתונים, הרשאות ואבטחה', 'shield-halved', null, 'UNAVAILABLE_SCREEN')), unavailableRow('location', 'הרשאות מיקום', 'כדי להציע מקומות קרובים וחוויות מותאמות', 'lock', 'ללא הרשאה', 'UNAVAILABLE_PERMISSION')); toggle(privacy, 'usageSharing', 'שיתוף נתוני שימוש', 'chart-simple'); main.append(privacy);
     var offline = card('', 'pf40-settings-card'); offline.append(row('offline', 'מצב לא מקוון', 'סטטוס מקומי ותור סנכרון', 'cloud-arrow-down', function(){show('50','offline');}), unavailableRow('offline-maps', 'הורדת מפות לא מקוון', 'בחרו יעדים להורדה', 'download', null, 'UNAVAILABLE_SCREEN'), unavailableRow('saved-plans', 'תוכניות שמורות', 'גישה לתוכניות ולמקומות ללא חיבור', 'file-lines', null, 'UNAVAILABLE_SCREEN')); main.append(offline);
@@ -862,24 +897,37 @@
 
   function offlineScreen(main) {
     var box = card('סטטוס הנתונים','pf40-offline');
-    var pending = el('strong','','—');
-    pending.dataset.localPending = '';
-    var count = el('p','','טיולים שממתינים לסנכרון: ');
-    count.append(pending);
+    var counters = {};
+    for (const [key, label] of [['pending','ממתינים לסנכרון'],['unknown','ללא אישור מהשרת'],
+        ['failed','הסנכרון נכשל'],['conflict','דורשים יישוב התנגשות']]) {
+      var line = el('p','',label+': '), value = el('strong','','—');
+      if (key === 'pending') value.dataset.localPending = '';
+      else value.dataset.localState = key;
+      counters[key] = value;
+      line.append(value);
+      box.append(line);
+    }
     var availability = el('p');
     function refreshLocal(announce) {
-      var owner = scope(), local = window.TravelMateCloud?.localStorageStatus?.();
-      var available = owner?.id && local?.state === 'READY' && String(local.userId || '') === owner.id;
-      var trips = available ? window.TravelMateTripStore?.getTrips() : null;
-      pending.textContent = Array.isArray(trips) ? String(trips.filter(function (trip) {
-        return String(trip.ownerId || '') === owner.id && ['pending','unknown','failed'].includes(trip.syncStatus);
-      }).length) : '—';
+      var owner = scope(), trips = null;
+      try {
+        const local = window.TravelMateCloud?.localStorageStatus?.();
+        if (owner?.id && same(session?.identity,owner) && local?.state === 'READY' && String(local.userId || '') === owner.id)
+          trips = window.TravelMateTripStore?.getTrips();
+        if (!same(owner,scope())) trips = null;
+      } catch (_) { trips = null; }
+      for (const key of Object.keys(counters)) {
+        counters[key].textContent = Array.isArray(trips) ? String(trips.filter(function (trip) {
+          return trip && String(trip.ownerId || '') === owner.id && (trip.syncConflict ? 'conflict' : trip.syncStatus) === key;
+        }).length) : '—';
+      }
       var network = navigator.onLine ? 'הדפדפן מחובר לרשת' : 'לא מקוון';
       availability.textContent = network+' · '+(Array.isArray(trips) ? 'סטטוס מקומי לפי הטיולים של החשבון הנוכחי' : 'נתונים מקומיים אינם זמינים');
       if (announce) say(availability.textContent+'. לא הופעל סנכרון.', 'UI_ONLY');
     }
     var button = btn('offline-refresh','רענן סטטוס מקומי',function(){refreshLocal(true);},'pf40-cta');
-    box.append(availability,count,el('p','','זמן סנכרון, מפות וקבצים זמינים יוצגו כשיהיה להם מקור מאומת.'),button);
+    button.dataset.actionState = 'PRODUCT';
+    box.append(availability,el('p','','זמן סנכרון, מפות וקבצים זמינים יוצגו כשיהיה להם מקור מאומת.'),button);
     main.append(box,info('המסך קורא סטטוס מקומי. קבצים אינם נפתחים והרשאות אינן משתנות.'));
     refreshLocal(false);
   }
@@ -931,16 +979,19 @@
     root.append(screenHeader); var main = el('div', 'pf40-main');
     ({ '17': profile, '18': settings, '36': editor, '37': learning, '38': voice, '39': appearance, '40': privacyScreen, '50': offlineScreen, '59': aboutScreen, '67': avatarPicker, '68': voiceStyle })[s.screen](main);
     var status = el('p', 'pf40-status'); status.id = 'pf40-status'; status.dataset.pf40Status = ''; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
-    var product = ['17','18','36','37','40','67'].includes(s.screen);
+    var product = ['17','18','36','37','40','50','67'].includes(s.screen);
     main.append(status);
     if (s.screen !== '17') {
-      var demo = el('p', 'pf40-foot', s.screen === '59' ? 'הגרסה המוצגת נקראת ממקור גרסה קנוני לפי סביבת ההרצה.' : product ? (s.screen === '36' ? 'תצוגה מקדימה של פרופיל החשבון' : s.screen === '37' ? 'העדפות נלמדות · תצוגת קריאה לחשבון הנוכחי' : s.screen === '40' ? 'נתונים והעדפות בחשבון הנוכחי' : s.screen === '67' ? 'תצוגה של תמונת החשבון הנוכחי' : 'העדפות זמינות נשמרות במכשיר') : 'TravelMate V3 · Rome Blue C1 · דוגמת ממשק · ללא נתוני חשבון');
+      var demo = el('p', 'pf40-foot', s.screen === '59' ? 'הגרסה המוצגת נקראת ממקור גרסה קנוני לפי סביבת ההרצה.' : product ? (s.screen === '50' ? 'תמונת מצב מקומית בלבד · ללא שליחה לשרת' : s.screen === '36' ? 'תצוגה מקדימה של פרופיל החשבון' : s.screen === '37' ? 'העדפות נלמדות · תצוגת קריאה לחשבון הנוכחי' : s.screen === '40' ? 'נתונים והעדפות בחשבון הנוכחי' : s.screen === '67' ? 'תצוגה של תמונת החשבון הנוכחי' : 'העדפות זמינות נשמרות במכשיר') : 'TravelMate V3 · Rome Blue C1 · דוגמת ממשק · ללא נתוני חשבון');
       demo.id = 'pf40-demo-label'; main.append(demo);
     }
     root.setAttribute('aria-label',product ? titles[s.screen] : 'פרופיל והגדרות — הדגמה מקומית');
     if(product) { delete root.dataset.v121Synthetic;root.dataset.actionState='PRODUCT'; }
     else root.dataset.v121Synthetic='true';
-    root.append(main); paintDock(); root.scrollTop = 0; root.querySelector('h1').focus({ preventScroll: true });
+    root.append(main);
+    if (s.screen === '18' || s.screen === '39') refreshAccentLabel(s);
+    else s.restoreAccent = null;
+    paintDock(); root.scrollTop = 0; root.querySelector('h1').focus({ preventScroll: true });
   }
   function open(id, trigger) {
     id = String(id || '17');
@@ -1028,6 +1079,7 @@
     } else if (!selected && check) check.remove();
   }
   function updateAppearanceControls(active) {
+    refreshAccentLabel(active);
     active.root.querySelectorAll('button').forEach(function (button) {
       var key = button.dataset.pf40Command, pressed;
       if (!key) return;
@@ -1042,9 +1094,10 @@
       if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));
     });
   }
-  function syncAppearance() {
+  function syncAppearance(event) {
     if (!refresh()) return;
     var owner = window.TravelMateTheme, active = session;
+    if (event?.type === 'travelmate:accent-change') active.restoreAccent = null;
     active.previewTheme = owner?.getPreference?.() || active.previewTheme;
     active.previewAccent = owner?.getAccent?.() || active.previewAccent;
     paintAppearance(active);

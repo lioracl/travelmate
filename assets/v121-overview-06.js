@@ -5,10 +5,28 @@
   // weather-widget owns requests, forecast state and its existing overlay.
   var alive = true, sharing = false, lifecycle = 0, sleeping = false;
   var retiredControlObserver;
+  var weatherViewport, observedWeather;
   function syncWeatherMotion() {
     var widget = document.querySelector('[data-weather-top-widget]');
+    if (typeof IntersectionObserver === 'function' && observedWeather !== (alive && widget || null)) {
+      weatherViewport?.disconnect();
+      observedWeather = alive && widget || null;
+      if (observedWeather) {
+        widget.dataset.v06Offscreen = 'true';
+        weatherViewport = new IntersectionObserver(function (entries, observer) {
+          if (observer !== weatherViewport || observedWeather !== widget) return;
+          widget.dataset.v06Offscreen = String(!entries[entries.length - 1].isIntersecting);
+          syncWeatherMotion();
+        });
+        weatherViewport.observe(widget);
+      }
+    }
     if (!widget) return;
-    var motion = alive && !sleeping && !document.hidden && document.body.dataset.tripView === 'overview' && !document.body.classList.contains('ai-assistant-open') && !document.querySelector('.modal-backdrop.open') ? 'running' : 'paused';
+    var covered = document.body.classList.contains('mobile-menu-open') ||
+      document.body.classList.contains('ai-assistant-open') || widget.closest?.('[inert]') ||
+      document.querySelector('.modal-backdrop.open');
+    var motion = alive && widget.dataset.v06Offscreen !== 'true' && !sleeping && !document.hidden &&
+      document.body.dataset.tripView === 'overview' && !covered ? 'running' : 'paused';
     if (widget.dataset.v06Motion !== motion) widget.dataset.v06Motion = motion;
   }
   // N2 admission: a visible V12 control must not land on an unfinished Legacy
@@ -40,7 +58,7 @@
     var parts = node.textContent.split(' · ');
     var last = parts[parts.length - 1];
     if (parts.length === 1 && !/^עד \d{1,2}:\d{2}$/.test(last)) return;
-    var place = parts.length > 1 && !/^\d{1,2}:\d{2}$/.test(last) ? parts.pop() : '';
+    var place = parts.length > 1 && !/^(?:\d{1,2}:\d{2}|\u2066\d{2}:\d{2}–\d{2}:\d{2}\u2069(?: \(למחרת\))?)$/.test(last) ? parts.pop() : '';
     var rows = [['v06-meta-time', 'fa-regular fa-clock', parts.join(' · ')]];
     if (place) rows.push(['v06-meta-location', 'fa-solid fa-location-dot', place]);
     node.replaceChildren();
@@ -49,7 +67,16 @@
       span.className = row[0];
       glyph.className = row[1];
       glyph.setAttribute('aria-hidden', 'true');
-      span.append(glyph, document.createTextNode(row[2]));
+      span.append(glyph);
+      const interval = row[0] === 'v06-meta-time' && row[2].match(/^(.*?)\u2066(\d{2}:\d{2}–\d{2}:\d{2})\u2069(.*)$/);
+      if (interval) {
+        const copy = document.createElement('span'), range = document.createElement('bdi');
+        range.dir = 'ltr';
+        range.style.whiteSpace = 'nowrap';
+        range.textContent = interval[2];
+        copy.append(interval[1], range, interval[3]);
+        span.append(copy);
+      } else span.append(document.createTextNode(row[2]));
       node.append(span);
     });
   }
@@ -710,16 +737,39 @@
     if (view !== 'overview') leavingForAllTrips = null;
     var dockView = ['overview','plan','budget','transport','getaways','destination-info','group'].includes(view) ||
       (view === 'places' && window.TravelMatePlaces40?.isAvailable());
-    if (orb) (dockView && host ? host : document.body).appendChild(orb);
+    var target = dockView && host ? host : document.body;
+    if (orb && orb.parentNode !== target) {
+      var label = host && host.querySelector('#screen06-mate-label');
+      target.insertBefore(orb, label && label.parentNode === target ? label : null);
+    }
+  });
+  // Screen 42 restores focus with preventScroll. Reveal a returned action
+  // only when the restored list would leave it outside the usable viewport.
+  document.addEventListener('focusin', function (event) {
+    var action=event.target;
+    if (document.body.dataset.tripView!=='transport' ||
+        !action.matches?.('#transport[data-v121-transport] [data-transport-segments] button:is([data-transport-expense],[data-transport-document])') ||
+        action.matches(':active')) return;
+    requestAnimationFrame(function () {
+      if (sleeping || !alive || document.body.dataset.tripView!=='transport' ||
+          document.activeElement!==action || !action.isConnected || action.closest('[inert],[hidden]')) return;
+      var rect=action.getBoundingClientRect(), bottom=window.innerHeight;
+      document.querySelectorAll('[data-v121-dock], [data-v121-dock] .ai-orb').forEach(function (node) {
+        var box=node.getBoundingClientRect();
+        if (box.height && box.right>rect.left && box.left<rect.right) bottom=Math.min(bottom,box.top);
+      });
+      if (rect.height && (rect.top<0 || rect.bottom>bottom))
+        action.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+    });
   });
   document.addEventListener('visibilitychange', syncWeatherMotion);
   window.addEventListener('travelmate:weather-context-change', syncWeatherMotion);
   window.addEventListener('pagehide', function () { sleeping = true; leavingForAllTrips = null; syncWeatherMotion(); });
   window.addEventListener('pageshow', function () { sleeping = false; syncWeatherMotion(); });
-  // Observe only class changes that can cover the compact card, not every
+  // Observe overlay classes and inert backgrounds, not every
   // animated frame or data update. The weather data owner remains untouched.
   var motionObserver = new MutationObserver(syncWeatherMotion);
-  motionObserver.observe(document.body, {attributes:true,subtree:true,attributeFilter:['class']});
+  motionObserver.observe(document.body, {attributes:true,subtree:true,attributeFilter:['class','inert']});
 
   // Package A G1: Group43 presentation only. Collaboration retains all data/actions.
   (function group43HeaderPresentation() {

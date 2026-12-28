@@ -154,11 +154,16 @@
       'למסמך מקומי, בחרו ״הכנת מסמך״ והזינו את סיסמת המסמך. סיסמת האינדקס אינה זמינה במסלול זה.');
     var actions=el('div','v40-actions');
     function lockedControl(label,key,glyph,style) {
-      var note=label+' אינו זמין במסלול זה.';
+      var note='הפעולה ״'+label+'״ אינה זמינה במסלול זה.';
       return button(label,key,function(){announce(note);},style,glyph,note);
     }
     actions.append(button('מצב הגישה לכספת','access-status',function(){active.indexEntry='access-status';show('35');},'v40-primary','lock'),
-      lockedControl('הגדרת סיסמה','setup','key','v40-secondary'));
+      searchEnabled ?
+        button('פתיחה או הגדרה של סיסמת האינדקס','setup',function(){
+          // Only the existing access screen may offer initialization, after checking the index state.
+          active.indexEntry='setup';show('35');
+        },'v40-secondary','key') :
+        lockedControl('הגדרת סיסמה','setup','key','v40-secondary'));
     var tools=el('div','v40-actions v40-library-actions');
     tools.append(searchEnabled?
       button('חיפוש וקטגוריות','search',function(){active.indexEntry='search';show('35');},'v40-secondary','magnifying-glass'):
@@ -304,7 +309,7 @@
       return button(label,key,function(){announce(message);},style,glyph,message);
     }
     var picks=el('div','v40-actions v40-picks');
-    var session=active, signal=session.screenController.signal, files, selected, attempt, busy=false;
+    var session=active, signal=session.screenController.signal, files, selected, attempt, unresolved=null, busy=false;
     var selection=el('p','v40-note','לא נבחר קובץ'), saved=el('div','v40-actions');
     selection.setAttribute('role','status');
     var localDocuments=card('v40-local-documents');
@@ -314,19 +319,32 @@
     localDocuments.setAttribute('aria-labelledby',localHeading.id);
     localDocuments.hidden=true;
     localDocuments.append(localHeading,saved);
+    // File selection and save messages must not overwrite a failed list read.
+    const listStatus=el('p','v40-note');
+    listStatus.id='v40-local-list-status';listStatus.tabIndex=-1;
+    listStatus.setAttribute('role','status');listStatus.setAttribute('aria-live','polite');
+    const retryList=button('טעינת הרשימה מחדש','retry-local-list',function(control){
+      if(busy || control.hidden || !control.isConnected || !owns(files))return;
+      listStatus.focus();
+      if(owns(files))readList();
+    });
+    retryList.setAttribute('aria-describedby',listStatus.id);
+    retryList.hidden=true;
     var password=field('input','documentPassword','סיסמת המסמך (15 תווים לפחות)','password');
     password.input.autocomplete='off';password.input.maxLength=128;password.input.disabled=true;
     function stillHere(){return active===session && !signal.aborted && current();}
     function takePassphrase(){var secret=password.input.value;password.input.value='';return secret;}
     function setControls(){
       const locked=!files || busy;
+      retryList.disabled=locked || retryList.hidden;
       fileButton.disabled=locked;
       for(const input of [name.input,note.input,password.input])input.disabled=locked;
       category.input.disabled=locked || !hasCategory;
-      save.disabled=locked || !selected || !hasCategory;
+      saveLabel.textContent=unresolved?'בדיקת הקובץ הקודם בלבד':'שמירה בכספת';
+      save.disabled=locked || !selected || !attempt || !hasCategory;
     }
     function clearDraft(){
-      selected=null;attempt=null;
+      selected=null;attempt=null;unresolved=null;
       for(const input of [name.input,note.input,password.input,category.input])input.value='';
       selection.textContent='לא נבחר קובץ';
     }
@@ -337,27 +355,53 @@
       if(error?.code==='DOCUMENT_INVALID')return 'יש לבדוק את פורמט הקובץ, הגודל והשדות.';
       return 'לא ניתן לאמת את הפעולה. המסמכים שנשמרו בעבר נשארו בכספת.';
     }
-    async function readList(){
+    async function readList(verifiedId){
       const capability=files, request=++listVersion;
+      // A confirmed save can invalidate every existing row before the refresh resolves.
+      localDocuments.hidden=true;saved.replaceChildren();
+      retryList.hidden=true;retryList.disabled=true;
+      listStatus.textContent='טוענים את רשימת המסמכים המקומיים…';
       let ids;
-      try{ids=await capability.list(signal);}
-      catch(error){if(request===listVersion && owns(capability))throw error;return;}
+      try{
+        ids=await capability.list(signal);
+        if(!Array.isArray(ids) || ids.some(id=>typeof id!=='string'))throw new Error('LIST_UNAVAILABLE');
+      }catch(_){
+        if(request!==listVersion || !owns(capability))return;
+        listStatus.textContent='טעינת רשימת המסמכים המקומיים נכשלה. אפשר לטעון אותה מחדש.';
+        retryList.hidden=false;retryList.disabled=busy;
+        return;
+      }
       if(!owns(capability) || request!==listVersion)return;
-      saved.replaceChildren();
+      listStatus.textContent=ids.length?'רשימת המסמכים המקומיים נטענה.':'לא נמצאו מסמכים מקומיים לטיול זה.';
       localDocuments.hidden=!ids.length;
+      let verifiedRow;
       ids.forEach(function(id){
-        saved.append(button('הורדת מסמך מקומי · '+id.slice(-8),'retrieve-local',async function(control){
+        const row=button('הורדת מסמך מקומי · '+id.slice(-8),'retrieve-local',async function(control){
           if(busy || !control.isConnected || !owns(capability))return;
-          busy=true;setControls();
+          let retry=false;
+          busy=true;setControls();control.setAttribute('aria-busy','true');
           try{
             var record=await capability.retrieve(id,signal);
             if(!owns(capability))return;
+            if(record?.id!==id)throw new Error('DOCUMENT_UNCONFIRMED');
             record.download();
             announce('הקובץ אומת ופוענח להורדה.');
-          }catch(error){if(owns(capability))announce(errorText(error));}
-          finally{busy=false;if(owns(capability)){password.input.value='';setControls();}}
-        },'v40-secondary','download'));
+          }catch(error){
+            retry=true;
+            if(owns(capability))announce(error?.code==='PASSWORD_INVALID' ? errorText(error) :
+              'לא ניתן לאמת את המסמך. בדקו שבחרתם את המסמך הנכון והזינו שוב את הסיסמה שלו.');
+          }finally{
+            busy=false;control.removeAttribute('aria-busy');
+            if(owns(capability)){
+              password.input.value='';setControls();
+              if(retry && document.activeElement===control)password.input.focus();
+            }
+          }
+        },'v40-secondary','download');
+        saved.append(row);
+        if(id===verifiedId && ids.indexOf(id)===ids.lastIndexOf(id))verifiedRow=row;
       });
+      return verifiedRow;
     }
     var fileButton=button('בחירת קובץ','file',async function(){
       const capability=files;
@@ -383,7 +427,7 @@
     var categories=Array.from(documents.querySelectorAll('[data-document-filter]')).filter(function(control){
       return !['all','mate'].includes(control.dataset.documentFilter);
     });
-    var groupForCategory=global.TravelMateDocuments?.groupForCategory;
+    var groupForCategory=global.TravelMateDocuments?.groupForCategory || global.TravelMateVaultLocal?.groupForCategory;
     categories.forEach(function(control){
       var label=control.querySelector('span')?.textContent.trim();
       if(!label || groupForCategory?.(label)!==control.dataset.documentFilter)return;
@@ -396,43 +440,97 @@
     var draft=el('div','v40-document-draft');
     draft.append(name.box,category.box,note.box);
     var actions=el('div','v40-actions v40-draft-actions');
+    function fields(){return {name:name.input.value,category:category.input.value,note:note.input.value};}
+    async function checkPrevious(capability,previous){
+      // Never call commit for recovery: a missing row could otherwise be inserted.
+      const ids=await capability.list(signal);
+      if(!owns(capability) || unresolved!==previous)return;
+      if(!Array.isArray(ids))throw new Error('DOCUMENT_UNCONFIRMED');
+      if(!ids.includes(previous.id)){
+        unresolved=null;
+        announce('הקובץ הקודם לא נמצא ברשימה המקומית. הטיוטה נשמרה במסך בלבד. בדקו אותה לפני שמירה חדשה.');
+        await readList();
+        return;
+      }
+      const stored=await capability.retrieve(previous.id,signal);
+      if(!owns(capability) || unresolved!==previous)return;
+      const suffix=previous.file.name.slice(previous.file.name.lastIndexOf('.')).toLowerCase();
+      let filename=previous.fields.name.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/[. ]+$/,'');
+      if(!filename.toLowerCase().endsWith(suffix))filename+=suffix;
+      if(stored.id!==previous.id || stored.filename!==filename || stored.blob.size!==previous.file.size)
+        throw new Error('DOCUMENT_CONFLICT');
+      const bytes=new Uint8Array(await stored.blob.arrayBuffer());
+      try{
+        const source=new Uint8Array(await previous.file.arrayBuffer());
+        try{
+          if(bytes.length!==source.length || !bytes.every((value,i)=>source[i]===value))throw new Error('DOCUMENT_CONFLICT');
+        }finally{source.fill(0);}
+      }finally{bytes.fill(0);}
+      if(!owns(capability) || unresolved!==previous)return;
+      unresolved=null;
+      const same=attempt===previous.id && selected===previous.file && JSON.stringify(fields())===JSON.stringify(previous.fields);
+      if(same){clearDraft();category.input.selectedIndex=0;}
+      else if(attempt===previous.id){
+        attempt=null;
+        selection.textContent='השינויים בטיוטה בלבד. לשמירת מסמך נפרד יש לבחור קובץ מחדש.';
+      }
+      announce('שם הקובץ הקודם ותוכנו אומתו. ההערה והקטגוריה לא נבדקו.'+(same?'':' הטיוטה הנוכחית לא נשמרה.')+' מזהה מקומי: '+previous.id.slice(-8));
+      return readList(previous.id);
+    }
     var save=button('שמירה בכספת','save',async function(){
       const capability=files, expected=attempt;
-      if(!selected || busy || !hasCategory || !owns(capability))return;
+      if(!selected || !attempt || busy || !hasCategory || !owns(capability))return;
+      const restoreFocus=document.activeElement===save;
       busy=true;setControls();
-      let invalidPassword=false;
+      let invalidPassword=false, submitted, verifiedRow;
       try{
-        const receipt=await capability.commit(selected,{name:name.input.value,category:category.input.value,note:note.input.value},expected,signal);
+        if(unresolved){verifiedRow=await checkPrevious(capability,unresolved);return;}
+        submitted={file:selected,id:expected,fields:fields()};
+        const receipt=await capability.commit(selected,submitted.fields,expected,signal);
         if(!owns(capability))return;
         if(receipt?.id!==expected || receipt.version!==1 || receipt.status!=='COMMITTED')throw new Error('DOCUMENT_UNCONFIRMED');
-        clearDraft();category.input.selectedIndex=0;
-        announce('המסמך אומת ונשמר מוצפן במכשיר זה.');
-        try{await readList();}catch(_){if(owns(capability))announce('המסמך נשמר. רשימת המסמכים תיטען מחדש בפתיחה הבאה.');}
+        submitted=null;clearDraft();category.input.selectedIndex=0;
+        announce('המסמך אומת ונשמר מוצפן במכשיר זה. מזהה מקומי: '+expected.slice(-8));
+        try{verifiedRow=await readList(expected);}catch(_){if(owns(capability))announce('המסמך נשמר. רשימת המסמכים תיטען מחדש בפתיחה הבאה.');}
       }catch(error){
         invalidPassword=error?.code==='PASSWORD_INVALID';
-        if(owns(capability))announce(errorText(error));
+        if(owns(capability)){
+          if(submitted && !invalidPassword && error?.code!=='DOCUMENT_INVALID')unresolved=submitted;
+          announce(unresolved && !invalidPassword?'השמירה הקודמת טרם אומתה. הזינו את סיסמת הקובץ הקודם לבדיקתו בלבד.':errorText(error));
+        }
       }finally{
         busy=false;
         if(owns(capability)){
           password.input.value='';setControls();
           if(invalidPassword && [document.body,save,password.input].includes(document.activeElement))password.input.focus();
+          else if(restoreFocus && verifiedRow?.isConnected && document.activeElement===document.body)
+            verifiedRow.focus();
         }
       }
     },'v40-primary','lock','נדרש אימות כניסה לכספת');
+    const saveLabel=el('span');
+    save.replaceChildren(icon('lock'),saveLabel);
     actions.append(save,button('ביטול טיוטה','cancel-draft',back,'v40-secondary','xmark'));
     draft.append(password.box);
-    box.append(picks,selection,draft,actions);
+    box.append(picks,selection,draft,actions,listStatus,retryList);
     setControls();
     signal.addEventListener('abort',clearDraft,{once:true});
     var open=global.TravelMateVaultLocal?.openLocalFiles;
-    if(!open)return;
+    if(typeof open!=='function')return;
+    listStatus.textContent='בודק את הרשאת הגישה למסמכים…';
     open(Object.freeze({...session.identity,signal:signal,passphrase:takePassphrase}),stillHere).then(async function(capability){
       if(!stillHere()){capability.dispose();return;}
       function retireFiles(){
+        const focused=document.activeElement;
+        const refocus=localDocuments.contains(focused) ||
+          [fileButton,save,retryList,name.input,note.input,password.input,category.input].includes(focused);
         files=null;clearDraft();saved.replaceChildren();
+        listStatus.textContent='';retryList.hidden=true;
         localDocuments.hidden=true;
         setControls();
-        if(stillHere())announce('יש לפתוח מחדש את המסך כדי לאמת גישה לכספת.');
+        if(!stillHere())return;
+        listStatus.textContent='יש לפתוח מחדש את המסך כדי לאמת גישה לכספת.';
+        if(refocus)listStatus.focus();
       }
       if(capability.signal.aborted){retireFiles();return;}
       files=capability;
@@ -440,7 +538,7 @@
       [fileButton,save].forEach(function(control){control.removeAttribute('aria-disabled');control.removeAttribute('title');});
       setControls();
       try{await readList();}catch(error){if(stillHere())announce(errorText(error));}
-    },function(){if(stillHere())announce('צריך לאמת את ההתחברות והרשאת הכספת כדי לצרף קובץ או לשמור אותו.');});
+    },function(){if(stillHere())listStatus.textContent='צריך לאמת את ההתחברות והרשאת הכספת כדי לצרף קובץ או לשמור אותו.';});
   }
 
   function validateDemoSelection(file,name,category,note) {
@@ -483,7 +581,12 @@
     },{signal:session.screenController.signal});
     box.append(form);var help=el('p','v40-note','הדגמה מקומית בלבד. אין העלאה, הצפנה או שמירה בחשבון מהאב־טיפוס.');help.id='v40-save-note';box.append(help);
   }
-  function indexEnabled() {return global.TravelMateVaultSearch?.isAvailable()===true;}
+  function indexEnabled() {
+    const api=global.TravelMateVaultSearch;
+    try {
+      return typeof api?.create==='function' && typeof api.isAvailable==='function' && api.isAvailable()===true;
+    } catch (_) {return false;}
+  }
   function resetIndex(session) {
     clearTimeout(session.indexTimer);
     session.index?.lock();
@@ -500,7 +603,12 @@
     if(!indexEnabled())return;
     var session=active, screenSignal=session.screenController.signal;
     box.append(session.status);
-    var index=session.index ||= global.TravelMateVaultSearch.create(session.identity,session.controller.signal);
+    let index;
+    try {
+      index=session.index || global.TravelMateVaultSearch.create(session.identity,session.controller.signal);
+      if(typeof index?.status!=='function' || typeof index.lock!=='function')return;
+      session.index=index;
+    } catch (_) {return;}
     function stillHere(){return active===session && !screenSignal.aborted && current();}
     function explain(error) {
       var code=error?.code || error?.message;
@@ -562,10 +670,14 @@
       })[state];
       if(state==='EMPTY' || state==='READY')formFor(state);
     }
-    function refresh() {
+    async function refresh() {
       status.textContent='בודק את מצב האינדקס…';
-      index.status().then(function(state){if(stillHere())display(state);},
-        function(error){if(stillHere())status.textContent=explain(error);});
+      try {
+        const state=await index.status();
+        if(stillHere())display(state);
+      } catch (error) {
+        if(stillHere())status.textContent=explain(error);
+      }
     }
     refresh();
   }
@@ -738,7 +850,30 @@
       if(more){active.moreChildren=Array.from(more.childNodes);active.moreLabel=more.getAttribute('aria-label');more.replaceChildren(icon('copy'),el('span','','מסמכים'));more.removeAttribute('data-mobile-menu');more.dataset.v40Documents='';more.setAttribute('aria-label','מסמכים');}root.append(dock);}
     document.body.append(root);document.body.dataset.vault40='active';
     Array.from(document.body.children).forEach(function(n){if(n!==root && n.tagName!=='SCRIPT'){active.background.push([n,n.inert]);n.inert=true;}});
-    var session=active;history.pushOverlay('vault40',function(){close(true,true);});show(id || '16');
+    var session=active, tripEntry=global.history?.state?.travelMateHistory;
+    function dismissDocuments() {
+      if(active!==session)return;
+      var entry=global.history?.state;
+      // Browser Back should clear the child just like the header does. The
+      // parent is the already admitted library, never a retained document.
+      if(!session.product || !['34','35','69'].includes(session.screen) ||
+        !tripEntry || entry?.travelMateHistory!==tripEntry || entry.travelMateOverlay ||
+        entry.travelMateView!==history.currentView() || !same(session.identity,context())){
+        close(true,true);return;
+      }
+      back();
+      // Navigation clears its overlay registry at the end of the pop.
+      queueMicrotask(function(){
+        if(active!==session || !session.root.isConnected)return;
+        var state=global.history?.state;
+        if(state?.travelMateHistory!==tripEntry || state.travelMateView!==entry.travelMateView ||
+          state.travelMateOverlay || !same(session.identity,context())){
+          close(false,true);return;
+        }
+        history.pushOverlay('vault40',dismissDocuments);
+      });
+    }
+    history.pushOverlay('vault40',dismissDocuments);show(id || '16');
     if(dock){active.observer=new MutationObserver(syncDock);active.observer.observe(dock,{attributes:true,subtree:true,attributeFilter:['aria-current']});}
     document.addEventListener('keydown',function(e){
       if(active!==session || !current() || session.headerDialog) return;

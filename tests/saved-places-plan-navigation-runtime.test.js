@@ -26,6 +26,76 @@ test('navigation is event-driven and planner controls canonical day state', () =
   assert.match(planner, /travelmate:planner-ready/);
 });
 
+test('Plan and the day calendar admit only current, uniquely identified scheduled places from this trip', () => {
+  const presentation = fs.readFileSync(path.join(root, 'assets/v121-plan-activity.js'), 'utf8');
+  const section = (start, end) => presentation.slice(presentation.indexOf(' function ' + start + '('), presentation.indexOf(' function ' + end + '('));
+  const view = {window: {TravelMateTripContext: {scheduleMode: row => row.scheduleMode}}};
+  vm.runInNewContext(section('uniquePlanRecord','planPhotoUrl') + section('belongsToPlan','linkedPlanPlace') +
+    section('calendarRows','calendarDayItems') + section('planDates','savedPlacePlanContext'), view);
+  const date='2026-12-26', place={id:'place',date,time:'12:00',scheduleMode:'planned',name:'Park'};
+  const t={id:'trip',ownerId:'A',start:date,end:date,days:1,activities:[],savedPlaces:[place]};
+  view.window.TravelMateCloud={currentUserId:()=>t.ownerId,budgetProjectionState:()=> 'unavailable'};
+  assert.equal(view.calendarRows({...t,cloudRevision:3},date).length,0);
+  assert.equal(view.calendarRows(t,date)[0].record,place);
+  view.window.TravelMateCloud.budgetProjectionState=()=> 'available';
+  assert.equal(view.calendarRows({...t,cloudRevision:3},date)[0].record,place);
+  for(const identity of [{},{tripId:t.id,ownerId:t.ownerId}]) {
+    const accepted={...place,...identity};
+    t.savedPlaces=[accepted];
+    assert.equal(view.legacyScheduledPlace(t,'place'),accepted);
+    assert.equal(view.calendarRows(t,date)[0].record,accepted);
+  }
+  for(const invalid of [{ownerId:'B'},{tripId:'elsewhere'},{deletePending:true},{deleted:true},{deletedAt:'2026-12-25'},{deleted_at:true},{linkedActivityId:'another'}]){
+    t.savedPlaces=[{...place,...invalid}];
+    assert.equal(view.legacyScheduledPlace(t,'place'),null);
+    assert.equal(view.calendarRows(t,date).length,0);
+  }
+  for(const twin of [{},{id:'place '},{ownerId:'B'},{deletedAt:true}]) {
+    t.savedPlaces=[place,{...place,...twin}];
+    assert.equal(view.legacyScheduledPlace(t,place.id),null);
+    assert.equal(view.calendarRows(t,date).length,0);
+  }
+  t.savedPlaces=[place];
+  t.activities=[{id:'a',date,savedPlaceId:place.id}];
+  assert.equal(view.legacyScheduledPlace(t,place.id),null);
+  assert.equal(view.calendarRows(t,date).length,1);
+  assert.equal(view.calendarRows(t,date)[0].kind,'activity');
+});
+
+test('27 → 12 rechecks the current owner itinerary when a saved place is chosen', () => {
+  const view = fs.readFileSync(path.join(root, 'assets/v121-places40.js'), 'utf8');
+  const section = (start,end) => view.slice(view.indexOf('  function '+start+'('),view.indexOf('  function '+end+'('));
+  const scope = {trip:{cloudRevision:12},tripId:'trip',userId:'owner'};
+  let proof='available', current=scope, onSelect, refreshed=0, selected=[];
+  const picker = {
+    screen:'12', savedLinkStatus:null, context:()=>current, renderResults:()=>refreshed++,
+    openActivityPlace:(_button,_signal,select)=>{ onSelect=select;return true; },
+    window:{TravelMateCloud:{budgetProjectionState:(id,actor,rev)=>{
+      assert.deepEqual([id,actor,rev],['trip','owner',12]);return proof;
+    }}}
+  };
+  vm.runInNewContext(section('linkReadStatus','rowsFor') + section('openSavedPicker','freeTimePlanOwner'),picker);
+  let returns=0;
+  picker.history={back(){returns++;}};
+  picker.draftPicker={};
+  vm.runInNewContext(section('leaveDraftPicker','back'),picker);
+  picker.leaveDraftPicker();
+  picker.leaveDraftPicker();
+  assert.equal(returns,1);
+  const place={id:'p2',name:'Park south'};
+  assert.equal(picker.openSavedPicker({},p=>{selected.push(p);return true;},{}),true);
+  for (proof of ['verifying','unavailable']) assert.equal(onSelect(place),false);
+  current=null;
+  assert.equal(onSelect(place),false);
+  assert.deepEqual(selected,[]);
+  assert.equal(refreshed,3);
+  current=scope;proof='available';
+  assert.equal(onSelect(place),true);
+  assert.deepEqual(selected,[place]);
+  current={...scope,trip:{}};proof='unavailable';
+  assert.equal(onSelect(place),true,'a local-only trip has no server revision to verify');
+});
+
 function hub() {
   const listeners = new Map();
   return {

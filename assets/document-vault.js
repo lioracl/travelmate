@@ -2038,7 +2038,7 @@
     } catch (error) { dispose();throw error; }
   }
 
-  window.TravelMateVaultLocal = Object.freeze({openLocalFiles:openLocalFiles});
+  window.TravelMateVaultLocal = Object.freeze({openLocalFiles:openLocalFiles,groupForCategory:groupForCategory});
   window.TravelMateVaultSearch = Object.freeze({ isAvailable: indexAvailable, create: createIndexAccess });
 
 

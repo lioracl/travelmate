@@ -308,3 +308,25 @@ test('F1 • an already hidden dialog does not block the opener on close',()=>{
  f.a.closest=q=>q.includes('aria-modal')?{getClientRects:()=>[]}:null;
  f.close();assert.deepEqual(f.trace,['first','open']);
 });
+
+test('03 | keyboard month navigation stays inside the four-digit calendar and recovers',()=>{
+  const p=datePicker();
+  p.set('departure','9999-12-31');
+  assert.equal(p.field('next').disabled,true);
+  p.month();
+  assert.match(p.field('month').textContent,/9999/);
+  assert.equal(p.field('departure').value,'9999-12-31');
+  p.set('departure','2028-02-29');
+  assert.equal(p.field('next').disabled,false);
+  p.month();
+  assert.match(p.field('month').textContent,/2028/);
+});
+
+test('05 | confirm civil years before creation even across New Year and leap day',()=>{
+  const code=read('assets/home.js');
+  const facts=vm.runInNewContext(code.slice(code.indexOf('function summaryFacts05('),code.indexOf('// Summary 05 state end'))+'\nsummaryFacts05');
+  const dates=(start,end)=>facts({dates:{start,end},destination:{},preferences:{}}).dates;
+  assert.match(dates('2028-02-29','2028-02-29'),/29.*2028/);
+  assert.match(dates('2028-12-31','2029-01-01'),/31.*2028.*1.*2029/);
+  assert.match(dates('2029-03-10','2029-03-24'),/10.*24.*2029/);
+});

@@ -20,8 +20,38 @@
     if (disabled) { element.disabled = true; element.title = label; }
     return element;
   }
+  // A reduced owner itinerary can omit row ownership, retirement and hotel
+  // links. It is not a list of confirmed stays (nor evidence of an empty list).
+  function pendingLodging(data) {
+    if (!data?.ownerId) return false;
+    try {
+      var route = window.TravelMateNext25Source?.snapshot();
+      if (route) {
+        if (route.tripId !== String(data.tripId) || route.epoch !== data.epoch || route.userId !== data.ownerId) return true;
+        if (route.ownerId !== route.userId) return false; // Keep the admitted shared view.
+      }
+      var trip = window.TravelMateTripStore?.getTrip(data.tripId, data.ownerId);
+      return !trip || ((trip.cloudRevision != null || trip.cloudUpdatedAt || trip.syncStatus === 'synced') &&
+        window.TravelMateCloud?.budgetProjectionState?.(data.tripId, data.ownerId, trip.cloudRevision) !== 'available');
+    } catch (_) { return true; }
+  }
   function snapshot() {
-    return window.TravelMateLodging41Source && window.TravelMateLodging41Source.snapshot();
+    var data = window.TravelMateLodging41Source?.snapshot();
+    return pendingLodging(data) ? Object.assign({}, data, {places:[], pending:true}) : data;
+  }
+  // The existing Overview renderer rewrites this title on every refresh.
+  // Mask the accompanying details before paint. Only that renderer may
+  // populate the tile again, from a fresh snapshot, never from saved DOM.
+  var tile = document.querySelector?.('[data-overview-lodging-title]');
+  if (tile && typeof MutationObserver === 'function') {
+    new MutationObserver(function () {
+      if (!pendingLodging(window.TravelMateLodging41Source?.snapshot())) return;
+      if (tile.textContent !== 'ממתינים לאימות הלינה') tile.textContent = 'ממתינים לאימות הלינה';
+      var meta = document.querySelector('[data-overview-lodging-meta]');
+      if (meta) meta.textContent = '';
+      var image = document.querySelector('[data-v121-lodging-image]');
+      if (image) { image.hidden = true; image.removeAttribute('src'); }
+    }).observe(tile, {childList:true});
   }
   function isolateBackground(root) {
     return [].slice.call(document.body.children).filter(function (element) {
@@ -93,38 +123,89 @@
     var destination=window.TravelMateToday?.admittedRows?.(trip,trip.savedPlaces)?.find(function (place) {
       return String(place.id)===id;
     });
-    return typeof destination?.name==='string' && destination.name.trim() ? id : null;
+    if (typeof destination?.name!=='string' || !destination.name.trim()) return null;
+    return {id:id, signature:JSON.stringify([row,destination])};
+  }
+  function lodgingLabel(place,places) {
+    var matches=places.filter(row=>row.name===place.name);
+    if (matches.length<2) return place.name;
+    var index=1+matches.findIndex(row=>row.id===place.id && row.kind===place.kind);
+    return [place.name,'מקום '+index,place.date,place.address].filter(Boolean).join(' · ');
+  }
+  function expenseMessage(place,places) {
+    return 'ההוצאה נשמרה במכשיר עבור '+lodgingLabel(place,places)+'. ניתן לבדוק את הסנכרון בתקציב.';
   }
   function openExpense(view,source) {
     var navigation=window.TravelMateHistory, opened=sameLodging(view);
     var completed=false;
-    function current() {
-      var latest=sameLodging(view), rows=latest?.places.filter(row=>row.kind===source.kind && row.id===source.id);
+    function current(latest=sameLodging(view)) {
+      var rows=latest?.places.filter(row=>row.kind===source.kind && row.id===source.id);
       return active===view && view.root.isConnected && Boolean(source.id) && rows?.length===1 &&
         JSON.stringify(rows[0])===JSON.stringify(source);
     }
     function back() {
       if (active===view && history.state?.travelMateOverlay==='lodging41' && history.state.travelMateOverlayDetail)
         history.back();
+      else if (active===view && localBack && view.detail) showLodging();
     }
     if (!opened || !current() || !navigation?.pushOverlayDetail || view.detail) return;
-    navigation.pushOverlayDetail('lodging41',function(show){
-      if (!show) {
-        view.detail?.release();view.detail?.slot.remove();view.detail=null;
-        view.page.hidden=false;view.page.inert=false;
-        if (current()) {
-          var control=[...view.page.querySelectorAll('[data-screen41-expense]')].find(node=>
-            node.dataset.screen41SourceKind===source.kind && node.dataset.screen41Expense===source.id);
-          control?.focus({preventScroll:true});
+    view.expenseNotice.textContent='';
+    view.expenseNotice.hidden=true;
+    view.expenseSource=null;view.expenseResult=null;
+    // Back from a nested receipt or an in-flight expense must stay in this
+    // exact draft. The shared history owner only has the lodging detail entry.
+    var rearming=false, localBack=false;
+    function retainExpense(detail) {
+      if (!detail || completed || !current() || history.state?.travelMateOverlay!=='lodging41' ||
+          history.state.travelMateOverlayDetail) return false;
+      var slot=detail.slot;
+      var action=slot.querySelector('[data-b40-key="cancel-receipt"]') ||
+        (slot.querySelector('form[aria-busy="true"]') && slot.querySelector('[data-b40-key="back"]'));
+      if (!action || action.disabled) return false;
+      action.click();
+      if (view.detail!==detail || !slot.querySelector('form') || !current()) return false;
+      // The parent is still dismissing in popstate. Reuse the existing
+      // detail registration after it finishes, without recreating the form.
+      queueMicrotask(function(){
+        if (active!==view || view.detail!==detail) return;
+        if (completed || !current() || !slot.querySelector('form')) { showLodging(); return; }
+        rearming=true;
+        try { localBack=!navigation.pushOverlayDetail('lodging41',renderExpense); }
+        finally { rearming=false; }
+      });
+      return true;
+    }
+    function showLodging(){
+      view.detail?.release();view.detail?.slot.remove();view.detail=null;
+      view.page.hidden=false;view.page.inert=false;
+      var latest=sameLodging(view);
+      if (current(latest)) {
+        if (completed && view.expenseResult?.()==='available') {
+          view.expenseSource=source;
+          view.expenseNotice.hidden=false;
+          view.expenseNotice.textContent=expenseMessage(source,latest.places);
+          view.expenseNotice.scrollIntoView({block:'nearest'});
         }
-        return true;
+        var control=[...view.page.querySelectorAll('[data-screen41-expense]')].find(node=>
+          node.dataset.screen41SourceKind===source.kind && node.dataset.screen41Expense===source.id);
+        control?.focus({preventScroll:true});
+      } else if (latest && active===view && !view.closing) {
+        // The originating place can be deleted while the draft is open.
+        refresh();
+        if (active===view) view.page.querySelector('.s41-back')?.focus({preventScroll:true});
       }
-      if (completed || !current()) return false;
+      return true;
+    }
+    function renderExpense(show){
+      if (rearming) return show && current() && !!view.detail;
+      if (!show) return retainExpense(view.detail) || showLodging();
+      if (completed || !current() || view.detail) return false;
       var slot=node('section','s41-page');view.root.append(slot);
       view.page.hidden=true;view.page.inert=true;
       var release=window.TravelMateBudget40?.openLodgingDraft(slot,{
         ownerId:opened.ownerId,tripId:opened.tripId,kind:source.kind,itemId:source.id,
-        label:source.name,date:source.date,current,back,finish:function(){completed=true;}
+        label:source.name,sourceLabel:lodgingLabel(source,opened.places),date:source.date,current,back,
+        finish:function(result){completed=true;view.expenseResult=result;}
       });
       if (!release) {
         slot.remove();view.page.hidden=false;view.page.inert=false;
@@ -132,7 +213,8 @@
       }
       view.detail={release,slot};
       return true;
-    });
+    }
+    navigation.pushOverlayDetail('lodging41',renderExpense);
   }
   function openDocuments(view,source) {
     var opened=sameLodging(view), navigation=window.TravelMateHistory;
@@ -167,11 +249,11 @@
     });
   }
 
-  function handoff(view, source) {
+  function handoff(view, source, rendered) {
     var data=sameLodging(view), navigation=window.TravelMateHistory;
     if (!data || active!==view || !navigation) return;
-    var placeId=savedDestination(data,source);
-    if (!placeId) return;
+    if (savedDestination(data,source)?.signature!==rendered.signature) { refresh(); return; }
+    var placeId=rendered.id;
     close(false,true);
     navigation.retireOverlay('lodging41');
     var route='places';
@@ -188,7 +270,7 @@
       entered=true;
       if (document.body.dataset.places40==='active') {
         stop();
-        if (savedDestination(current,source)===placeId) window.TravelMatePlaces40.open('53',null,placeId);
+        if (savedDestination(current,source)?.signature===rendered.signature) window.TravelMatePlaces40.open('53',null,placeId);
       }
     }
     var options={signal:lifetime.signal};
@@ -203,13 +285,44 @@
     tryOpen();
   }
   window.TravelMateScreen41 = Object.freeze({ invalidate: function () { close(false); } });
+  var rowActions=new WeakMap();
   function refresh() {
     if (!active || active.closing) return;
     var data = snapshot();
     if (!data || data.ownerId !== active.identity.ownerId || data.tripId !== active.identity.tripId || data.epoch !== active.identity.epoch) { close(false); return; }
     var list = active.root.querySelector('[data-screen41-list]');
+    var focused=rowActions.get(document.activeElement), restore=null;
+    var source=active.expenseSource;
+    if (source) {
+      var notice=active.expenseNotice, key=JSON.stringify([source.kind,source.id,'expense']);
+      var rows=data.places.filter(place=>place.kind===source.kind && place.id===source.id);
+      var status=active.expenseResult();
+      if (status==='verifying' && data.pending) {
+        notice.textContent='ממתינים לאימות התקציב.';
+        if (focused===key) {
+          notice.tabIndex=-1;
+          notice.focus({preventScroll:true});
+          focused=null;
+        }
+      } else if (status==='available' && rows.length===1 && JSON.stringify(rows[0])===JSON.stringify(source)) {
+        if (document.activeElement===notice) focused=key;
+        var message=expenseMessage(source,data.places);
+        if (notice.textContent!==message) notice.textContent=message;
+      } else {
+        if (document.activeElement===notice) active.page.querySelector('.s41-back')?.focus({preventScroll:true});
+        notice.textContent='';
+        notice.hidden=true;
+        active.expenseSource=null;active.expenseResult=null;
+      }
+    }
+    function remember(control, place, action) {
+      var key=JSON.stringify([place.kind,place.id,action]);
+      rowActions.set(control,key);
+      if (key===focused) restore=control;
+    }
     list.replaceChildren();
     data.places.forEach(function (place) {
+      var actionLabel=lodgingLabel(place,data.places);
       var row = node('article', 's41-row'), symbol = node('span', 's41-symbol'), copy = node('div', 's41-row-copy');
       symbol.append(icon('fa-bed'));
       copy.append(node('strong', '', place.name));
@@ -220,28 +333,36 @@
       row.append(symbol, copy, detail);
       var destination=savedDestination(data,place);
       if (destination) {
-        var view=active, direction=button('s41-row-detail','דרכי הגעה אל '+place.name);
-        direction.dataset.screen41Directions=destination;
+        var view=active, direction=button('s41-row-detail','דרכי הגעה אל '+actionLabel);
+        direction.dataset.screen41Directions=destination.id;
+        remember(direction,place,'directions');
         direction.append(icon('fa-route'));
-        direction.addEventListener('click',function () { handoff(view,place); });
+        direction.addEventListener('click',function () { if(direction.isConnected)handoff(view,place,destination); });
         row.append(direction);
       }
       if (place.id && ['activity','savedPlace'].includes(place.kind)) {
-        var expense=button('s41-row-detail','הוצאה עבור '+place.name);
+        var expense=button('s41-row-detail','הוצאה עבור '+actionLabel);
         expense.dataset.screen41Expense=place.id;
         expense.dataset.screen41SourceKind=place.kind;
         expense.append(icon('fa-receipt'));
         expense.addEventListener('click',function(){if(active)openExpense(active,place);});
-        var related=button('s41-row-detail','מסמכי ההזמנה עבור '+place.name);
+        var related=button('s41-row-detail','מסמכי ההזמנה עבור '+actionLabel);
         related.dataset.screen41Document=place.id;related.dataset.screen41SourceKind=place.kind;
         related.append(icon('fa-folder-open'));
         related.addEventListener('click',function(){if(active)openDocuments(active,place);});
+        remember(expense,place,'expense');
+        remember(related,place,'document');
         row.append(expense,related);
       }
       list.append(row);
     });
-    if (!data.places.length) list.append(node('p', 's41-empty', 'עדיין לא נשמר מקום לינה לטיול הזה.'));
+    if (data.pending) {
+      var waiting = node('p', 's41-empty', 'מקומות הלינה ממתינים לאימות. נדרש חיבור לסנכרון הטיול.');
+      waiting.setAttribute('role','status');
+      list.append(waiting);
+    } else if (!data.places.length) list.append(node('p', 's41-empty', 'עדיין לא נשמר מקום לינה לטיול הזה.'));
     active.root.querySelector('[data-screen41-trip]').textContent = data.title;
+    if (focused && !active.detail && !active.root.inert) (restore || active.page.querySelector('.s41-back'))?.focus({preventScroll:true});
   }
   function mountHeader(view, slot) {
     var mount = window.TravelMateAppShell?.mountTripHeader;
@@ -277,7 +398,8 @@
     hero.append(tools, subtitle, heading, node('p', '', 'מקומות הלינה שנשמרו בטיול'));
     var main = node('main', 's41-main'), card = node('section', 's41-card');
     card.append(node('h2', '', 'מקומות לינה'));
-    var list = node('div', 's41-list'); list.dataset.screen41List = ''; card.append(list);
+    var notice=node('p','s41-note');notice.setAttribute('role','status');notice.hidden=true;
+    var list = node('div', 's41-list'); list.dataset.screen41List = ''; card.append(notice,list);
     var optionsPanel = node('div', 's41-options');
     [['checkin','צ׳ק־אין / צ׳ק־אאוט','פרטי הזמנה אינם שמורים כאן','fa-calendar-days'],
       ['photo','הוסף תמונה','הוספת תמונה ללינה אינה זמינה','fa-camera']].forEach(function (entry) {
@@ -293,7 +415,7 @@
     var note = node('p', 's41-note', 'דרכי הגעה זמינות לצד יעד שמור. פרטי הזמנה, צ׳ק־אין ומחירים אינם שמורים כאן.');
     main.append(card, add, note); page.append(hero, main); root.append(page);
     var dock = document.querySelector('[data-v121-dock]');
-    active = {root:root, page:page, trigger:trigger, controller:new AbortController(), identity:{ownerId:data.ownerId,tripId:data.tripId,epoch:data.epoch}, dock:dock, parent:dock && dock.parentNode, next:dock && dock.nextSibling};
+    active = {root:root, page:page, expenseNotice:notice, trigger:trigger, controller:new AbortController(), identity:{ownerId:data.ownerId,tripId:data.tripId,epoch:data.epoch}, dock:dock, parent:dock && dock.parentNode, next:dock && dock.nextSibling};
     if (dock) page.append(dock);
     var overview = document.querySelector('#overview');
     if (overview) root.style.setProperty('--s41-hero', getComputedStyle(overview).getPropertyValue('--tm-destination-image') || 'none');
@@ -318,6 +440,11 @@
     ['travelmate:planner-rendered','travelmate:places-updated','travelmate:activities-updated'].forEach(function (name) { document.addEventListener(name, refresh, options); });
     window.addEventListener('travelmate:local-trips-updated', refresh, options);
     window.addEventListener('travelmate:trip-synced', refresh, options);
+    window.addEventListener('travelmate:trip-finance-authority-changed', refresh, options);
+    window.addEventListener('travelmate:trip-cloud-refreshed', function () { if (active?.expenseSource) refresh(); }, options);
+    window.addEventListener('storage', function (event) {
+      if (active?.expenseSource && (!event.key || event.key==='travelmate-trips' || event.key==='travelmate-trips-user:'+active.identity.ownerId)) refresh();
+    }, options);
     window.addEventListener('travelmate:account-context-changed', function () { close(false); }, options);
     window.addEventListener('pagehide', function () { close(false); }, options);
     window.TravelMateHistory.pushOverlay('lodging41', close);

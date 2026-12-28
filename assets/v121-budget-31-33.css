@@ -7,6 +7,21 @@
 .b40 :is(button,input,select,textarea,h1):focus-visible {outline:3px solid #075bdd;outline-offset:3px}
 .b40 :is(h1,h2,p) {letter-spacing:normal;padding:0}
 .b40-stage {min-height:calc(100dvh - 100px)}
+/* The fixed dock and its raised center action sit outside both dialogs. */
+.b40:has(> .b40-stage[role="dialog"]:is([data-screen-id="31"],[data-screen-id="33"])) {
+  display:flex;
+  flex-direction:column;
+  box-sizing:border-box;
+  height:100dvh;
+  padding-bottom:calc(108px + env(safe-area-inset-bottom));
+}
+.b40 > .b40-stage[role="dialog"]:is([data-screen-id="31"],[data-screen-id="33"]) {
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  scroll-padding-block:12px;
+}
+.b40 > .b40-status {flex-shrink:0}
 /* Keep feedback in the content flow above the fixed dock on expense details. */
 .b40[data-wave-screen="detail"]:has(> .b40-status:not(:empty)) {min-height:100dvh}
 .b40[data-wave-screen="detail"]:has(> .b40-status:not(:empty)) > .b40-stage {min-height:0}
@@ -50,6 +65,7 @@
 .b40 .b40-result {display:grid;gap:1px;place-items:center;min-height:107px;margin:12px 0 5px;padding:15px;border-radius:18px;background:linear-gradient(115deg,#e5f5ff,#ecf9f3);color:#1c65b7;text-align:center}
 .b40 .b40-result small {font-size:12px;font-weight:400;color:#5f8fa9}
 .b40 .b40-result strong {font-size:30px;line-height:40px;font-weight:500}
+.b40 #b40-receipt-availability {color:var(--b40-ink)}
 .b40 .b40-note {color:var(--b40-muted);font-size:12px;line-height:19px;margin:6px 0 8px}
 .b40-stage > .b40-note {margin:12px 18px;text-align:right}
 .b40 .b40-link {display:flex;align-items:center;justify-content:flex-start;gap:6px;min-height:36px;margin-top:0;padding:8px 0 0;border:0;background:transparent;color:#2168c3;font-size:13px;font-weight:500}

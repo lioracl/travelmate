@@ -182,7 +182,8 @@ test('Places app chrome uses semantic tokens while map markers remain isolated',
   assert.match(nearby, /\.nearby-result\[data-duplicate="true"\][^}]*var\(--tm-warning\)/);
   assert.match(nearby, /\.nearby-map-shell \.maplibregl-map\{direction:ltr/);
   assert.match(nearbyJs, /mapbox-gl-rtl-text@0\.3\.0/);
-  assert.match(nearbyJs, /enableRtlText\(MapLibre\)/);
+  assert.match(nearbyJs, /function enableRtlText\(MapLibre,\s*signal\)/);
+  assert.match(nearbyJs, /return enableRtlText\(window\.maplibregl,\s*signal\)/);
 });
 
 test('Personalization reuses authenticated Supabase user identity', () => {
@@ -295,7 +296,8 @@ test('Account dialog traps keyboard focus and restores its opener', () => {
   assert.match(home, /event\.key !== 'Tab'/);
   assert.match(home, /event\.shiftKey && document\.activeElement === first/);
   assert.match(home, /document\.activeElement === last/);
-  assert.match(home, /lastAccountOpenButton\.focus\(\)/);
+  assert.match(home, /lastAccountOpenButton = event && event\.currentTarget/);
+  assert.match(home, /var returnButton = document\.querySelector\?\.\('\[data-home-account-entry\]'\) \|\| lastAccountOpenButton;\s*if \(returnButton\?\.isConnected\) returnButton\.focus\(\{ preventScroll: true \}\)/);
 });
 
 test('Nearby result cards use a native details button outside independent actions', () => {

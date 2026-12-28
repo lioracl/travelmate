@@ -240,6 +240,7 @@ function calendarUI(extra={},options={}){
   const scope={window:win,document:doc,navigator:{onLine:false},AbortController,selectedDate:today,active:null,planHeaderSync:null};
   require('node:vm').runInNewContext(source(' function el(', ' function savedPlacePicker(')+
     source(' function uniquePlanRecord(', ' function linkedPlanPlace(')+
+    source(' function contactTrip(', ' function watchContactExpiry(')+
     source(' function deriveCalendarItem(', ' function savedPlacePlanContext(')+
     source(' function openTripCalendar(', ' var selectedDate='),scope);
   const at=selector=>doc.querySelector(selector);
@@ -268,6 +269,15 @@ test('B2 activities and scheduled places share chronological order, linked and f
   b.open();const line=text(b.at('.v121-calendar-agenda'));
   assert.match(line,/שוק הלילה.*Late/);assert.doesNotMatch(line,/duplicate|Floating/);
   assert.equal(b.at('.v121-calendar-agenda').querySelectorAll('button').length,1);
+  // The calendar now reads the current owner's sync state while rendering.
+  for(const generation of [3,4]){
+    const c=calendarUI({syncStatus:'conflict'});
+    c.scope.window.TravelMateCloud={currentSessionLease:()=>({actor:'A',generation,expiresAt:Date.now()+60000})};
+    c.open();
+    const agenda=text(c.at('.v121-calendar-agenda'));
+    assert.match(agenda,/שוק הלילה/);
+    assert.equal(agenda.includes('התנגשות בין גרסאות הטיול'),generation===3);
+  }
 });
 test('B2 export cancels when dates no longer contain the selected day during async preparation',async()=>{
   const gate=pause(),b=calendarUI({activities:entries(today,'A'),savedPlaces:[]},{async deriveEvent(...args){await gate.wait();return calendar.deriveEvent(...args);}});

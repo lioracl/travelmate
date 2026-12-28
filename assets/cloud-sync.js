@@ -174,6 +174,7 @@
   var WRITE_TIMEOUT_MS = Number(window.TRAVELMATE_CLOUD_WRITE_TIMEOUT_MS) || 15000;
   var saveTimers = new Map();
   var saveChains = new Map();
+  var activeSaves = new Map();
   // In-memory provenance for edits this document admitted. It does not confer account or trip access.
   var admittedHeads = new Map();
   var activityAppendAcks = new Map();
@@ -181,9 +182,13 @@
   var syncGenerations = new Map();
   var lastSaveTime = 0;
   var fullSyncPromises = new Map();
-  var ownerProjectionGuard = createProjectionGuard();
+  var ownerProjectionGuard = createProjectionGuard(function (checking) {
+    // No identity or grant in the signal. Consumers must re-read scoped proof.
+    window.dispatchEvent(new CustomEvent('travelmate:trip-finance-authority-changed', {detail:{checking:checking===true}}));
+  });
   var itineraryReads = new Map();
   var budgetAckReads = new Map();
+  var publishingBudget = null;
   var deletedTripIds = new Set();
 
   var authGeneration = 0;
@@ -1165,7 +1170,7 @@
 
   // Only internal callers with a current edit grant may select a different trip owner.
   // The projection and its backup always belong to the signed-in actor.
-  function writeLocalTrip(trip, expectedActor, tripOwner, backupFirst) {
+  function writeLocalTrip(trip, expectedActor, tripOwner, backupFirst, expenseGeneration) {
     var writeAttempted = false, activeKey = STORAGE_KEY, backupKey = '', activePayload = '', backupPayload = '';
     try {
       var trips = getLocalTripsStrict();
@@ -1214,6 +1219,9 @@
       }
       if (activeUserId() !== owner) throw authContextError();
       if (!backupFirst && backupChanged) {
+        if (expenseGeneration !== undefined && (expenseGeneration !== authGeneration ||
+            localStorage.getItem(activeKey) !== activePayload || localStorage.getItem(backupKey) !== priorBackup))
+          throw localStorageFailure(null, 'LOCAL_WRITE_UNCONFIRMED');
         // The active row must retain the save receipt before clearing pending backup intent.
         if (trip.syncSaveAck && localStorage.getItem(activeKey) !== activePayload)
           throw localStorageFailure(null, 'LOCAL_WRITE_UNCONFIRMED');
@@ -1230,6 +1238,17 @@
         writeAttempted ? 'UNKNOWN' : 'NOT_WRITTEN');
       var outcome = 'NOT_WRITTEN';
       if (writeAttempted) {
+        // Inside the expense projection lock, undo only this tentative first
+        // write when the second copy is byte-for-byte unchanged. Never roll
+        // back an acknowledged backup, a different writer or a new session.
+        if (expenseGeneration !== undefined && !backupFirst && backupChanged && priorActive &&
+            priorActive !== activePayload && expectedActor === owner && owner === tripOwner) {
+          try {
+            if (expenseGeneration === authGeneration && activeUserId() === owner &&
+                localStorage.getItem(backupKey) === priorBackup && localStorage.getItem(activeKey) === activePayload)
+              localStorage.setItem(activeKey, priorActive);
+          } catch (_) { /* Unconfirmed copies remain protected below. */ }
+        }
         var activeConfirmed = false, backupConfirmed = false;
         try { activeConfirmed = localStorage.getItem(activeKey) === activePayload; } catch (readError) {}
         if (backupKey) try { backupConfirmed = localStorage.getItem(backupKey) === backupPayload; } catch (readError) {}
@@ -1307,25 +1326,93 @@
 
   // Permissions never survive a page restart. Keep local mutation bytes separate from
   // what a renderer may see, including when quarantine leaves the revision unchanged.
-  function createProjectionGuard() {
+  function createProjectionGuard(onFinanceChange) {
     var entries = new Map(), requests = new Map(), all = new Map(), sequence = 0;
     function key(actor,owner,id) { return JSON.stringify([actor,owner,String(id)]); }
+    // The member projection drops child scope and retirement fields. Keep
+    // only the eligible keys for the picker, never a copy of the document.
+    function pickerKeys(rows,owner,id,activities) {
+      function valid(value) {
+        return typeof value === 'string' ? Boolean(value.trim()) : Number.isSafeInteger(value);
+      }
+      function matches(row,name,parent) {
+        return !Object.hasOwn(row,name) || valid(row[name]) && String(row[name]) === String(parent);
+      }
+      function local(row) {
+        return row && !row.deleted && !row.deletedAt && !row.deleted_at && !row.deletePending &&
+          matches(row,'ownerId',owner) && matches(row,'tripId',id);
+      }
+      var eligible = new Set(), seen = new Map(), legacy = 0;
+      var visits = new Set(), claimed = new Set();
+      if (!Array.isArray(rows)) return {keys:eligible,legacy,visits};
+      // A shared display row does not carry relationships. Remember only the
+      // keys still eligible as individual visits, never a source relationship.
+      if (Array.isArray(activities)) for (const activity of activities) {
+        if (!local(activity)) continue;
+        for (const ref of [activity.savedPlaceId,activity.linkedHotelId])
+          if (valid(ref)) claimed.add(String(ref));
+      }
+      for (var row of rows) {
+        var admitted = local(row);
+        // Legacy events without IDs can be exported only if the entire
+        // unkeyed group is accounted for. They never become picker targets.
+        if (row?.id == null || row.id === '') {
+          legacy = admitted && legacy >= 0 ? legacy + 1 : -1;
+          continue;
+        }
+        if (!valid(row.id)) legacy = -1;
+        var value;
+        try { value = String(row.id).trim(); } catch (_) { return {keys:new Set(),legacy:-1,visits:new Set()}; }
+        // Count before filtering. A retired twin still makes a key ambiguous.
+        if (seen.has(value)) {
+          eligible.delete(seen.get(value));
+          visits.delete(seen.get(value));
+          continue;
+        }
+        seen.set(value,row.id);
+        if (!valid(row.id) || !admitted) continue;
+        eligible.add(row.id);
+        if (activities !== undefined && (row.linkedActivityId == null || row.linkedActivityId === '') &&
+            !claimed.has(String(row.id))) visits.add(row.id);
+      }
+      return {keys:eligible,legacy,visits};
+    }
     return {
+      separateVisits(trip) {
+        return pickerKeys(trip.savedPlaces,trip.ownerId,trip.id,trip.activities || []).visits;
+      },
       begin(actor,id,generation,expiresAt,owner=actor) {
-        var ticket = ++sequence;
+        var ticket = ++sequence, withdrawn = false;
+        function invalidate(k,entry) {
+          if (!entry || entry.state === 'held') return;
+          if (entry.state === 'available') withdrawn = true;
+          entries.delete(k);
+        }
         if (id == null) {
           all.set(actor,ticket);
-          for (var [k,entry] of entries) if (entry.actor === actor && entry.state !== 'held') entries.delete(k);
+          for (var [k,entry] of entries) if (entry.actor === actor) invalidate(k,entry);
         } else {
-          requests.set(key(actor,owner,id),ticket);
-          if (entries.get(key(actor,owner,id))?.state !== 'held') entries.delete(key(actor,owner,id));
+          var requested = key(actor,owner,id);
+          requests.set(requested,ticket);
+          invalidate(requested,entries.get(requested));
         }
+        // A second read may supersede this one. Retire the presentation when proof
+        // is lost, even if neither request ever provides a usable document.
+        if (withdrawn) onFinanceChange?.(true);
         return function (row,state,ownsLease) {
           var k = key(actor,row.user_id,row.id);
           if (id != null && (owner !== row.user_id || String(id) !== String(row.id)) || (requests.get(k) || 0) > ticket ||
               (all.get(actor) || 0) > ticket) throw new Error('FINANCIAL_READ_SUPERSEDED');
           requests.set(k,ticket);
-          entries.set(k,{actor,generation,expiresAt:typeof expiresAt === 'function' ? expiresAt() : expiresAt,revision:row.revision,state,ownsLease});
+          var entry = {actor,generation,expiresAt:typeof expiresAt === 'function' ? expiresAt() : expiresAt,revision:row.revision,state,ownsLease};
+          if (state === 'member') {
+            entry.picker = {updatedAt:row.updated_at};
+            for (var name of ['activities','savedPlaces'])
+              entry.picker[name] = pickerKeys(row.payload?.[name],row.user_id,row.id,
+                name === 'savedPlaces' ? row.payload?.activities || [] : undefined);
+          }
+          entries.set(k,entry);
+          if (state === 'held' || state === 'available') onFinanceChange?.();
         };
       },
       available(actor,trip,generation,now) {
@@ -1342,6 +1429,24 @@
         var entry = entries.get(key(actor,trip.ownerId,trip.id));
         return Boolean(entry && entry.state === 'member' && entry.generation === generation &&
           entry.expiresAt > now && (!entry.ownsLease || entry.ownsLease()));
+      },
+      memberPicker(actor,trip,generation,now,view,plan = false,schedule = false) {
+        var entry = entries.get(key(actor,trip.ownerId,trip.id));
+        if (!this.member(actor,trip,generation,now) || !entry?.picker ||
+            entry.revision !== trip.cloudRevision || entry.picker.updatedAt !== trip.cloudUpdatedAt) return null;
+        var selected = {...view};
+        for (var name of ['activities','savedPlaces']) {
+          if (!Array.isArray(view[name])) continue;
+          const appointments = plan && schedule && name === 'savedPlaces';
+          var local = pickerKeys(trip[name],trip.ownerId,trip.id,appointments ? trip.activities || [] : undefined);
+          const proof = entry.picker[name];
+          const legacy = plan && name === 'activities' && local.legacy > 0 && local.legacy === proof.legacy;
+          const allowed = row => row.id == null || row.id === '' ? legacy :
+            local.keys.has(row.id) && proof.keys.has(row.id) &&
+              (!appointments || local.visits.has(row.id) && proof.visits.has(row.id));
+          selected[name] = plan ? view[name].map(row => allowed(row) ? row : null) : view[name].filter(allowed);
+        }
+        return selected;
       },
       reset() { entries.clear(); requests.clear(); all.clear(); }
     };
@@ -1363,9 +1468,76 @@
       return null;
     return projectCachedTrip(trip,actor,trip && ownerProjectionGuard.available(actor,trip,authGeneration,Date.now()));
   }
-  function visibleTrips(trips) {
+  function visibleTrips(trips, placesRoute, planRoute) {
     var actor = activeUserId();
-    return trips.readFailure ? trips : trips.map(trip => sharedCacheView(trip,actor)).filter(Boolean);
+    if (trips.readFailure) return trips;
+    return trips.map(function (trip) {
+      var view = sharedCacheView(trip,actor);
+      if (planRoute) {
+        if (!view || !actor || !trip.ownerId || planRoute.ownerId !== trip.ownerId ||
+            planRoute.tripId !== String(trip.id) || trip.deleted || trip.deletedAt ||
+            trip.deleted_at || trip.deletePending) return null;
+        if (actor !== trip.ownerId) return hasUnsyncedChanges(trip) ? null :
+          ownerProjectionGuard.memberPicker(actor,trip,authGeneration,Date.now(),view,true,planRoute.schedule);
+        if (planRoute.schedule && Array.isArray(view.savedPlaces)) {
+          const separate = ownerProjectionGuard.separateVisits(trip);
+          const savedPlaces = view.savedPlaces.map(place => place && separate.has(place.id) ? place : null);
+          if (view === trip) return {...view,savedPlaces};
+          view.savedPlaces = savedPlaces;
+        }
+        if (view === trip) return view;
+        var current = currentSessionLease();
+        if (current?.actor !== actor || current.generation !== authGeneration ||
+            !(current.expiresAt > Date.now())) return null;
+        // The reduced projection omits child scope and retirement flags. Mask
+        // invalid positions without changing the editor's copy or array order.
+        for (var name of ['activities','savedPlaces']) {
+          if (!Array.isArray(view[name])) continue;
+          view[name] = view[name].map(function (item,index) {
+            var row = trip[name][index];
+            if (!row || row.deleted || row.deletedAt || row.deleted_at || row.deletePending ||
+                row.id != null && row.id !== '' && !valid(row.id) ||
+                Object.hasOwn(row,'ownerId') && (!valid(row.ownerId) || String(row.ownerId) !== actor) ||
+                Object.hasOwn(row,'tripId') && (!valid(row.tripId) || String(row.tripId) !== planRoute.tripId))
+              return null;
+            return item;
+          });
+        }
+        return view;
+      }
+      // A member's chat picker is a read-only consumer. Never narrow the
+      // editor's normal projection, storage or mutation base.
+      if (view && actor && trip.ownerId && actor !== trip.ownerId &&
+          placesRoute?.ownerId === trip.ownerId && placesRoute.tripId === String(trip.id)) {
+        if (hasUnsyncedChanges(trip) || trip.deleted || trip.deletedAt ||
+            trip.deleted_at || trip.deletePending) return null;
+        return ownerProjectionGuard.memberPicker(actor,trip,authGeneration,Date.now(),view);
+      }
+      // Only the selected owner's reduced Places read.
+      if (!placesRoute || !actor || !view || view === trip || actor !== trip.ownerId ||
+          placesRoute.ownerId !== actor || placesRoute.tripId !== String(trip.id) ||
+          !Array.isArray(view.savedPlaces)) return view;
+      var lease = currentSessionLease(), ids = new Set();
+      function valid(key) { return typeof key === 'string' ? !!key.trim() : Number.isSafeInteger(key); }
+      // Check the source before relying on scalars that omit identity and retirement.
+      // Withhold a mixed list as a whole so filtering cannot make a duplicate unique.
+      var complete = lease?.actor === actor && lease.generation === authGeneration &&
+        lease.expiresAt > Date.now() && !ownerProjectionGuard.held(actor,trip.id,authGeneration) &&
+        trip.savedPlaces.every(function (row) {
+          if (!row || !valid(row.id) || ids.has(String(row.id)) || row.deleted || row.deletedAt ||
+              row.deleted_at || row.deletePending ||
+              Object.hasOwn(row,'ownerId') && (!valid(row.ownerId) || String(row.ownerId) !== actor) ||
+              Object.hasOwn(row,'tripId') && (!valid(row.tripId) || String(row.tripId) !== placesRoute.tripId)) return false;
+          ids.add(String(row.id));
+          return true;
+        });
+      if (!complete) view.savedPlaces = [];
+      else for (var row of view.savedPlaces) {
+        delete row.image;
+        delete row.imageUrl;
+      }
+      return view;
+    }).filter(Boolean);
   }
   function pendingRecovery(row) {
     return row && (hasUnsyncedChanges(row) || row.syncConflict || row.deletePending);
@@ -1543,7 +1715,7 @@
   }
 
   function stripTransientSyncState(payload, preserveSynced) {
-    ['syncStatus', 'syncMutationId', 'syncConflict', 'syncSaveAck', 'syncSmartUndo', 'syncExpenseRecovery', 'deletePending', 'deleteMutationId'].forEach(function (key) {
+    ['syncStatus', 'syncMutationId', 'syncDispatch', 'syncConflict', 'syncSaveAck', 'syncSmartUndo', 'syncExpenseRecovery', 'deletePending', 'deleteMutationId'].forEach(function (key) {
       if (key === 'syncStatus' && preserveSynced === true && payload.syncStatus === 'synced') return;
       delete payload[key];
     });
@@ -1661,6 +1833,7 @@
   }
 
   function clearPendingHeads() {
+    activeSaves.clear();
     admittedHeads.clear();
     activityAppendAcks.clear();
     if (witnessChannel) witnessChannel.close();
@@ -1751,6 +1924,54 @@
     return {...current,...changes};
   }
 
+  // Only dates that the new range would remove need review. Do not turn an
+  // existing out-of-range record into a veto on an unrelated field edit.
+  function displacedHomeItems(trip, start, end) {
+    var issues = [];
+    if (!(start > trip.start || end < trip.end) || !(start <= end)) return issues;
+    function removed(date) {
+      return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+        date >= trip.start && date <= trip.end && (date < start || date > end);
+    }
+    function valid(value) {
+      return typeof value === 'string' ? !!value.trim() : Number.isSafeInteger(value);
+    }
+    function inScope(item) {
+      return item && !item.deleted && !item.deletedAt && !item.deleted_at && !item.deletePending &&
+        (!Object.hasOwn(item,'ownerId') || valid(item.ownerId) && String(item.ownerId) === String(trip.ownerId)) &&
+        (!Object.hasOwn(item,'tripId') || valid(item.tripId) && String(item.tripId) === String(trip.id));
+    }
+    for (var field of ['activities','expenses','savedPlaces','memories','transport','flights','hotels','lodging','accommodations','bookings','itinerary']) {
+      if (!Array.isArray(trip[field])) continue;
+      trip[field].forEach(function (item,index) {
+        if (!inScope(item)) return;
+        var date = [item.date,item.localDate,item.startDate,item.endDate].find(removed);
+        if (!date) return;
+        if (!valid(item.id)) {
+          issues.push({field:'itinerary',id:'',date:''});
+          return;
+        }
+        var name = field === 'expenses' ? item.category : item.title || item.name;
+        issues.push({field, index, date, id:item.id == null ? '' : String(item.id),
+          name:typeof name === 'string' ? name : ''});
+      });
+    }
+    for (var field of ['dayNotes','dayModes']) {
+      Object.keys(trip[field] || {}).forEach(function (date) {
+        if (removed(date) && trip[field][date]) issues.push({field,date,id:date});
+      });
+    }
+    return issues;
+  }
+
+  function reviewOwnedHomeDates(id, actor, generation, start, end) {
+    if (!actor || actor !== activeUserId() || generation !== authGeneration) return [];
+    var row = storedTrip(id,actor);
+    if (!row || row.ownerId !== actor || row.deletePending || isTripDeleted(row,actor) ||
+        sharedCacheView(row,actor) !== row) return [];
+    return displacedHomeItems(row,start,end);
+  }
+
   function homeEditDelta(baseline, changes) {
     var keys = Object.keys(changes);
     if (!keys.length || keys.some(key => key === 'isActive' ? typeof changes[key] !== 'boolean' :
@@ -1813,6 +2034,15 @@
     }
   }
 
+  function isAcknowledgedSmartMove(pending, active) {
+    var actor = activeUserId(), move = pending?.syncSmartUndo;
+    return Boolean(actor && pending?.ownerId === actor && active?.ownerId === actor &&
+      move?.operationId && pending.syncMutationId &&
+      move.operationId === active.syncSmartUndo?.operationId &&
+      move.appliedAt === pending.updatedAt && move.appliedAt === active.updatedAt &&
+      isAcknowledgedBackupWrite(active,pending,actor));
+  }
+
   function refreshAcknowledgedActivityAppend(baseline, itinerary) {
     if (!itinerary?.ordinaryAppend || typeof itinerary.stillCurrent !== 'function') return null;
     var {actor, owner, id, generation, lineage} = itinerary;
@@ -1861,6 +2091,8 @@
     var changed = false;
     var snapshot = await editTripFieldsUnderLock(scope.id,scope.owner,actor,generation,undefined,function (current) {
       var next = applyOwnedTripDelta(current,before,delta);
+      if (next && delta.days && displacedHomeItems(current,next.start,next.end).length)
+        throw cloudError('TRIP_DATE_RANGE_REVIEW');
       changed = Boolean(next);
       return next;
     },undefined,scope,!waitForAck);
@@ -1967,6 +2199,10 @@
             sharedCacheView(current, actor) !== current)
           throw cloudError('ITINERARY_AUTHORITY_UNAVAILABLE');
         if (itinerary.stillCurrent && !itinerary.stillCurrent(current)) throw authContextError();
+        // An edit in a second tab cannot build on the pre-ACK revision of a dispatched move.
+        if (itinerary.activities && current.syncMutationId && current.syncDispatch === 'attempted' &&
+            current.syncSmartUndo?.operationId && current.syncSmartUndo.appliedAt === current.updatedAt)
+          throw cloudError('SMART_MOVE_WAITING');
         if (current.cloudRevision !== itinerary.cloudRevision || current.cloudUpdatedAt !== itinerary.cloudUpdatedAt) {
           // A budget form can span its own acknowledgement. No other revision can advance it.
           if (!pendingBudget || current.syncMutationId || current.syncExpenseRecovery ||
@@ -1990,7 +2226,9 @@
       if (budgetWriteCurrent !== undefined && (typeof budgetWriteCurrent !== 'function' || budgetWriteCurrent() !== true)) {
         var retired = cloudError('BUDGET_QUOTE_RETIRED'); retired.localWriteOutcome = 'NOT_WRITTEN'; throw retired;
       }
-      var snapshot = prepareTripSave(cloneTrip(next), false, actor, generation, owner, undefined, itinerary?.smartTripMove);
+      var move = itinerary?.smartTripMove;
+      if (!move && itinerary?.activities) move = smartMoveAfterOtherNote(current,next);
+      var snapshot = prepareTripSave(cloneTrip(next), false, actor, generation, owner, undefined, move);
       if (itinerary?.refreshBudgetAfterAck)
         admittedHeads.get(tripIdentity(snapshot,actor)).budgetLineage = itinerary.lineage;
       if (itinerary?.ordinaryAppend)
@@ -2060,9 +2298,11 @@
     snapshot.ownerId = String(snapshot.ownerId || activeUserId() || '');
     snapshot.updatedAt = nextSaveTimestamp(snapshot);
     if (!reuseMutation) delete snapshot.syncSmartUndo;
-    if (smartTripMove) snapshot.syncSmartUndo = {...smartTripMove,appliedAt:snapshot.updatedAt};
     snapshot.syncStatus = 'pending';
+    snapshot.syncDispatch = 'queued';
     snapshot.syncMutationId = reuseMutation && snapshot.syncMutationId ? snapshot.syncMutationId : mutationId();
+    if (smartTripMove) snapshot.syncSmartUndo = {...smartTripMove,
+      operationId:smartTripMove.operationId || snapshot.syncMutationId,appliedAt:snapshot.updatedAt};
     if (!reuseMutation && snapshot.syncMutationId === trip.syncMutationId)
       throw localStorageFailure(null, 'MUTATION_ID_REUSED', 'NOT_WRITTEN');
     stampSyncGeneration(snapshot, snapshot.ownerId);
@@ -2074,13 +2314,26 @@
     else writeLocalTrip(snapshot, expectedActor, verifiedTripOwner || expectedActor);
     if (expectedActor && expectedGeneration === authGeneration) {
       rememberPending(snapshot, expectedActor, expectedGeneration);
+      // A non-financial edit can be first in line while the owner has a
+      // pending receipt. Reprove the new revision before waking that worker.
+      if (snapshot.ownerId === expectedActor && Array.isArray(snapshot.expenses) &&
+          snapshot.expenses.some(row => row?.receiptPending && row.receiptLocalKey) &&
+          sharedCacheView(snapshot,expectedActor) === snapshot) {
+        var lease = currentSessionLease();
+        var witness = admittedHeads.get(tripIdentity(snapshot,expectedActor));
+        if (lease?.actor === expectedActor && lease.generation === expectedGeneration &&
+            witness?.identity === pendingIdentity(snapshot,expectedActor)) {
+          witness.budgetLineage = lease.lineage;
+          witness.verifyExpenses = true;
+        }
+      }
     }
     if (expectedActor !== undefined) assertActiveUser(expectedActor, expectedGeneration);
     window.dispatchEvent(new CustomEvent('travelmate:trip-sync-state', { detail: { id: snapshot.id, status: 'pending', timestamp: snapshot.updatedAt } }));
     return snapshot;
   }
 
-  function updateLocalSyncState(snapshot, status, cloudTimestamp, expectedUserId, cloudRevision, saveAck) {
+  function updateLocalSyncState(snapshot, status, cloudTimestamp, expectedUserId, cloudRevision, saveAck, offline) {
     if (expectedUserId && activeUserId() !== String(expectedUserId)) return;
     if (isStaleSyncSnapshot(snapshot, expectedUserId)) return;
     var current = storedTrip(snapshot.id, String(snapshot.ownerId || expectedUserId || ''));
@@ -2090,6 +2343,8 @@
     if (saveAck && saveAck.submittedPayload !== canonicalSavePayload(tripForCloud(current))) return false;
     if (snapshot.ownerId) current.ownerId = snapshot.ownerId;
     current.syncStatus = status;
+    if (offline && current.syncDispatch === 'queued') current.syncDispatch = 'offline';
+    if (status === 'synced') delete current.syncDispatch;
     var serverRevision = Number(cloudRevision || 0);
     if (status === 'conflict') {
       current.syncConflict = {
@@ -2120,14 +2375,44 @@
     return true;
   }
 
+  // Carry only the original local operation through an unrelated note edit.
+  // A change to the moved activity retires it even if later edits restore the same values.
+  function smartMoveAfterOtherNote(current, next) {
+    var receipt = current.syncSmartUndo;
+    if (!receipt?.operationId || receipt.appliedAt !== current.updatedAt ||
+        !Array.isArray(current.activities) || !Array.isArray(next.activities) ||
+        current.activities.length !== next.activities.length) return;
+    var changed = false;
+    for (var i = 0; i < current.activities.length; i++) {
+      var before = current.activities[i], after = next.activities[i];
+      if (canonicalSavePayload(before) === canonicalSavePayload(after)) continue;
+      if (!before || !after || String(before.id) === receipt.activityId ||
+          canonicalSavePayload({...before,notes:after.notes}) !== canonicalSavePayload(after)) return;
+      changed = true;
+    }
+    if (changed && canonicalSavePayload({...current,activities:next.activities}) === canonicalSavePayload(next))
+      return receipt;
+  }
+
   function retainSmartUndo(local, incoming, actor) {
     var receipt = local?.syncSmartUndo;
     // An equal cloud head can replace the projection during normal refresh.
-    if (receipt && actor && local.ownerId === actor && incoming.ownerId === actor &&
+    if (receipt?.operationId && actor && local.ownerId === actor && incoming.ownerId === actor &&
         local.id === incoming.id && local.cloudRevision === incoming.cloudRevision &&
         local.cloudUpdatedAt === incoming.cloudUpdatedAt &&
-        receipt.appliedAt === local.updatedAt && receipt.appliedAt === incoming.updatedAt)
-      return {...incoming,syncSmartUndo:receipt};
+        receipt.appliedAt === local.updatedAt && receipt.appliedAt === incoming.updatedAt &&
+        canonicalSavePayload(local.activities) === canonicalSavePayload(incoming.activities) &&
+        canonicalSavePayload(local.savedPlaces) === canonicalSavePayload(incoming.savedPlaces)) {
+      var kept = {...incoming,syncSmartUndo:receipt};
+      var ack = local.syncSaveAck;
+      // A waiting editor still needs the local ACK. Verify both full payloads
+      // against its original revision and mutation before carrying it forward.
+      if (ack && incoming.syncStatus === 'synced' && !incoming.syncMutationId &&
+          isAcknowledgedBackupWrite(local, {...incoming,syncMutationId:ack.mutationId,
+            cloudRevision:ack.baseRevision,cloudUpdatedAt:ack.baseUpdatedAt}, actor))
+        kept.syncSaveAck = ack;
+      return kept;
+    }
     return incoming;
   }
 
@@ -2160,7 +2445,11 @@
       var row = storedTrip(id,actor);
       if (!row || row.cloudRevision !== revision) return 'unavailable';
       if (sharedCacheView(row,actor) === row) return 'available';
-      var pending = budgetAckReads.get(tripIdentity(row,actor));
+      var key = tripIdentity(row,actor);
+      if (publishingBudget?.key === key && publishingBudget.generation === authGeneration &&
+          publishingBudget.lineage === currentSessionLease()?.lineage &&
+          publishingBudget.revision === revision && row.syncStatus === 'synced') return 'verifying';
+      var pending = budgetAckReads.get(key);
       return pending?.cloudRevision === revision && pending?.current() ? 'verifying' : 'unavailable';
     } catch (_) { return 'unavailable'; }
   }
@@ -2206,7 +2495,7 @@
     }
   }
 
-  function submitRecoveredExpense(trip,actor,generation,client,submit) {
+  function submitRecoveredExpense(trip,actor,generation,client,submit,onlyUnsent) {
     return withProjectionLock(actor,generation,async function () {
       var lease=currentSessionLease(), id=String(trip.id);
       function currentLease(){
@@ -2222,7 +2511,11 @@
       if (!financial || rows.length!==1 || !currentLease() || ownerProjectionGuard.held(actor,id,generation)) throw cloudError('BUDGET_ACCESS_FORBIDDEN');
       var active=readLegacyConflictCopy(STORAGE_KEY,id,actor).trip;
       var backup=readLegacyConflictCopy(USER_STORAGE_PREFIX+actor,id,actor).trip;
-      if (active.syncExpenseRecovery!==true || active.syncMutationId!==trip.syncMutationId ||
+      // The authority read may have outlived the pending state. Cloud bytes
+      // intentionally exclude conflict and deletion flags, so recheck the ticket.
+      pendingRetrySnapshot(trip,actor);
+      if (active.syncConflict || active.deletedAt || active.deleted_at || active.deletePending ||
+          active.syncExpenseRecovery!==true || active.syncMutationId!==trip.syncMutationId ||
           canonicalSavePayload(tripForCloud(active))!==canonicalSavePayload(tripForCloud(trip)) ||
           canonicalSavePayload(active)!==canonicalSavePayload(backup))
         throw cloudError('TRIP_RETRY_SUPERSEDED');
@@ -2234,11 +2527,27 @@
       if (!witness || !currentLease()) throw authContextError();
       witness.budgetLineage=lease.lineage;
       witness.verifyExpenses=true;
+      // Only the verified recovery lock may advance both selected copies.
+      // A lost reply must not make this already-dispatched mutation eligible again.
+      if (onlyUnsent && !unsentTrip(active)) throw cloudError('TRIP_RETRY_SUPERSEDED');
+      if (window.navigator?.onLine === false) throw cloudError('OFFLINE');
+      active.syncDispatch='attempted';
+      active.syncStatus='pending';
+      writeLocalTrip(active,actor,actor);
+      if (!currentLease() || ownerProjectionGuard.held(actor,id,generation) ||
+          canonicalSavePayload(readLegacyConflictCopy(STORAGE_KEY,id,actor).trip)!==canonicalSavePayload(active) ||
+          canonicalSavePayload(readLegacyConflictCopy(USER_STORAGE_PREFIX+actor,id,actor).trip)!==canonicalSavePayload(active))
+        throw cloudError('TRIP_RETRY_SUPERSEDED');
       return submit();
     });
   }
 
-  async function performTripSave(trip, expectedUserId, generation, retryTicket) {
+  function unsentTrip(row) {
+    return row.syncStatus === 'pending' && row.syncDispatch === 'queued' ||
+      row.syncStatus === 'failed' && row.syncDispatch === 'offline';
+  }
+
+  async function performTripSave(trip, expectedUserId, generation, retryTicket, onlyUnsent) {
     if (generation !== authGeneration) throw authContextError();
     if (expectedUserId) assertActiveUser(expectedUserId, generation);
     var client = await getClient();
@@ -2250,17 +2559,23 @@
       return { saved: false, reason: 'SIGNED_OUT' };
     }
     await verifyTripWriter(expectedUserId, String(trip.ownerId || expectedUserId), trip.id, generation);
-    if (retryTicket) {
-      await withProjectionLock(expectedUserId, generation, function () {
+    if (expectedUserId && trip.syncMutationId) {
+      var admitted = await withProjectionLock(expectedUserId, generation, function () {
         var pending = pendingRetrySnapshot(trip, expectedUserId);
         if (JSON.stringify(tripForCloud(pending)) !== JSON.stringify(tripForCloud(trip)))
           throw cloudError('TRIP_RETRY_SUPERSEDED');
-        // The retry indicator never changes the immutable transport payload.
-        if (pending.syncStatus !== 'pending' && pending.syncExpenseRecovery!==true) {
+        if (onlyUnsent && !unsentTrip(pending)) return false;
+        if (window.navigator?.onLine === false) throw cloudError('OFFLINE');
+        // Retain the uncertainty across a reload, without changing the RPC bytes.
+        // The dedicated expense recovery flow owns its immutable copy and lock.
+        if (pending.syncExpenseRecovery !== true) {
           pending.syncStatus = 'pending';
+          pending.syncDispatch = 'attempted';
           writeLocalTrip(pending, expectedUserId, pending.ownerId);
         }
+        return true;
       });
+      if (!admitted) return {saved:false, reason:'TRIP_RETRY_SUPERSEDED'};
     }
     assertWriteActor(expectedUserId, generation);
     var timestamp = trip.updatedAt || new Date().toISOString();
@@ -2287,7 +2602,7 @@
         }));
       }
       result = (trip.syncExpenseRecovery===true || findLocalTrip(trip.id,trip.ownerId)?.syncExpenseRecovery===true) ?
-        await submitRecoveredExpense(trip,expectedUserId,generation,client,submit) : await submit();
+        await submitRecoveredExpense(trip,expectedUserId,generation,client,submit,onlyUnsent) : await submit();
       if (result.error) {
         if (isMissingRpc(result.error, 'wp_a_save_trip')) throw cloudError('TRIP_SYNC_RPC_UNAVAILABLE', result.error);
         throw result.error;
@@ -2321,21 +2636,29 @@
         revision: response.result_revision, timestamp: response.result_updated_at, submittedPayload: submittedPayload };
     }
     timestamp = response.result_updated_at || timestamp;
-    var budgetRead = null;
     var saved = await withProjectionLock(expectedUserId, generation, function () {
       var key = tripIdentity(trip,expectedUserId);
       var admitted = admittedHeads.get(key);
-      if (!updateLocalSyncState(trip, 'synced', timestamp, expectedUserId, response.result_revision, saveAck))
-        return { saved: false, reason: 'TRIP_RETRY_SUPERSEDED', acknowledgedMutationId: trip.syncMutationId };
       var detail = { id: trip.id, ownerId: trip.ownerId, mutationId: trip.syncMutationId,
         timestamp: timestamp, revision: response.result_revision };
+      var matches = admitted && admitted.identity === pendingIdentity(trip,expectedUserId) &&
+        detail.ownerId === expectedUserId && typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp));
+      var lineage = matches && currentSessionLease()?.lineage;
+      var verify = lineage && lineage === admitted.budgetLineage;
+      // Publishing dispatches synchronous cache events before the new read
+      // starts. Announce verification during this handoff, never availability.
+      if (verify) publishingBudget = {key, generation, lineage, revision:detail.revision};
+      try {
+        if (!updateLocalSyncState(trip, 'synced', timestamp, expectedUserId, response.result_revision, saveAck))
+          return { saved: false, reason: 'TRIP_RETRY_SUPERSEDED', acknowledgedMutationId: trip.syncMutationId };
+      } finally { publishingBudget = null; }
       activityAppendAcks.delete(key);
-      if (admitted && admitted.identity === pendingIdentity(trip,expectedUserId) && detail.ownerId === expectedUserId &&
-          typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp))) {
-        var lineage = currentSessionLease()?.lineage;
-        if (lineage && lineage === admitted.budgetLineage)
-          budgetRead = {lineage,detail,verifyExpenses:admitted.verifyExpenses};
-        if (lineage && lineage === admitted.activityAppendLineage)
+      if (lineage && lineage === currentSessionLease()?.lineage) {
+        if (verify) {
+          void refreshBudgetAfterAck(trip,expectedUserId,generation,lineage,detail,admitted.verifyExpenses);
+          window.dispatchEvent(new CustomEvent('travelmate:trip-finance-authority-changed'));
+        }
+        if (lineage === admitted.activityAppendLineage)
           activityAppendAcks.set(key,{...detail,generation,lineage,bytes:canonicalSavePayload(tripForCloud({
             ...trip,cloudRevision:detail.revision,cloudUpdatedAt:timestamp
           }))});
@@ -2343,22 +2666,25 @@
       window.dispatchEvent(new CustomEvent('travelmate:trip-synced', { detail: detail }));
       return { saved: true, timestamp: timestamp, revision: response.result_revision };
     });
-    if (budgetRead) {
-      void refreshBudgetAfterAck(trip,expectedUserId,generation,budgetRead.lineage,budgetRead.detail,budgetRead.verifyExpenses);
-      window.dispatchEvent(new CustomEvent('travelmate:trip-finance-authority-changed'));
-    }
     return saved;
   }
 
-  function enqueueTripSave(snapshot, expectedUserId, retryTicket) {
+  function enqueueTripSave(snapshot, expectedUserId, retryTicket, requireCurrentMutation, onlyUnsent) {
     var generation = authGeneration;
     var id = tripIdentity(snapshot, expectedUserId);
     if (isTripDeleted(snapshot, expectedUserId)) return Promise.resolve({ saved: false, reason: 'DELETED' });
+    var key = JSON.stringify([generation, currentSyncGeneration(snapshot, expectedUserId), pendingIdentity(snapshot, expectedUserId)]);
+    if (activeSaves.has(key)) return activeSaves.get(key);
     var previous = saveChains.get(id) || Promise.resolve();
-    var current = previous.catch(function () {}).then(function () { return performTripSave(snapshot, expectedUserId, generation, retryTicket); });
-    saveChains.set(id, current);
-    current.then(function () { if (saveChains.get(id) === current) saveChains.delete(id); }, function () { if (saveChains.get(id) === current) saveChains.delete(id); });
-    return current.catch(async function (error) {
+    var current = previous.catch(function () {}).then(function () {
+      // A readback can acknowledge this exact mutation while its timer waits in the queue.
+      if (requireCurrentMutation) {
+        assertActiveUser(expectedUserId, generation);
+        if (localTripFor(snapshot)?.syncMutationId !== snapshot.syncMutationId)
+          return { saved: false, reason: 'TRIP_RETRY_SUPERSEDED' };
+      }
+      return performTripSave(snapshot, expectedUserId, generation, retryTicket, onlyUnsent);
+    }).catch(async function (error) {
       if (generation !== authGeneration) throw authContextError();
       if (isStaleSyncSnapshot(snapshot, expectedUserId)) return { saved: false, reason: 'STALE_AFTER_CONFLICT_RESOLUTION' };
       if (error && (error.code === 'TRIP_RETRY_SUPERSEDED' ||
@@ -2385,13 +2711,31 @@
       var status = error && (error.code === 'TRIP_CONFLICT' || error.code === 'TRIP_DELETED' || error.code === 'REBASE_REQUIRED') ? 'conflict'
         : error && (error.code === 'TRIP_WRITE_TIMEOUT' || error.code === 'TRIP_WRITE_UNCONFIRMED') ? 'unknown' : 'failed';
       await withProjectionLock(expectedUserId, generation, function () {
-        updateLocalSyncState(snapshot, status, error && error.cloud && error.cloud.result_updated_at, expectedUserId, error && error.cloud && error.cloud.result_revision);
+        updateLocalSyncState(snapshot, status, error && error.cloud && error.cloud.result_updated_at,
+          expectedUserId, error && error.cloud && error.cloud.result_revision, null,
+          error?.code === 'OFFLINE');
       });
       throw error;
     });
+    saveChains.set(id, current);
+    activeSaves.set(key, current);
+    function finished() {
+      if (saveChains.get(id) === current) saveChains.delete(id);
+      if (activeSaves.get(key) === current) activeSaves.delete(key);
+    }
+    current.then(finished, finished);
+    return current;
   }
 
-  async function saveTrip(trip, expectedUserId, reuseMutation) {
+  // These APIs replace the whole document. A display projection with omitted
+  // private fields is not a request to delete the owner's stored data.
+  function assertCompleteReplacement(current, draft, actor) {
+    if (!current || current.ownerId !== actor) return;
+    if (Object.keys(current).some(key => /^(budget|expense|receipt)|^(currencyFee|secondaryCurrency)$/.test(key) &&
+        !Object.hasOwn(draft, key))) throw cloudError('REBASE_REQUIRED');
+  }
+
+  async function saveTrip(trip, expectedUserId, reuseMutation, onlyUnsent) {
     var draft = cloneTrip(trip);
     var actor = String(expectedUserId || activeUserId() || '');
     var generation = authGeneration;
@@ -2422,6 +2766,7 @@
           current.syncMutationId && current.syncMutationId !== draft.syncMutationId))
         throw cloudError('REBASE_REQUIRED');
       await guardPendingHead(current, actor, generation);
+      assertCompleteReplacement(current, draft, actor);
       if (financialFieldsChanged(current,draft)) await assertFinancialMutation(actor,owner,draft.id,generation,true);
       assertWriteActor(actor, generation);
       if (JSON.stringify(current) !== JSON.stringify(storedTrip(draft.id, owner))) throw cloudError('REBASE_REQUIRED');
@@ -2429,10 +2774,10 @@
     });
     assertWriteActor(actor, generation);
     if (!snapshot) return { saved: false, reason: 'DELETED' };
-    return enqueueTripSave(snapshot, actor, retry);
+    return enqueueTripSave(snapshot, actor, retry, false, onlyUnsent && retry);
   }
 
-  function deleteHead(actor, id, requireBackup) {
+  function pairedOwnerHead(actor, id, requireBackup) {
     var local = storedTrip(id, actor);
     var backup = readTripListStrict(USER_STORAGE_PREFIX + actor).filter(row =>
       row.ownerId === actor && String(row.id) === String(id));
@@ -2455,7 +2800,7 @@
     }
     function checkDeleteIntent() {
       checkAuthority();
-      if (canonicalSavePayload(deleteHead(expectedUserId, trip.id, true)) !== canonicalSavePayload(trip))
+      if (canonicalSavePayload(pairedOwnerHead(expectedUserId, trip.id, true)) !== canonicalSavePayload(trip))
         throw cloudError('REBASE_REQUIRED');
     }
     // A different tab may be preparing a write. Never hold this lock over an RPC.
@@ -2465,7 +2810,7 @@
       // durable intent, completion and reconciliation belong to that mutation.
       if (admissionCurrent && !admissionCurrent()) throw cloudError('TRIP_OWNER_CHANGED');
       if (deletedTripIds.has(deletionKey)) throw cloudError('TRIP_DELETE_PENDING');
-      var local = deleteHead(expectedUserId, trip.id, false);
+      var local = pairedOwnerHead(expectedUserId, trip.id, false);
       if (tripRevision(local) !== tripRevision(trip) || local.cloudUpdatedAt !== trip.cloudUpdatedAt ||
           local.syncMutationId !== trip.syncMutationId || local.deleteMutationId !== trip.deleteMutationId)
         throw cloudError('REBASE_REQUIRED');
@@ -2592,12 +2937,25 @@
       throw authContextError();
     return withProjectionLock(actor, generation, async function () {
       var observed = storedTrip(draft.id, owner);
+      // An older client can start without a backup. Once present, neither
+      // its disappearance nor a competing revision may be overwritten.
+      var requireBackup = owner === actor && (Boolean(binding.verifyExpenseReceipt) ||
+        readTripListStrict(USER_STORAGE_PREFIX + actor).some(row =>
+          row?.ownerId === actor && String(row.id) === String(draft.id)));
       if (observed && JSON.stringify(observed.expenses || []) !== JSON.stringify(draft.expenses)) {
         await guardPendingHead(observed, actor, generation);
       }
       await assertFinancialMutation(actor, owner, draft.id, generation, true);
       assertWriteActor(actor, generation);
-      if (owner !== actor && !binding.isCurrent()) throw authContextError();
+      // Authorization can yield to storage or account changes. Verify the
+      // exact staged receipt inside this lock before publishing either copy.
+      if (actor === owner && binding.verifyExpenseReceipt) {
+        await binding.verifyExpenseReceipt();
+        assertWriteActor(actor, generation);
+      }
+      // This also covers plain expenses and explicit draft-file removal.
+      if (owner === actor) pairedOwnerHead(actor, draft.id, requireBackup);
+      else if (!binding.isCurrent()) throw authContextError();
       if (JSON.stringify(observed) !== JSON.stringify(storedTrip(draft.id, owner))) throw cloudError('REBASE_REQUIRED');
       return commitExpensesUnderLock(draft, before, {userId:actor,generation:generation}, owner);
     });
@@ -2628,8 +2986,19 @@
     } else {
       if (currentExpenses !== JSON.stringify(baseline.expenses || []))
         throw cloudError('RECEIPT_EXPENSE_CHANGED');
+      // Journal protection yielded before this lock. Do not displace a trip
+      // writer that now owns the revision, even when expenses are unchanged.
+      if (owner === actor && current.syncStatus !== 'synced' && current.expenses?.some(function (prior) {
+        return prior?.receiptPending && prior.receiptLocalKey && trip.expenses.some(function (row) {
+          return row?.id === prior.id && (
+            !row.receiptPending && !row.receiptLocalKey && row.receiptPath ||
+            current.syncDispatch === 'attempted' && row.receiptLocalKey && row.receiptLocalKey !== prior.receiptLocalKey
+          );
+        });
+      })) throw cloudError('RECEIPT_WAIT_FOR_TRIP');
       // Commit both the expense and its recoverable sync state in the first write.
-      snapshot = prepareTripSave(Object.assign({}, current, { expenses: trip.expenses }), false, actor, binding.generation, owner);
+      snapshot = prepareTripSave(Object.assign({}, current, { expenses: trip.expenses }), false, actor, binding.generation, owner,
+        function (change) { writeLocalTrip(change, actor, owner, false, binding.generation); });
       var lease = currentSessionLease();
       var admitted = admittedHeads.get(tripIdentity(snapshot,actor));
       if (owner === actor && lease?.actor === actor && lease.generation === binding.generation &&
@@ -2665,6 +3034,7 @@
           String(current.syncMutationId || '') !== String(draft.syncMutationId || ''))) throw cloudError('REBASE_REQUIRED');
       var exactRetry = current?.syncMutationId && JSON.stringify(current) === JSON.stringify(draft);
       if (!exactRetry) await guardPendingHead(current, actor, generation);
+      assertCompleteReplacement(current, draft, actor);
       if (financialFieldsChanged(current,draft)) await assertFinancialMutation(actor,owner,draft.id,generation,true);
       assertWriteActor(actor, generation);
       if (JSON.stringify(current) !== JSON.stringify(storedTrip(draft.id, owner))) throw cloudError('REBASE_REQUIRED');
@@ -2692,14 +3062,42 @@
       saveTimers.delete(id);
       if (generation !== authGeneration || activeUserId() !== expectedUserId) return;
       if (requireCurrentMutation && localTripFor(snapshot)?.syncMutationId !== snapshot.syncMutationId) return;
-      enqueueTripSave(snapshot, expectedUserId).catch(function (error) {
+      enqueueTripSave(snapshot, expectedUserId, false, requireCurrentMutation,
+        requireCurrentMutation && snapshot.syncStatus === 'pending').catch(function (error) {
         console.error('TravelMate cloud save failed', error);
         window.dispatchEvent(new CustomEvent('travelmate:sync-error', { detail: error }));
       });
     }, typeof delay === 'number' ? delay : 650));
   }
 
-  async function getTrip(id, expectedOwnerId) {
+  function creationNeedsReview(row, actor) {
+    // The local append may have taken effect before its journal confirmation.
+    // Only the original wizard may initiate the first write until it settles.
+    if (!row || !actor || row.ownerId !== actor || row.cloudRevision || row.cloudUpdatedAt ||
+        row.syncMutationId || authV2Enabled) return false;
+    try {
+      var raw = localStorage.getItem('travelmate-creation-journal:v1:' + encodeURIComponent(actor));
+      if (raw == null) return false;
+      var journal = JSON.parse(raw);
+      if (journal.ownerId !== actor || journal.version !== 1 || !Array.isArray(journal.records)) return true;
+      var matches = journal.records.filter(r => r.tripId === row.id || r.attemptId === row.id);
+      if (!matches.length) return false;
+      var record = matches[0];
+      return matches.length !== 1 || record.tripId !== record.attemptId ||
+        record.local !== 'CONFIRMED' || record.remote !== 'NONE' ||
+        record.disposition !== 'ACKNOWLEDGED' || journal.activeAttemptId === row.id;
+    } catch (_) { return true; }
+  }
+
+  // A refresh can flush an unsent edit. An ambiguous attempt, a refusal or
+  // an edit newer than the opening screen needs its own recovery decision.
+  function canRefreshTrip(row, opening) {
+    if (row.syncConflict || row.syncStatus === 'conflict') return false;
+    if (opening && opening.mutation !== row.syncMutationId) return false;
+    return !hasUnsyncedChanges(row) || unsentTrip(row);
+  }
+
+  async function getTrip(id, expectedOwnerId, opening) {
     var session = await getSession();
     var generation = authGeneration;
     if (!session?.user?.id) return expectedOwnerId ? null : findLocalTrip(id, '');
@@ -2752,6 +3150,7 @@
     var local = findLocalTrip(id, ownerId);
     var cloud = rows[0];
     if (local?.deletePending || local?.deletedAt) return null;
+    if (creationNeedsReview(local, requestUserId)) return local;
     if (cloud && ownerId === requestUserId && ownerProjectionGuard.held(requestUserId,id,generation)) {
       // Never retry or overwrite a financial draft on the strength of a redacted read.
       // Leave both stored copies untouched. The presentation receives only the safe row.
@@ -2764,7 +3163,8 @@
         return null;
       }
       if (local) {
-        try { await saveTrip(local, requestUserId, true); }
+        if (!canRefreshTrip(local, opening)) return local;
+        try { await saveTrip(local, requestUserId, true, true); }
         catch (error) { if (acceptRemoteDeletion(local, error, requestUserId)) return null; throw error; }
       }
       if (isTripDeleted(id, ownerId)) return null;
@@ -2772,6 +3172,7 @@
     }
     if (isTripDeleted(cloud, requestUserId)) return null;
     if (!local || shouldUseCloudTrip(local, cloud)) {
+      cloud = retainSmartUndo(local,cloud,requestUserId);
       upsertLocalTrip(cloud);
       return cloud;
     }
@@ -2791,7 +3192,8 @@
     if (localConflict) return local;
     if (localNeedsSave) {
       var ack;
-      try { ack = await saveTrip(local, requestUserId, true); }
+      if (!canRefreshTrip(local, opening)) return local;
+      try { ack = await saveTrip(local, requestUserId, true, true); }
       catch (error) {
         assertReadbackContext();
         if (acceptRemoteDeletion(local, error, requestUserId)) return null;
@@ -3898,7 +4300,7 @@
     });
   }
 
-  async function performLocalTripSync(session, syncUserId) {
+  async function performLocalTripSync(session, syncUserId, automatic) {
     var generation = authGeneration;
     assertActiveUser(syncUserId, generation);
     await assertMfaReadyForPersonalData();
@@ -3955,13 +4357,15 @@
       var identity = tripIdentity(local, syncUserId);
       var cloud = cloudById.get(identity);
       cloudById.delete(identity);
+      if (creationNeedsReview(local, syncUserId)) return local;
       if (!cloud) {
         if (local.ownerId && String(local.ownerId) !== syncUserId) {
           retainPendingCopies(syncUserId,local);
           removeLocalTrip(local.id, local.ownerId);
           return null;
         }
-        try { await saveTrip(local, syncUserId, true); }
+        if (automatic && !canRefreshTrip(local)) return localTripFor(local) || local;
+        try { await saveTrip(local, syncUserId, true, automatic); }
         catch (error) { if (acceptRemoteDeletion(local, error, syncUserId)) return null; throw error; }
         assertActiveUser(syncUserId, generation);
         if (isTripDeleted(local)) return null;
@@ -3989,7 +4393,8 @@
       }
       if (localConflict) return local;
       if (localNeedsSave) {
-        try { await saveTrip(local, syncUserId, true); }
+        if (automatic && !canRefreshTrip(local)) return localTripFor(local) || local;
+        try { await saveTrip(local, syncUserId, true, automatic); }
         catch (error) {
           if (acceptRemoteDeletion(local, error, syncUserId)) return null;
           if (error && error.code === 'TRIP_CONFLICT') return localTripFor(local) || local;
@@ -4024,10 +4429,11 @@
     var nextBackup = mergeActiveTripsWithBackup(merged, backup, syncUserId);
     assertActiveUser(syncUserId, generation);
     commitLocalCopies(merged, nextBackup, syncUserId);
-    return merged;
+    // Report the unresolved result without manufacturing a mutation on disk.
+    return merged.map(row => creationNeedsReview(row, syncUserId) ? {...row,syncStatus:'unknown'} : row);
   }
 
-  function syncLocalTrips() {
+  function syncLocalTrips(automatic = true) {
     var requestedUserId = activeUserId();
     var requestedGeneration = authGeneration;
     var syncKey = requestedUserId || '__session__';
@@ -4040,7 +4446,7 @@
       var existing = fullSyncPromises.get(syncUserId);
       if (existing && existing !== syncPromise) return existing;
       fullSyncPromises.set(syncUserId, syncPromise);
-      return performLocalTripSync(session, syncUserId);
+      return performLocalTripSync(session, syncUserId, automatic);
     });
     fullSyncPromises.set(syncKey, syncPromise);
     syncPromise.then(function () {
@@ -4055,7 +4461,7 @@
 
   function retryPendingTrips() {
     if (!getLocalTrips().some(isPendingSync)) return Promise.resolve([]);
-    return syncWithRecoveryNotice();
+    return syncWithRecoveryNotice(syncLocalTrips());
   }
 
   var recoveryNotices = new WeakMap();
@@ -4063,16 +4469,15 @@
     return trip && (trip.syncStatus === 'pending' || trip.syncStatus === 'failed' || trip.syncStatus === 'unknown');
   }
 
-  function syncWithRecoveryNotice() {
+  function syncWithRecoveryNotice(pending) {
     var actor = activeUserId();
     var generation = authGeneration;
-    var pending = syncLocalTrips();
     if (recoveryNotices.has(pending)) return recoveryNotices.get(pending);
     function current() {
       return !!actor && actor === activeUserId() && generation === authGeneration && navigator.onLine !== false;
     }
     var notice = pending.then(function (trips) {
-      if (current() && !getLocalTrips().some(isPendingSync))
+      if (current() && !getLocalTrips().some(row => hasUnsyncedChanges(row) || creationNeedsReview(row, actor)))
         window.dispatchEvent(new CustomEvent('travelmate:sync-restored', { detail: { trips: visibleTrips(trips) } }));
       return trips;
     }, function (error) {
@@ -4641,7 +5046,7 @@
   }
 
   window.addEventListener('online', function () {
-    syncWithRecoveryNotice().catch(function () {});
+    syncWithRecoveryNotice(syncLocalTrips()).catch(function () {});
   });
 
   window.TravelMateCloud = {
@@ -4651,6 +5056,14 @@
     currentSessionLease: currentSessionLease,
     smartTripUndoProof: smartTripUndoProof,
     budgetProjectionState: budgetProjectionState,
+    // Completion signal only. Never start a read, return rows, or replace
+    // the normal authority check. A held trip cannot extend a pending view.
+    pendingBudgetRefresh: function (id, actor, generation) {
+      if (!actor || actor!==activeUserId() || generation!==authGeneration ||
+          ownerProjectionGuard.held(actor,id,generation)) return null;
+      var pending=fullSyncPromises.get(actor);
+      return pending ? pending.then(function(){},function(){}) : null;
+    },
     onSessionLeaseChange: function (observer) {
       leaseObservers.add(observer);
       return function () { leaseObservers.delete(observer); };
@@ -4666,7 +5079,7 @@
     assertSharedBudgetAuthority: assertSharedBudgetAuthority,
     financialFieldsChanged: financialFieldsChanged,
     assertFinancialMutation: assertFinancialMutation,
-    getLocalTrips: () => visibleTrips(getLocalTrips()),
+    getLocalTrips: options => visibleTrips(getLocalTrips(),options?.placesRoute,options?.planRoute),
     getLocalTripsStrict: () => visibleTrips(getLocalTripsStrict()),
     getCachedTrips: getCachedTrips,
     cacheChangeType: function (key) {
@@ -4679,7 +5092,7 @@
     upsertLocalTrip: projectLocalTrip,
     upsertLocalTripWithOutcome: upsertLocalTripWithOutcome,
     removeLocalTrip: removeLocalTrip,
-    getTrip: async (id,owner) => sharedCacheView(await getTrip(id,owner),activeUserId()),
+    getTrip: async (id,owner,opening) => sharedCacheView(await getTrip(id,owner,opening),activeUserId()),
     acceptTripInvite: acceptTripInvite,
     createTripInvite: createTripInvite,
     listTripMembers: listTripMembers,
@@ -4698,14 +5111,17 @@
     admitQueuedTrip: admitQueuedTrip,
     editTripFields: editTripFields,
     editOwnedHomeFields: editOwnedHomeFields,
+    reviewOwnedHomeDates: reviewOwnedHomeDates,
     refreshOwnedItineraryProjection: refreshOwnedItineraryProjection,
+    isAcknowledgedSmartMove: isAcknowledgedSmartMove,
     refreshAcknowledgedActivityAppend: refreshAcknowledgedActivityAppend,
     appendOwnedMateAnswer: appendOwnedMateAnswer,
     editOwnedBudgetSettings: editOwnedBudgetSettings,
     editOwnedSavedPlaceTime: editOwnedSavedPlaceTime,
     commitOwnedExpenses: commitOwnedExpenses,
     commitSharedExpenses: commitSharedExpenses,
-    syncLocalTrips: async () => visibleTrips(await syncLocalTrips()),
+    // Public callers can deliberately retry. Background listeners default to reconciliation only.
+    syncLocalTrips: async options => visibleTrips(await syncLocalTrips(options?.automatic === true)),
     resolveTripConflict: async function (id,owner,strategy) {
       var result = await resolveTripConflict(id,owner,strategy);
       return result?.trip ? {...result,trip:sharedCacheView(result.trip,activeUserId())} : result;

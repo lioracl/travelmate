@@ -10,19 +10,140 @@
   function receiptCleanupKey(userId) {
     return sharedJournal ? 'travelmate-receipt-cleanup-v2:' + encodeURIComponent(userId) : legacyJournalKey(userId);
   }
+  // The v2 queue is shared by all trips of one actor. Validate the entire
+  // queue before appending or replaying anything, including other trips.
+  function verifiedJournal(items, actor) {
+    var keys = new Set(), uploads = new Set(), successors = new Map();
+    function reference(value) { return typeof value === 'string' && !!value.trim() && value.trim() === value; }
+    function fields(record, names) {
+      return record && typeof record === 'object' && !Array.isArray(record) &&
+        Object.keys(record).every(function (key) { return names.includes(key); });
+    }
+    function valid(item) {
+      if (!fields(item, ['userId','ownerId','tripId','expenseId','retireAfterRevision','path','localKey',
+          'uploadForLocalKey','pendingSave','persistenceUncertain','retirement','firstSaveDigest']) ||
+          item.userId !== actor || !reference(item.ownerId) || !reference(item.tripId) ||
+          !reference(item.expenseId) || !/^[a-z0-9_-]{1,128}$/i.test(item.expenseId) ||
+          !Number.isSafeInteger(item.retireAfterRevision) || item.retireAfterRevision < 0 ||
+          typeof item.path !== 'string' || typeof item.localKey !== 'string' || !!item.path === !!item.localKey ||
+          ('persistenceUncertain' in item && typeof item.persistenceUncertain !== 'boolean')) return false;
+      var owner = item.ownerId, trip = item.tripId, id = item.expenseId, encoded = encodeURIComponent(trip);
+      var sharedKey = actor + ':shared:' + encodeURIComponent(owner) + ':' + encoded + ':' + id + ':';
+      var sharedPath = actor + '/receipts/trip-' + encoded + '/owner-' + encodeURIComponent(owner) + '/' + id + '-';
+      var ownerKey = actor + ':' + trip + ':' + id;
+      var ownerPath = actor + '/receipts/' + encoded.replace(/%/g,'_') + '/' + id + '-';
+      function local(value) {
+        if (!reference(value)) return false;
+        var prefix = ownerKey;
+        return (value.startsWith(sharedKey) && /^[a-f0-9]{32}$/.test(value.slice(sharedKey.length))) ||
+          actor === owner && (value === prefix || value.startsWith(prefix + ':') && /^[a-f0-9]{32}$/.test(value.slice(prefix.length + 1)));
+      }
+      function remote(value) {
+        if (!reference(value)) return false;
+        var prefix = ownerPath;
+        var suffix = /^[a-f0-9]{32}\.[a-z0-9]{1,8}$/;
+        return value.startsWith(sharedPath) && suffix.test(value.slice(sharedPath.length)) ||
+          actor === owner && value.startsWith(prefix) && (suffix.test(value.slice(prefix.length)) ||
+          value.startsWith(prefix + id + '.') && /^[a-z0-9]{1,8}$/.test(value.slice(prefix.length + id.length + 1)));
+      }
+      function bound(key, path) {
+        if (!local(key) || !remote(path)) return false;
+        // Only the unversioned owner key has no file nonce. A reservation
+        // for any versioned key must point to that exact file and namespace.
+        if (key === ownerKey) return path.startsWith(ownerPath);
+        var prefix = key.startsWith(sharedKey) ? sharedPath : ownerPath;
+        return path.startsWith(prefix + key.slice(-32) + '.');
+      }
+      if (item.localKey ? !local(item.localKey) : !remote(item.path)) return false;
+      if ('firstSaveDigest' in item && (owner !== actor || !item.localKey.startsWith(ownerKey + ':') ||
+          typeof item.firstSaveDigest !== 'string' || !/^[a-f0-9]{64}$/.test(item.firstSaveDigest))) return false;
+      if ('uploadForLocalKey' in item) {
+        if (!bound(item.uploadForLocalKey, item.path) || uploads.has(item.uploadForLocalKey)) return false;
+        uploads.add(item.uploadForLocalKey);
+      }
+      // A former uploader may be a collaborator. Verify the same trip,
+      // owner and expense, without treating the path as our own resource.
+      function previous(value) {
+        if (value === '' || remote(value)) return true;
+        var uploader = value.split('/')[0];
+        if (!/^[a-z0-9_-]+$/i.test(uploader) || uploader === actor) return false;
+        var prefix = uploader + sharedPath.slice(actor.length);
+        return value.startsWith(prefix) && /^[a-f0-9]{32}\.[a-z0-9]{1,8}$/.test(value.slice(prefix.length));
+      }
+      var sharedSource = item.localKey ? item.localKey.startsWith(sharedKey) : item.path.startsWith(sharedPath);
+      if ('pendingSave' in item) {
+        var pending = item.pendingSave;
+        if (!fields(pending, ['expenseId','inline','localKey','receiptPath','previousPath']) ||
+            !(typeof pending.expenseId === 'string' || Number.isSafeInteger(pending.expenseId)) ||
+            String(pending.expenseId) !== id || typeof pending.inline !== 'boolean' ||
+            typeof pending.localKey !== 'string' || typeof pending.receiptPath !== 'string' ||
+            typeof pending.previousPath !== 'string' || !previous(pending.previousPath) || !item.persistenceUncertain ||
+            (pending.localKey ? !local(pending.localKey) || pending.inline || pending.receiptPath !== pending.previousPath ||
+              pending.localKey.startsWith(sharedKey) !== sharedSource :
+              !remote(pending.receiptPath)) || (pending.inline && pending.receiptPath !== item.path)) return false;
+      }
+      if ('retirement' in item) {
+        var proof = item.retirement;
+        var digest = function (value) { return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value); };
+        if (!item.localKey || proof?.expenseId !== id) return false;
+        if (proof.operation === 'deletion') {
+          if (pending || !fields(proof, ['operation','expenseId'])) return false;
+        } else if (proof.operation === 'promotion') {
+          if (!fields(proof, ['operation','expenseId','contentDigest','path']) || !digest(proof.contentDigest) ||
+              !bound(item.localKey, proof.path) || pending && (pending.inline || pending.localKey ||
+                pending.receiptPath !== proof.path)) return false;
+        } else if (proof.operation === 'supersession') {
+          if (!fields(proof, ['operation','expenseId','contentDigest','previousDigest','replacementKey','path']) ||
+              actor !== owner || !local(proof.replacementKey) || proof.replacementKey.startsWith(sharedKey) !== sharedSource ||
+              !digest(proof.contentDigest) || !digest(proof.previousDigest) ||
+              'path' in proof && !bound(proof.replacementKey, proof.path) ||
+              pending && pending.localKey !== proof.replacementKey) return false;
+          successors.set(item.localKey, proof.replacementKey);
+        } else return false;
+      }
+      var key = item.localKey || item.path;
+      if (keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    }
+    if (!Array.isArray(items) || !items.every(valid)) throw new Error('RECEIPT_CLEANUP_INVALID');
+    // Shared tails are legitimate after promotion, cycles are never written.
+    var checked = new Set();
+    for (var key of successors.keys()) {
+      var path = new Set();
+      while (successors.has(key) && !checked.has(key)) {
+        if (path.has(key)) throw new Error('RECEIPT_CLEANUP_INVALID');
+        path.add(key);
+        key = successors.get(key);
+      }
+      path.forEach(function (seen) { checked.add(seen); });
+    }
+    return items;
+  }
   function requireJournalEpoch(userId) {
     if (!sharedJournal) return;
-    // The isolated host may opt in only on a clean storage origin. Even an
-    // empty legacy key is evidence of a different writer. Never migrate it here.
+    // Even an empty legacy key is evidence of a different writer. Never
+    // migrate, overwrite or silently discard an incompatible queue here.
     if (!global.document?.head?.querySelector('meta[name="travelmate-receipt-journal-v2"][content="qualified"]') ||
-        !userId || localStorage.getItem(legacyJournalKey(userId)) !== null)
+        typeof userId !== 'string' || !userId.trim() || localStorage.getItem(legacyJournalKey(userId)) !== null)
       throw new Error('RECEIPT_JOURNAL_TRANSITION_PENDING');
+    var bytes = localStorage.getItem(receiptCleanupKey(userId));
+    return verifiedJournal(bytes === null ? [] : JSON.parse(bytes), userId);
   }
   function receiptCleanupItems(userId) {
-    requireJournalEpoch(userId);
+    if (sharedJournal) return requireJournalEpoch(userId);
     var value = JSON.parse(localStorage.getItem(receiptCleanupKey(userId)) || '[]');
     if (!Array.isArray(value)) throw new Error('RECEIPT_CLEANUP_INVALID');
     return value;
+  }
+  function saveJournal(userId, items) {
+    if (sharedJournal) {
+      requireJournalEpoch(userId);
+      verifiedJournal(items, userId);
+    }
+    var key = receiptCleanupKey(userId), bytes = JSON.stringify(items);
+    localStorage.setItem(key, bytes);
+    if (sharedJournal && localStorage.getItem(key) !== bytes) throw new Error('RECEIPT_JOURNAL_WRITE_UNCONFIRMED');
   }
   function receiptReferences(trip, item) {
     return Array.isArray(trip && trip.expenses) && trip.expenses.some(function (expense) { return item.path ? expense.receiptPath === item.path ||
@@ -164,8 +285,9 @@
       if (uploadForLocalKey && tracked.uploadForLocalKey && tracked.uploadForLocalKey !== uploadForLocalKey) throw new Error('RECEIPT_UPLOAD_IDENTITY_MISMATCH');
       if (!existing || (uploadForLocalKey && !tracked.uploadForLocalKey) || (expenseId && !tracked.expenseId)) {
         if (expenseId) tracked.expenseId = expenseId;
+        if (!existing && resource.firstSaveDigest) tracked.firstSaveDigest = resource.firstSaveDigest;
         if (uploadForLocalKey) tracked.uploadForLocalKey = uploadForLocalKey;
-        localStorage.setItem(receiptCleanupKey(context.userId), JSON.stringify(items));
+        saveJournal(context.userId, items);
         if (!existing && captureNewItem) captureNewItem(item);
       }
     }
@@ -199,13 +321,13 @@
         receiptCleanupForExpense(context, items, expense.id, '', expense.receiptLocalKey)
       ].filter(function (item) { return item && !item.pendingSave && item.persistenceUncertain !== protectedValue; });
       // Keep the original witness if marking protection fails before the commit.
-      if (captureCompletion) captureCompletion(items);
-      if (!matches.length) return;
+      var completion = captureCompletion && captureCompletion(items);
+      if (!matches.length) return completion;
       var updated = items.map(function (item) {
         return matches.includes(item) ? Object.assign({}, item, { persistenceUncertain:protectedValue }) : item;
       });
-      localStorage.setItem(receiptCleanupKey(context.userId), JSON.stringify(updated));
-      if (captureCompletion) captureCompletion(updated);
+      saveJournal(context.userId, updated);
+      if (captureCompletion) return captureCompletion(updated);
     }
     function recoveryProtectsReceipt(item) {
       return cloud?.isConflictRecoveryReceiptProtected?.(item.userId, item.ownerId, item.tripId, item.path, item.localKey || item.uploadForLocalKey) === true;
@@ -371,7 +493,7 @@
         var journal = acknowledgedJournal(ack);
         if (!journal) return false;
         journal.entries.splice(journal.entries.indexOf(journal.confirmed), 1);
-        localStorage.setItem(receiptCleanupKey(item.userId), JSON.stringify(journal.entries));
+        saveJournal(item.userId, journal.entries);
         return true;
       });
     }
@@ -424,7 +546,7 @@
         var journal = eligibleJournal(ack);
         if (journal) {
           journal.entries.splice(journal.entries.indexOf(journal.confirmed), 1);
-          localStorage.setItem(receiptCleanupKey(item.userId), JSON.stringify(journal.entries));
+          saveJournal(item.userId, journal.entries);
         }
       });
     }
@@ -462,17 +584,17 @@
         state.expenses = localReceiptExpenses(state.trip.expenses || [], previous);
       } else state.expenses = previous;
     }
-    async function persistReceiptExpense(context, expense, previousExpense, captureCompletion) {
+    async function persistReceiptExpense(context, expense, previousExpense, captureCompletion, firstStage) {
       assertExperienceCurrent(context);
       var receiptChanged = (expense.receiptPath || '') !== (previousExpense?.receiptPath || '') ||
         (expense.receiptLocalKey || '') !== (previousExpense?.receiptLocalKey || '');
       if (owned) {
         if (receiptChanged) {
-          await protectReceiptCleanup(context, expense, true, captureCompletion);
+          var completion = await protectReceiptCleanup(context, expense, true, captureCompletion);
           assertExperienceCurrent(context);
         }
         else if (captureCompletion) captureCompletion();
-        return commitOwned(context, expense, previousExpense, false);
+        return commitOwned(context, expense, previousExpense, false, firstStage, completion);
       }
       var customTrip = !!new URLSearchParams(location.search).get('id');
       var store = window.TravelMateTripStore;
@@ -571,7 +693,7 @@
           var removal = intents.find(function (item) { return item.localKey === expense.receiptLocalKey && validReceiptCleanup(item, context); });
           if (removal) {
             removal.retirement = { operation: 'deletion', expenseId: String(expense.id) };
-            localStorage.setItem(receiptCleanupKey(context.userId), JSON.stringify(intents));
+            saveJournal(context.userId, intents);
           }
         }
         // Owned receipts stay protected by canonical references and sync state.
@@ -666,24 +788,145 @@
       return (shared ? sharedLocalPrefix(experienceContext().userId, activeOwnerId(), tripId()) :
         (activeOwnerId() || 'guest') + ':' + tripId() + ':') + String(expenseId);
     }
-    async function putLocalReceipt(file, expenseId, uploadNonce, captureNewItem) {
+    async function newExpenseProof(context, input, file, digest, selected) {
+      // Keep only an opaque tab identifier in session storage. A matching
+      // explicit selection in this tab can recover a pre-commit interruption.
+      var key = 'travelmate-receipt-tab-v2';
+      var tab = sessionStorage.getItem(key);
+      if (tab === null) {
+        tab = receiptNonce();
+        sessionStorage.setItem(key, tab);
+      }
+      if (!/^[a-f0-9]{32}$/.test(tab) || sessionStorage.getItem(key) !== tab)
+        throw new Error('RECEIPT_RECOVERY_INTENT_REQUIRED');
+      var trip = ownedTrip(context);
+      var scope = [tab,context.userId,trip.ownerId,String(trip.id),trip.cloudRevision,trip.cloudUpdatedAt,
+        input.date,input.currency,input.amount,input.category,input.note,file.name,file.type,file.size,digest];
+      // A file staged for an edit belongs to this exact original row.
+      if (selected) scope.push('edit', selected);
+      return function (id, localKey) {
+        return receiptContentDigest(new Blob([JSON.stringify(scope.concat([String(id),localKey]))]));
+      };
+    }
+    async function resumeExpenseStage(context, proof, file, digest, selected) {
+      var items = receiptCleanupItems(context.userId);
+      var matches = [];
+      for (var entry of items) {
+        if (!entry.firstSaveDigest || !validReceiptCleanup(entry, context)) continue;
+        if (selected && (entry.expenseId !== String(selected.id) ||
+            entry.localKey === selected.receiptLocalKey || entry.retirement)) continue;
+        if (entry.firstSaveDigest === await proof(entry.expenseId, entry.localKey)) matches.push(entry);
+        else if (selected) throw new Error('RECEIPT_RECOVERY_INTENT_REQUIRED');
+      }
+      assertExperienceCurrent(context);
+      if (!matches.length) return null;
+      if (matches.length !== 1) throw new Error('RECEIPT_RECOVERY_INTENT_REQUIRED');
+      var item = matches[0];
+      function unchanged(trip) {
+        return trip && trip.syncStatus === 'synced' && !trip.syncMutationId && !trip.syncConflict &&
+          !trip.deleted && !trip.deletedAt && !trip.deleted_at && !trip.deletePending && !trip.syncExpenseRecovery &&
+          trip.cloudRevision === item.retireAfterRevision && !receiptReferences(trip, item) &&
+          (selected || !(trip.expenses || []).some(function (row) { return String(row.id) === item.expenseId; }));
+      }
+      function check() {
+        var current = ownedTrip(context);
+        var backup = receiptTrip(JSON.parse(localStorage.getItem('travelmate-trips-user:' + context.userId)), item.tripId, item.ownerId);
+        assertExpenseSelection(context, selected);
+        if (!unchanged(current) || !unchanged(backup) || JSON.stringify(current.expenses) !== JSON.stringify(backup.expenses) ||
+            item.pendingSave || item.retirement || recoveryProtectsReceipt(item) ||
+            items.some(function (other) { return other !== item && validReceiptCleanup(other, context) &&
+              (other.uploadForLocalKey === item.localKey || other.pendingSave?.localKey === item.localKey ||
+               other.retirement?.replacementKey === item.localKey ||
+               (other.expenseId === item.expenseId && !(selected && !other.pendingSave &&
+                 (other.retirement || receiptReferences(current, other))))); }) ||
+            JSON.stringify(receiptCleanupItems(context.userId)) !== JSON.stringify(items))
+          throw new Error('RECEIPT_EXPENSE_CHANGED');
+      }
+      check();
+      var local = await getLocalReceipt(item.localKey);
+      if (local && (!local.blob || local.name !== file.name || local.type !== file.type ||
+          local.size !== file.size || local.contentDigest !== digest || await receiptContentDigest(local.blob) !== digest))
+        throw new Error('RECEIPT_ACCESS_UNVERIFIED');
+      check();
+      if (!local) await writeLocalReceipt(context, item.localKey, file, item.expenseId, digest, null, true, selected);
+      check();
+      return item;
+    }
+    // The first attachment to an existing expense is also an edit. A second
+    // tab may reorder the list, change the selected record, or remove it.
+    function assertExpenseSelection(context, selected) {
+      if (!selected || !sharedJournal || !ownerOnly || shared) return;
+      var active = ownedTrip(context);
+      var backup = receiptTrip(JSON.parse(localStorage.getItem('travelmate-trips-user:' + context.userId)),
+        String(context.trip.id), context.userId);
+      function unchanged(trip) {
+        var rows = trip?.expenses?.filter(function (item) { return String(item?.id) === String(selected.id); });
+        return rows?.length === 1 && JSON.stringify(rows[0]) === JSON.stringify(selected);
+      }
+      if (!unchanged(active) || !unchanged(backup)) throw new Error('EXPENSE_SELECTION_CHANGED');
+    }
+    async function putLocalReceipt(file, expenseId, uploadNonce, captureNewItem, creating, selectedDigest, selected) {
       var context = experienceContext(); assertExperienceCurrent(context);
       var key = receiptLocalKey(expenseId) + ':' + (uploadNonce || receiptNonce());
-      await queueReceiptCleanup(context, { expenseId:expenseId, receiptLocalKey:key }, null, captureNewItem);
-      assertExperienceCurrent(context);
-      return writeLocalReceipt(context, key, file, expenseId, await receiptContentDigest(file));
+      if (!sharedJournal || !owned || uploadNonce) {
+        await queueReceiptCleanup(context, { expenseId:expenseId, receiptLocalKey:key }, null, captureNewItem);
+        assertExperienceCurrent(context);
+        return writeLocalReceipt(context, key, file, expenseId, await receiptContentDigest(file));
+      }
+      var digest = selectedDigest || await receiptContentDigest(file);
+      var proof = creating && ownerOnly && !shared && await newExpenseProof(context, creating, file, digest, selected);
+      return withJournal(context, async function () {
+        if (proof) {
+          var previous = await resumeExpenseStage(context, proof, file, digest, selected);
+          if (previous) {
+            captureNewItem(previous);
+            return previous.localKey;
+          }
+        }
+        var staged, committed = false;
+        var firstSaveDigest = proof && await proof(expenseId, key);
+        assertExperienceCurrent(context);
+        assertExpenseSelection(context, selected);
+        queueUnderLock(context, { expenseId:expenseId, receiptLocalKey:key, firstSaveDigest:firstSaveDigest }, null, function (item) {
+          staged = item;
+          if (captureNewItem) captureNewItem(item);
+        });
+        if (!staged) throw new Error('RECEIPT_EXPENSE_CHANGED');
+        try {
+          return await writeLocalReceipt(context, key, file, expenseId, digest, function () { committed = true; }, false, selected);
+        } catch (error) {
+          // A failed open or aborted transaction never stored bytes. Only
+          // release our exact, unchanged reservation under the same lock.
+          if (!committed && experienceIsCurrent(context)) {
+            var items = receiptCleanupItems(context.userId);
+            var index = items.findIndex(entry => JSON.stringify(entry) === JSON.stringify(staged));
+            if (index !== -1 && !anotherPendingSaveReferences(context, items, items[index])) {
+              items.splice(index, 1);
+              saveJournal(context.userId, items);
+              if (captureNewItem) captureNewItem(null);
+            }
+          }
+          throw error;
+        }
+      });
     }
-    async function writeLocalReceipt(context, key, file, expenseId, contentDigest) {
+    async function writeLocalReceipt(context, key, file, expenseId, contentDigest, didStore, insertOnly, selected) {
       assertExperienceCurrent(context);
       var database = await receiptDatabase();
       try {
         assertExperienceCurrent(context);
+        assertExpenseSelection(context, selected);
         await new Promise(function (resolve, reject) {
           var transaction = database.transaction('files', 'readwrite');
           requireJournalEpoch(context.userId);
-          transaction.objectStore('files').put({ blob: file, name: file.name || ('receipt-' + expenseId), type: file.type || 'application/octet-stream', size: file.size || 0, savedAt: Date.now(), contentDigest: contentDigest }, key);
-          transaction.oncomplete = resolve; transaction.onerror = transaction.onabort = function () { reject(transaction.error || new Error('RECEIPT_LOCAL_SAVE_FAILED')); };
+          var files = transaction.objectStore('files');
+          var row = { blob: file, name: file.name || ('receipt-' + expenseId), type: file.type || 'application/octet-stream', size: file.size || 0, savedAt: Date.now(), contentDigest: contentDigest };
+          if (insertOnly) files.add(row, key);
+          else files.put(row, key);
+          transaction.oncomplete = resolve;
+          transaction.onabort = function () { reject(transaction.error || new Error('RECEIPT_LOCAL_SAVE_FAILED')); };
         });
+        if (didStore) didStore();
         assertExperienceCurrent(context); return key;
       } finally { database.close(); }
     }
@@ -739,7 +982,23 @@
       if (!session || !session.user) throw new Error('STORAGE_SIGN_IN_REQUIRED');
       return { client: client, session: session };
     }
-    async function storePrivateReceipt(file, expenseId, context, pendingKey, attemptNonce, fallbackLocalKey, binding) {
+    // Only an acknowledged upload followed by a durable promotion intent can
+    // resume the association. A path reservation alone is not evidence of success.
+    function confirmedPromotion(context, expense, path, digest) {
+      var items = receiptCleanupItems(context.userId);
+      var source = receiptCleanupForExpense(context, items, expense.id, '', expense.receiptLocalKey);
+      var destination = receiptCleanupForExpense(context, items, expense.id, path, '');
+      var save = source?.pendingSave, proof = source?.retirement;
+      return !!digest && source?.persistenceUncertain === true &&
+        save?.expenseId === expense.id && save.inline === false && save.receiptPath === path &&
+        save.localKey === '' && save.previousPath === (expense.receiptPath || '') &&
+        proof?.operation === 'promotion' && proof.expenseId === String(expense.id) &&
+        proof.path === path && proof.contentDigest === digest &&
+        destination?.uploadForLocalKey === expense.receiptLocalKey && !destination.pendingSave &&
+        ownsReceipt(context, { id:expense.id, receiptPath:path }, 'receiptPath') &&
+        !!matchingPendingReceiptSave(context, items, source);
+    }
+    async function storePrivateReceipt(file, expenseId, context, pendingKey, attemptNonce, fallbackLocalKey, binding, promotion) {
       context = context || experienceContext(); assertExperienceCurrent(context);
       if (!file) throw new Error('RECEIPT_FILE_REQUIRED');
       if (sharedReceipt(context)) await verifySharedReceiptWriter(context);
@@ -749,7 +1008,17 @@
       var path = pendingKey ? await pendingUploadPath(context, expenseId, file.name, pendingKey) : receiptPath(expenseId, file.name, access.session.user.id, attemptNonce);
       assertExperienceCurrent(context);
       if (pendingKey) assertCanonicalReceipt(context, { id: expenseId, receiptLocalKey: pendingKey }, 'receiptLocalKey', binding);
-      await queueReceiptCleanup(context, { expenseId:expenseId, receiptPath:path }, pendingKey || fallbackLocalKey);
+      if (promotion) {
+        var reserved = await withJournal(context, function () {
+          if (confirmedPromotion(context, promotion.expense, path, promotion.digest)) return false;
+          var fresh = false;
+          queueUnderLock(context, { expenseId:expenseId, receiptPath:path }, pendingKey, function () { fresh = true; });
+          if (!fresh) throw new Error('RECEIPT_UPLOAD_UNCONFIRMED');
+          return true;
+        });
+        assertExperienceCurrent(context);
+        if (!reserved) return path;
+      } else await queueReceiptCleanup(context, { expenseId:expenseId, receiptPath:path }, pendingKey || fallbackLocalKey);
       if (sharedReceipt(context)) await verifySharedReceiptWriter(context);
       assertExperienceCurrent(context);
       if (pendingKey) assertCanonicalReceipt(context, { id:expenseId, receiptLocalKey:pendingKey }, 'receiptLocalKey', binding);
@@ -757,6 +1026,7 @@
       var bucket = access.client.storage.from((window.TRAVELMATE_SUPABASE || {}).documentBucket || 'travel-documents');
       requireJournalEpoch(context.userId);
       var result = await bucket.upload(path, file, { cacheControl: '3600', upsert: false, contentType: 'application/octet-stream' });
+      if (promotion && !result.error && !experienceIsCurrent(context)) await deps.waitForReceiptProjection?.();
       assertExperienceCurrent(context);
       if (result.error) {
         if (!(pendingKey || attemptNonce) || String(result.error.statusCode || result.error.status) !== '409') throw result.error;
@@ -1024,7 +1294,7 @@
       intent.pendingSave = nextIntent;
       var previous = receiptCleanupForExpense(context, items, expense.id, expense.receiptPath, '');
       if (previous && !previous.pendingSave) previous.persistenceUncertain = true;
-      localStorage.setItem(receiptCleanupKey(context.userId), JSON.stringify(items));
+      saveJournal(context.userId, items);
       return intent;
     }
     function anotherPendingSaveReferences(context, items, record) {
@@ -1084,7 +1354,7 @@
       if (destination && anotherPendingSaveReferences(context, items, destination)) destination = null;
       if (previous) previous.persistenceUncertain = false;
       if (destination) items.splice(items.indexOf(destination), 1);
-      if (intent || previous || destination) localStorage.setItem(receiptCleanupKey(context.userId), JSON.stringify(items));
+      if (intent || previous || destination) saveJournal(context.userId, items);
       return true;
 
       function matchingCleanup(expected) {
@@ -1092,6 +1362,47 @@
         var record = receiptCleanupForExpense(context, items, completion.expenseId, expected.path, expected.localKey);
         return record && JSON.stringify(record) === JSON.stringify(expected) ? record : null;
       }
+    }
+    // The journal lock has been released before admission or retry. Revalidate the
+    // same source, destination and file under the projection lock without
+    // nesting locks. A changed record cannot authorize a write or cleanup.
+    function pendingReceiptGuard(context, expense, completion) {
+      if (!sharedJournal || !ownerOnly || shared) return null;
+      var snapshot = JSON.stringify(completion);
+      var source = completion.intent, target = completion.destination;
+      var localKey = expense.receiptPending ? expense.receiptLocalKey : source.localKey;
+      var proof = source.retirement;
+      function verifyIntent() {
+        assertExperienceCurrent(context);
+        var items = requireJournalEpoch(context.userId);
+        if (JSON.stringify(receiptSaveCompletion(context, expense, source, items)) !== snapshot)
+          throw new Error('RECEIPT_EXPENSE_CHANGED');
+      }
+      return async function () {
+        verifyIntent();
+        // The prior receipt may belong to another uploader. In that case
+        // the exact reserved destination also carries our own pending intent.
+        var combined = expense.receiptPending && target?.localKey === source.localKey &&
+          JSON.stringify(target) === JSON.stringify(source);
+        if (!target?.persistenceUncertain || target.pendingSave && !combined || target.retirement ||
+            !ownsReceipt(context, { id:expense.id, receiptLocalKey:localKey }, 'receiptLocalKey') ||
+            typeof expense.receiptContentDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expense.receiptContentDigest))
+          throw new Error('RECEIPT_RECOVERY_INTENT_REQUIRED');
+        if (expense.receiptPending) {
+          if (target.localKey !== localKey || proof && (proof.operation !== 'supersession' ||
+              proof.replacementKey !== localKey || proof.contentDigest !== expense.receiptContentDigest))
+            throw new Error('RECEIPT_EXPENSE_CHANGED');
+        } else if (proof?.operation !== 'promotion' || proof.path !== expense.receiptPath ||
+            proof.contentDigest !== expense.receiptContentDigest || target.uploadForLocalKey !== localKey ||
+            !ownsReceipt(context, expense, 'receiptPath')) throw new Error('RECEIPT_ACCESS_UNVERIFIED');
+        var local = await getLocalReceipt(localKey, true);
+        if (!local?.blob || local.name !== expense.receiptName || local.size !== expense.receiptSize ||
+            local.type !== expense.receiptType || local.blob.size !== local.size ||
+            expense.receiptPending && local.contentDigest !== expense.receiptContentDigest)
+          throw new Error('RECEIPT_ACCESS_UNVERIFIED');
+        await verifiedOwnerReceiptDigest(context, expense, local);
+        verifyIntent();
+      };
     }
     async function retryPendingReceiptSaves(context) {
       if (!experienceIsCurrent(context)) return;
@@ -1124,7 +1435,7 @@
           if (owned) {
             if (item.pendingSave.inline) continue;
             requireJournalEpoch(context.userId);
-            var accepted = await commitExpenseProjection(context, current, current);
+            var accepted = await commitExpenseProjection(context, current, current, pendingReceiptGuard(context, expense, completion));
             assertExperienceCurrent(context);
             var ownedPersisted = ownedTrip(context);
             if (!accepted || accepted.syncMutationId !== current.syncMutationId ||
@@ -1208,6 +1519,7 @@
           try {
             if (sharedReceipt(context)) await verifySharedReceiptWriter(context);
             if (owned && !ownsReceipt(context, expense, 'receiptLocalKey')) continue;
+            if (owned && !shared && deps.replacingReceipt?.(expense)) continue;
             if (owned && ownedTrip(context).syncStatus !== 'synced') break;
             // Selecting backup A does not authorize replacing its unresolved
             // A -> B journal entry with a new upload. Defer before staging
@@ -1237,14 +1549,32 @@
             await queueReceiptCleanup(context, { expenseId:expense.id, receiptLocalKey:expense.receiptLocalKey });
             if (expense.receiptPath && (!owned || ownsReceipt(context, expense, 'receiptPath'))) await queueReceiptCleanup(context, { expenseId:expense.id, receiptPath:expense.receiptPath });
             var file = new File([local.blob], local.name || expense.receiptName || ('receipt-' + expense.id), { type: local.type || expense.receiptType || 'application/octet-stream' });
-            var path = owned ? await storePrivateReceipt(file, expense.id, context, expense.receiptLocalKey, null, null, ownerDigestBinding(expense)) :
+            var promotion = owned && !shared;
+            if (promotion && !contentDigest) contentDigest = await receiptContentDigest(local.blob);
+            var path = owned ? await storePrivateReceipt(file, expense.id, context, expense.receiptLocalKey, null, null,
+              ownerDigestBinding(expense), promotion && { expense:expense, digest:contentDigest }) :
               await storePrivateReceiptWithRetry(file, expense.id, expense.receiptLocalKey);
             if (contentDigest === null) contentDigest = await receiptContentDigest(local.blob);
             assertExperienceCurrent(context);
+            if (promotion) assertCanonicalReceipt(context, expense, 'receiptLocalKey', ownerDigestBinding(expense));
             var pending = await pendingReceiptSave(context, expense, path, false, '', contentDigest), completion;
+            if (promotion) {
+              // If a trip write won the race, leave the confirmed promotion in
+              // the journal until its ACK. Rebase only receipt fields on the current expense.
+              var head = ownedTrip(context);
+              if (head.syncStatus !== 'synced') break;
+              assertCanonicalReceipt(context, expense, 'receiptLocalKey', ownerDigestBinding(expense));
+              var live = head.expenses.find(function (row) { return row.id === expense.id; });
+              if (!live?.receiptPending || ['receiptPath','receiptName','receiptType','receiptSize'].some(function (field) {
+                return live[field] !== expense[field];
+              })) throw new Error('RECEIPT_EXPENSE_CHANGED');
+              expense = live;
+            }
             var next = Object.assign({}, expense, { receiptPath:path, receiptPending:false, receiptContentDigest:contentDigest }); delete next.receiptLocalKey;
             await persistReceiptExpense(context, next, expense, function (items) {
               completion = receiptSaveCompletion(context, next, pending, items);
+              if (promotion && !completion) throw new Error('RECEIPT_EXPENSE_CHANGED');
+              return completion;
             });
             assertExperienceCurrent(context);
             await completePendingReceiptSave(context, completion);
@@ -1326,14 +1656,41 @@
             (item.pendingSave ? !item.pendingSave.inline : !item.persistenceUncertain && !receiptReferences(current, item));
         });
     }
-    function commitExpenseProjection(context, draft, baseline) {
+    function receiptWriteGuard(context, expense, previous, remove, firstStage) {
+      if (!sharedJournal || !ownerOnly || shared || !(hasReceipt(expense) || hasReceipt(previous))) return null;
+      var incoming = !remove && expense.receiptPending && expense.receiptLocalKey &&
+        expense.receiptLocalKey !== previous?.receiptLocalKey;
+      var selected = { ...expense };
+      return async function () {
+        assertExperienceCurrent(context);
+        var items = requireJournalEpoch(context.userId);
+        if (!incoming) return;
+        var entry = receiptCleanupForExpense(context, items, selected.id, '', selected.receiptLocalKey);
+        if (!entry || entry.persistenceUncertain !== true || entry.retirement ||
+            !firstStage || JSON.stringify(entry) !== firstStage || !previous && !entry.firstSaveDigest ||
+            !ownsReceipt(context, selected, 'receiptLocalKey') ||
+            typeof selected.receiptContentDigest !== 'string' || !/^[a-f0-9]{64}$/.test(selected.receiptContentDigest))
+          throw new Error('RECEIPT_RECOVERY_INTENT_REQUIRED');
+        var local = await getLocalReceipt(selected.receiptLocalKey, true);
+        if (!local?.blob || local.name !== selected.receiptName || local.size !== selected.receiptSize ||
+            local.type !== selected.receiptType || local.blob.size !== local.size ||
+            local.contentDigest !== selected.receiptContentDigest ||
+            await receiptContentDigest(local.blob) !== selected.receiptContentDigest)
+          throw new Error('RECEIPT_ACCESS_UNVERIFIED');
+        assertExperienceCurrent(context);
+        var current = receiptCleanupForExpense(context, receiptCleanupItems(context.userId), selected.id, '', selected.receiptLocalKey);
+        if (JSON.stringify(current) !== JSON.stringify(entry)) throw new Error('RECEIPT_EXPENSE_CHANGED');
+      };
+    }
+    function commitExpenseProjection(context, draft, baseline, guard) {
       return shared ? cloud.commitSharedExpenses(draft, baseline, context.binding) :
-        window.TravelMateTripStore.commitOwnedExpenses(draft, baseline, context.binding);
+        window.TravelMateTripStore.commitOwnedExpenses(draft, baseline,
+          guard ? { ...context.binding, verifyExpenseReceipt:guard } : context.binding);
     }
     function hasReceipt(row) {
       return !!(row && (row.receiptPath || row.receiptLocalKey || row.receiptData));
     }
-    function commitOwned(context, expense, previous, remove) {
+    function commitOwned(context, expense, previous, remove, firstStage, completion) {
       // The lock request, upload or previous admission may have yielded to an older client.
       if (hasReceipt(expense) || hasReceipt(previous)) requireJournalEpoch(context.userId);
       var current = ownedTrip(context);
@@ -1343,13 +1700,15 @@
       if (matches.length > 1) throw new Error('RECEIPT_EXPENSE_CHANGED');
       var found = matches[0];
       var equal = function (left, right) { return JSON.stringify(left) === JSON.stringify(right); };
+      var guard = completion?.intent ? pendingReceiptGuard(context, expense, completion) :
+        receiptWriteGuard(context, expense, previous, remove, firstStage);
       if (!remove && equal(found, expense) || remove && !found) {
-        return commitExpenseProjection(context, current, current);
+        return commitExpenseProjection(context, current, current, guard);
       }
       if (previous ? !equal(found, previous) : !!found) throw new Error('RECEIPT_EXPENSE_CHANGED');
       var next = remove ? rows.filter(function (row) { return row !== found; }) :
         found ? rows.map(function (row) { return row === found ? expense : row; }) : rows.concat(expense);
-      var admission = commitExpenseProjection(context, Object.assign({}, current, { expenses: next }), current);
+      var admission = commitExpenseProjection(context, Object.assign({}, current, { expenses: next }), current, guard);
       return admission && typeof admission.then === 'function' ? admission.then(adopt) : adopt(admission);
 
       function adopt(saved) {
@@ -1389,12 +1748,17 @@
           source.expenseId !== id || source.path !== '' || source.persistenceUncertain !== true || !matchingPendingReceiptSave(context, items, source) ||
           save.expenseId !== id || save.inline !== false || save.receiptPath !== '' || save.previousPath !== '' ||
           proof?.operation !== 'supersession' || proof.expenseId !== id || proof.path ||
-          proof.contentDigest !== digest || proof.replacementKey !== save.localKey ||
-          ['amount','currency','note','date','category'].some(function (k) { return input[k] !== editing[k]; })) return null;
+          proof.contentDigest !== digest || proof.replacementKey !== save.localKey) return null;
       var target = receiptCleanupForExpense(context, items, id, '', save.localKey);
       if (!target || target.path !== '' || !target.localKey || target === source || target.expenseId !== id || target.pendingSave || target.retirement ||
           target.retireAfterRevision < 0 || !Number.isSafeInteger(target.retireAfterRevision) || source.retireAfterRevision !== target.retireAfterRevision ||
           items.some(function (item) { return item !== source && item.pendingSave?.localKey === save.localKey; })) return null;
+      // After a durable pendingSave the original row is still unchanged.
+      // Bind the retry to the requested edit, including its new amount.
+      if (target.firstSaveDigest) {
+        var witness = await newExpenseProof(context, input, file, digest, editing);
+        if (target.firstSaveDigest !== await witness(id, target.localKey)) return null;
+      } else if (['amount','currency','note','date','category'].some(function (k) { return input[k] !== editing[k]; })) return null;
       var observed = await localReplacementProof(context, editing, save.localKey);
       if (!observed || observed.previousDigest !== proof.previousDigest || observed.contentDigest !== digest ||
           ('receiptContentDigest' in editing && editing.receiptContentDigest !== observed.previousDigest)) return null;
@@ -1412,6 +1776,22 @@
         return rows.length === 1 && JSON.stringify(rows[0]) === JSON.stringify(editing);
       }
       return unchanged(current) && unchanged(backup) && JSON.stringify(current.expenses) === JSON.stringify(backup.expenses) ? target : null;
+    }
+    // Keep the destination chosen by this form. A failed save must not
+    // convert a different reservation into a valid witness on the next click.
+    function captureFileSave(context, attempt, expense, pending, items) {
+      var completion = receiptSaveCompletion(context, expense, pending, items);
+      if (sharedJournal && ownerOnly && !shared && expense.receiptPending && expense.receiptLocalKey) {
+        if (!attempt.stagedReceipt || !completion?.destination) throw new Error('RECEIPT_RECOVERY_INTENT_REQUIRED');
+        var target = { ...attempt.stagedReceipt, persistenceUncertain:true };
+        if (pending?.localKey === expense.receiptLocalKey) target.pendingSave = pending.pendingSave;
+        if (JSON.stringify({ ...completion.destination, persistenceUncertain:true }) !== JSON.stringify(target) ||
+            attempt.protectedReceipt && JSON.stringify(completion) !== attempt.protectedReceipt)
+          throw new Error('RECEIPT_EXPENSE_CHANGED');
+        if (completion.destination.persistenceUncertain === true) attempt.protectedReceipt = JSON.stringify(completion);
+      }
+      attempt.receiptCompletion = completion;
+      return completion;
     }
     async function saveExpense(context, attempt, expenseInput, editing, file) {
       assertExperienceCurrent(context);
@@ -1464,7 +1844,14 @@
           throw new Error('RECEIPT_EXPENSE_CHANGED');
         if (owned && retry) {
           validateOwnedExpense(retry, file);
-          await commitOwned(context, retry, editing, false);
+          if (sharedJournal && ownerOnly && !shared && file && retry.receiptPending && retry.receiptLocalKey) {
+            if (await receiptContentDigest(file) !== retry.receiptContentDigest) throw new Error('RECEIPT_ACCESS_UNVERIFIED');
+            var expected = attempt.receiptIntent || attempt.receiptCompletion?.intent;
+            await protectReceiptCleanup(context, retry, true, function (items) {
+              captureFileSave(context, attempt, retry, expected, items);
+            });
+          }
+          await commitOwned(context, retry, editing, false, attempt.firstStage, attempt.receiptCompletion);
           await finishExpense(context, attempt);
           return retry;
         }
@@ -1472,13 +1859,19 @@
           ownedTrip(context);
           validateOwnedExpense(expenseInput, file);
         }
+        var selectedDigest = sharedJournal && ownerOnly && !shared && file ? await receiptContentDigest(file) : null;
         if (owned && editing && file) assertManagedReceiptReferences(context, editing);
         var pending;
         if (editing && (!owned || file) && (editing.receiptPath || editing.receiptLocalKey)) {
           // Detached stores must use their configured put adapter. Native IDB
           // staging is specific to the shared browser journal.
+          if (owned && !shared && file && editing.receiptPending) {
+            var head = ownedTrip(context);
+            if (head.syncMutationId && head.syncDispatch === 'attempted')
+              throw new Error('RECEIPT_WAIT_FOR_TRIP');
+          }
           var stageReplacement = sharedJournal && owned && file && !attempt.localKey;
-          var replacementDigest = stageReplacement ? await receiptContentDigest(file) : null;
+          var replacementDigest = stageReplacement ? selectedDigest || await receiptContentDigest(file) : null;
           await withJournal(context, async function () {
             // A different form must not stage more bytes against a contested source.
             // Same-attempt retries above still use their original candidate and key.
@@ -1505,11 +1898,19 @@
             if (!stageReplacement) return;
             // Keep the source check, local write and intent publication together.
             // Neither the trip commit nor a network call belongs inside this lock.
-            var key = receiptLocalKey(expenseId) + ':' + receiptNonce();
-            queueUnderLock(context, { expenseId:expenseId, receiptLocalKey:key }, null, function (item) {
-              attempt.stagedReceipt = item;
-            });
-            await writeLocalReceipt(context, key, file, expenseId, replacementDigest);
+            var witness = ownerOnly && !shared && await newExpenseProof(context, expenseInput, file, replacementDigest, editing);
+            var reserved = witness && await resumeExpenseStage(context, witness, file, replacementDigest, editing);
+            var key = reserved ? reserved.localKey : receiptLocalKey(expenseId) + ':' + receiptNonce();
+            if (reserved) attempt.stagedReceipt = reserved;
+            else {
+              var firstSaveDigest = witness && await witness(expenseId, key);
+              assertExperienceCurrent(context);
+              assertExpenseSelection(context, editing);
+              queueUnderLock(context, { expenseId:expenseId, receiptLocalKey:key, firstSaveDigest:firstSaveDigest }, null, function (item) {
+                attempt.stagedReceipt = item;
+              });
+              await writeLocalReceipt(context, key, file, expenseId, replacementDigest, null, false, editing);
+            }
             attempt.localKey = key;
             var proof = await localReplacementProof(context, editing, key);
             assertExperienceCurrent(context);
@@ -1524,7 +1925,12 @@
         if (file && owned) {
           receiptLocalKeyValue = attempt.localKey || await putLocalReceipt(file, expenseId, null, function (item) {
             attempt.stagedReceipt = item;
-          });
+            // Capture the original row before any authorization or retry.
+            // Only its protection bit is expected to change before publishing.
+            attempt.firstStage = item && JSON.stringify({ ...item, persistenceUncertain:true });
+          }, expenseInput, selectedDigest, editing);
+          if (!editing && attempt.stagedReceipt?.firstSaveDigest)
+            attempt.id = expenseId = attempt.stagedReceipt.expenseId;
           attempt.localKey = receiptLocalKeyValue;
           receiptPendingValue = true;
           legacyReceiptData = '';
@@ -1546,7 +1952,8 @@
         }
         assertExperienceCurrent(context);
         var saved = { id: expenseId, amount: expenseInput.amount, currency: expenseInput.currency, category: expenseInput.category, date: expenseInput.date, note: expenseInput.note, receiptName: file ? file.name : editing && editing.receiptName || '', receiptType: file ? file.type : editing && editing.receiptType || '', receiptSize: file ? file.size : editing && editing.receiptSize || 0, receiptPath: receiptPathValue, receiptPending: receiptPendingValue };
-        if (file && receiptPathValue && !receiptPendingValue) {
+        if (selectedDigest && receiptPendingValue) saved.receiptContentDigest = selectedDigest;
+        else if (file && receiptPathValue && !receiptPendingValue) {
           saved.receiptContentDigest = await receiptContentDigest(file);
           assertExperienceCurrent(context);
         } else if (!file && editing?.receiptContentDigest) saved.receiptContentDigest = editing.receiptContentDigest;
@@ -1565,10 +1972,11 @@
         }
         attempt.originalExpense = editing;
         attempt.replacesReceipt = replacesReceipt;
+        if (pending) attempt.receiptIntent = pending;
         attempt.candidate = saved;
         await persistReceiptExpense(context, saved, editing, file || pending ? function (items) {
-          attempt.receiptCompletion = receiptSaveCompletion(context, saved, pending, items);
-        } : null);
+          return captureFileSave(context, attempt, saved, pending, items);
+        } : null, attempt.firstStage);
         await finishExpense(context, attempt);
         return saved;
       } finally { attempt.running = false; work.count -= 1; void flushReceiptCleanup(); }

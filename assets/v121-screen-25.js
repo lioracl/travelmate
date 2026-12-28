@@ -43,7 +43,11 @@
     }
     step('background', function () { view.background.forEach(function (element) { element.inert = false; }); });
     step('history', function () { if (window.TravelMateHistory) window.TravelMateHistory.closeOverlay('next25'); });
-    step('focus', function () { if (view.restoreFocus && view.trigger.isConnected) view.trigger.focus(); });
+    step('focus', function () {
+      if (!view.restoreFocus) return;
+      if (view.restorePlanFocus) view.restorePlanFocus();
+      else if (view.trigger.isConnected) view.trigger.focus();
+    });
     if (!failed) active = null;
     else throw firstError;
   }
@@ -54,9 +58,36 @@
       data.userId === view.userId && data.epoch === view.epoch && window.TravelMateCloud === view.cloud &&
       view.cloud?.currentIdentityGeneration?.() === view.generation;
   }
-  function shownActivity(focus) {
-    if (focus?.kind !== 'activity' || focus.id == null || !String(focus.id).trim()) return null;
-    return JSON.stringify([String(focus.id), focus.date, focus.time, focus.title, focus.duration]);
+  function scheduledVisit(data, focus) {
+    // A historical visit can predate the Plan module. Use only the admitted owner's
+    // route and re-check the canonical saved row once Plan has mounted.
+    if (!data.userId || data.userId !== data.ownerId || !focus.time ||
+        !['fixed', 'planned'].includes(focus.scheduleMode)) return false;
+    try {
+      var trip = window.TravelMateTripStore?.getRouteTrip?.(data.tripId, data.ownerId, 'schedule');
+      if (!trip || String(trip.id) !== data.tripId || String(trip.ownerId) !== data.ownerId ||
+          trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending) return false;
+      if (visitPending(data, trip)) return false;
+      var id = String(focus.id);
+      // Recheck the same visit that Today displayed, including link and child scope.
+      var display = window.TravelMateToday.forDisplay(trip, window);
+      var place = display.savedPlaces.find(row => String(row.id) === id);
+      return Boolean(place && place.name?.trim() && place.name === focus.title &&
+        place.date === focus.date && place.time === focus.time);
+    } catch (_) { return false; }
+  }
+  function visitPending(data, trip) {
+    if (!data.userId || data.userId !== data.ownerId) return false;
+    try {
+      trip = trip || window.TravelMateTripStore?.getRouteTrip?.(data.tripId, data.ownerId);
+      return !trip || ((trip.cloudRevision != null || trip.cloudUpdatedAt || trip.syncStatus === 'synced') &&
+        window.TravelMateCloud?.budgetProjectionState?.(data.tripId, data.userId, trip.cloudRevision) !== 'available');
+    } catch (_) { return true; }
+  }
+  function shownActivity(focus, data) {
+    if (focus?.id == null || !String(focus.id).trim()) return null;
+    if (focus.kind !== 'activity' && (focus.kind !== 'place' || !scheduledVisit(data, focus))) return null;
+    return JSON.stringify([focus.kind, String(focus.id), focus.date, focus.time, focus.title, focus.duration]);
   }
   function admitted(view) {
     if (view !== active || view.closing || view.root.inert || !view.root.isConnected) return null;
@@ -64,17 +95,30 @@
     if (!matchesView(view, data)) { close(false); return null; }
     return data;
   }
-  async function openPlanDestination(source, trigger, add) {
+  function activityRange(item, today) {
+    if (!item?.time) return 'ללא שעה';
+    var start = window.TravelMateToday.relativeStart(item, item.date);
+    var end = start === null ? null : start + item.duration;
+    if (!Number.isFinite(end) || !(item.duration > 0)) return item.time;
+    // Overview can open before Plan's clock module loads. Keep local wall times.
+    var minutes = Math.floor(end);
+    var until = String(Math.floor(minutes / 60) % 24).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
+    return item.time + '–' + until + (minutes >= 1440 ? (item.date < today ? ' (מאתמול)' : ' (למחרת)') : '');
+  }
+  async function openPlanDestination(source, trigger, add, upcoming) {
     var before = admitted(source);
     if (!before) return;
+    // The main action keeps the in-progress item, the next row can be a different activity.
+    function target(data) { return upcoming ? (data.current && data.upcoming) : data.focus; }
+    var shown = upcoming ? source.upcoming : source.activity;
     // A refresh can overtake the visible button. Show the new choice before acting.
     if (source.day !== before.model.today || source.phase !== before.model.phase ||
-        (!add && (!source.activity || shownActivity(before.focus) !== source.activity))) { refresh(); return; }
-    var id = add ? null : before.focus.id;
+        (!add && (!shown || shownActivity(target(before), before) !== shown))) { refresh(); return; }
+    var id = add ? null : target(before).id;
     function sameTrip() {
       var current = snapshot();
       return matchesView(source, current) && current.model.today === source.day &&
-        current.model.phase === source.phase && (add || shownActivity(current.focus) === source.activity);
+        current.model.phase === source.phase && (add || shownActivity(target(current), current) === shown);
     }
     function planContext() {
       if (active || document.body.dataset.tripView !== 'plan') return null;
@@ -115,14 +159,37 @@
     var planner = planContext();
     if (!planner) return;
     if (id !== null) {
-      var date = before.focus.date;
+      var date = target(before).date, isVisit = target(before).kind === 'place';
       function selectedOnDay(context) {
+        if (isVisit) return context && window.TravelMateActivityPresentation?.legacyScheduledPlace?.(context.trip, id)?.date === date;
         var rows = context?.trip.activities?.filter(function (item) { return item && String(item.id) === String(id); });
         return rows?.length === 1 && rows[0].date === date;
       }
       if (!selectedOnDay(planner) || window.TravelMatePlanner.openDay(date) === false) return;
-      // Selecting a day can synchronously redraw Plan and replace the activity.
-      if (sameTrip() && selectedOnDay(planContext())) window.TravelMateActivityPresentation.open(id, trigger);
+      // The legacy day card and the visible Plan day have independent selection.
+      // Use the existing day control, then resolve the exact row after the redraw.
+      if (!sameTrip() || !selectedOnDay(planContext())) return;
+      var plan = document.querySelector('#plan .v121-plan-native');
+      if (plan) {
+        var chip = [...plan.querySelectorAll('[data-wave-plan-date]')].find(node => node.dataset.wavePlanDate === date);
+        if (!chip || chip.disabled || chip.closest('[inert]')) return;
+        if (chip.getAttribute('aria-pressed') !== 'true') chip.click();
+        if (!sameTrip() || !selectedOnDay(planContext())) return;
+        var day = document.querySelector('#plan .v121-plan-native [data-wave-plan-day-section]');
+        if (!day || day.dataset.wavePlanDaySection !== date) return;
+        if (isVisit) {
+          var visit = [...day.querySelectorAll('[data-wave-saved-place-id]')].find(node => node.dataset.waveSavedPlaceId === String(id));
+          if (!visit || visit.closest('[inert]')) return;
+          day.open = true;
+          visit.focus();
+          return;
+        }
+        var row = [...day.querySelectorAll('[data-wave-activity-id]')].find(node => node.dataset.waveActivityId === String(id));
+        trigger = row?.querySelector('[data-wave-activity-open]');
+        if (!trigger || trigger.disabled || trigger.closest('[inert]')) return;
+        day.open = true;
+      }
+      if (!isVisit && sameTrip() && selectedOnDay(planContext())) window.TravelMateActivityPresentation.open(id, trigger);
     } else {
       var today = before.model?.phase === 'ACTIVE' ? before.model.today : undefined;
       window.TravelMateActivityPresentation.edit(null, trigger, today);
@@ -133,23 +200,44 @@
     var data = snapshot();
     if (!matchesView(active, data)) { close(false); return; }
     var root = active.root, model = data.model, focus = data.focus;
+    var pending = (focus?.kind === 'place' || model.todayItems.some(item => item.kind === 'place')) && visitPending(data);
+    var awaitingFocus = pending && focus?.kind === 'place';
+    var awaitingNext = pending && data.upcoming?.kind === 'place';
+    var checking = 'שיבוץ המקום השמור ממתין לאימות';
+    if (awaitingFocus) focus = null;
     root.querySelector('[data-next25-trip]').textContent = data.title;
     root.querySelector('[data-next25-date]').textContent = 'היום — ' + model.today + ' · ' + data.timezone;
-    root.querySelector('[data-next25-state]').textContent = data.upcoming ? 'הבא' : 'אין';
-    root.querySelector('[data-next25-activity]').textContent = data.upcoming ? data.upcoming.title : model.phase === 'BEFORE' ? 'הטיול טרם התחיל' : model.phase === 'AFTER' ? 'הטיול הסתיים' : 'אין עוד פעילויות היום';
-    root.querySelector('[data-next25-current]').textContent = data.current ? data.current.title + (data.endTime ? ' · עד ' + data.endTime : '') : 'אין פעילות שמתקיימת כעת';
-    root.querySelector('[data-next25-count]').textContent = model.todayItems.length ? model.todayItems.length + ' פעילויות היום' : 'אין פעילויות מתוכננות להיום';
+    var state = root.querySelector('[data-next25-state]');
+    var upcoming = root.querySelector('[data-next25-activity]');
+    upcoming.textContent = awaitingNext ? checking : data.upcoming ? data.upcoming.title : model.phase === 'BEFORE' ? 'הטיול טרם התחיל' : model.phase === 'AFTER' ? 'הטיול הסתיים' : 'אין עוד פעילויות היום';
+    if (data.upcoming && !awaitingNext) {
+      var nextTime = node('bdi', '', activityRange(data.upcoming, model.today));
+      nextTime.dir = 'ltr';
+      upcoming.append(' · ', nextTime);
+    }
+    active.upcoming = data.current && shownActivity(data.upcoming, data);
+    if (active.upcoming && active.nextAction) {
+      active.nextAction.setAttribute('aria-label', (data.upcoming.kind === 'place' ? 'מעבר למקום בתוכנית, ' : 'פרטי הפעילות הבאה, ') + upcoming.textContent);
+      if (!state.contains(active.nextAction)) state.replaceChildren(active.nextAction);
+    } else {
+      if (active.nextAction && document.activeElement === active.nextAction) root.querySelector('[data-next25-back]').focus();
+      state.replaceChildren(node('span', 'next25-state', data.upcoming ? 'הבא' : 'אין'));
+    }
+    root.querySelector('[data-next25-current]').textContent = awaitingFocus && data.current ? checking : data.current ? data.current.title + (data.endTime ? ' · עד ' + data.endTime : '') : 'אין פעילות שמתקיימת כעת';
+    root.querySelector('[data-next25-count]').textContent = pending ? 'ממתין לאימות השיבוצים' : model.todayItems.length === 1 ? 'פעילות אחת היום' : model.todayItems.length ? model.todayItems.length + ' פעילויות היום' : 'אין פעילויות מתוכננות להיום';
     var detail = root.querySelector('[data-next25-detail]');
     detail.replaceChildren(icon('fa-location-dot'));
-    var text = node('span', '', focus ? focus.title + ' · ' : 'אין פעילויות להצגה');
+    var text = node('span', '', awaitingFocus ? checking : focus ? focus.title + ' · ' : 'אין פעילויות להצגה');
     if (focus) {
-      var time = node('bdi', '', (focus.time || 'ללא שעה') + (data.endTime ? '–' + data.endTime : ''));
+      var time = node('bdi', '', activityRange(focus, model.today));
       time.dir = 'ltr'; text.append(time);
     }
     detail.append(text);
     active.day = model.today;
     active.phase = model.phase;
-    active.activity = shownActivity(focus);
+    active.activity = shownActivity(focus, data);
+    if (active.activity && focus.kind === 'place') detail.setAttribute('aria-label', 'מעבר למקום בתוכנית, ' + text.textContent);
+    else detail.removeAttribute('aria-label');
     if (detail.tagName === 'BUTTON') detail.disabled = !active.activity;
   }
   function mountHeader(view, slot) {
@@ -170,7 +258,7 @@
     observer.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:["hidden"]});
     view.releaseHeader = function () { observer.disconnect(); release(); };
   }
-  function open(trigger) {
+  function open(trigger, restorePlanFocus) {
     if (active || !window.TravelMateHistory) return;
     var data = snapshot();
     if (!data) return;
@@ -202,7 +290,7 @@
       text.append(node('strong', '', title), small); row.append(symbol, text); card.append(row); return row;
     }
     var next = row('הפעילות הבאה', '', 'fa-clock', 'data-next25-activity');
-    var state = node('span', 'next25-state'); state.dataset.next25State = ''; next.append(state);
+    var state = node('span'); state.dataset.next25State = ''; next.append(state);
     row('הפעילות הנוכחית', 'מוצגת רק אם הזמן מתאים', 'fa-calendar-days', 'data-next25-current');
     row('פעילויות היום', '', 'fa-calendar-check', 'data-next25-count');
     if(window.TravelMateActivityPresentation){var add=button('next25-add','הוספת פעילות');add.prepend(icon('fa-plus'));card.append(add);}
@@ -213,7 +301,7 @@
     var detail = window.TravelMateActivityPresentation ? button('next25-detail','פרטי הפעילות') : node('section', 'next25-detail'); detail.dataset.next25Detail = ''; detail.setAttribute('aria-live', 'polite');
     page.append(hero, main, detail); root.append(page);
     var dock = document.querySelector('[data-v121-dock]');
-    var view = active = {root:root, trigger:trigger, dock:dock, parent:dock && dock.parentNode, next:dock && dock.nextSibling,
+    var view = active = {root:root, trigger:trigger, restorePlanFocus:restorePlanFocus, dock:dock, parent:dock && dock.parentNode, next:dock && dock.nextSibling,
       cloud:window.TravelMateCloud, generation:window.TravelMateCloud?.currentIdentityGeneration?.(),
       tripId:data.tripId, ownerId:data.ownerId, userId:data.userId, epoch:data.epoch, controller:new AbortController(), background:[]};
     if (dock) page.append(dock);
@@ -226,6 +314,11 @@
     active.background.forEach(function (element) { element.inert = true; });
     mountHeader(active, headerSlot);
     var options = {signal:active.controller.signal};
+    if (detail.tagName === 'BUTTON') {
+      view.nextAction = button('next25-symbol', '');
+      view.nextAction.append(icon('fa-chevron-left'));
+      view.nextAction.addEventListener('click', function () { openPlanDestination(view, view.nextAction, false, true); }, options);
+    }
     if (add) add.addEventListener('click', function () { openPlanDestination(view, add, true); }, options);
     if (!plan.disabled) plan.addEventListener('click', function () {
       if (!admitted(view)) return;
@@ -250,6 +343,7 @@
     }, options);
     ['travelmate:planner-rendered','travelmate:places-updated','travelmate:activities-updated','travelmate:today-minute'].forEach(function (name) { document.addEventListener(name, refresh, options); });
     window.addEventListener('travelmate:local-trips-updated', refresh, options);
+    window.addEventListener('travelmate:trip-finance-authority-changed', refresh, options);
     window.addEventListener('focus', refresh, options);
     window.addEventListener('travelmate:account-context-changed', function () { close(false); }, options);
     window.addEventListener('pagehide', function () { close(false); }, options);

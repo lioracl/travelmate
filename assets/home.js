@@ -237,7 +237,10 @@
         end = value; return true;
       },
       shiftMonth: function (offset) {
-        reconcile(); month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1));
+        reconcile();
+        var next = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1));
+        // Keep the month within the four-digit civil dates supported by the inputs.
+        if (next.getUTCFullYear() >= 1900 && next.getUTCFullYear() <= 9999) month = next;
       },
       flexible: function (value) { reconcile(); flexible = Boolean(value); }
     };
@@ -292,12 +295,12 @@
   // Summary 05 state start
   function summaryFacts05(draft) {
     var preference = draft.preferences;
-    var format = new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+    var format = new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    var start = new Date(draft.dates.start + 'T12:00:00Z'), end = new Date(draft.dates.end + 'T12:00:00Z');
     var money = { ILS: '₪', EUR: '€', USD: '$' };
     return {
       destination: draft.destination.city + ', ' + draft.destination.country,
-      dates: format.format(new Date(draft.dates.start + 'T12:00:00Z')) + ' – ' +
-        format.format(new Date(draft.dates.end + 'T12:00:00Z')),
+      dates: format.formatRange ? format.formatRange(start, end) : format.format(start) + ' – ' + format.format(end),
       duration: draft.dates.days + ' ימים',
       budget: preference.budgetUnlimited ? 'ללא הגבלה' : preference.budget === null ? 'לא הוגדר' :
         String(preference.budget) + ' ' + (money[preference.budgetCurrency] || preference.budgetCurrency),
@@ -491,9 +494,10 @@
         // The check and journal transition share this synchronous exclusive turn.
         x.remote=admitted ? remote : 'UNKNOWN';x.revision++;commit();return clone(x);
       }); },
-      ack: function (r) { return locked(function (j,commit) {
+      ack: function (r, verify) { return locked(function (j,commit) {
         var x=active(j,r), trip=deps.canonical(x.tripId);
         deps.assertCurrent();
+        if (verify && !verify(trip)) throw new Error('CREATION_STALE');
         if (x.remote==='REJECTED' || !trip || String(trip.id)!==x.tripId || String(trip.ownerId||'')!==owner || trip.deleted || trip.deletedAt || trip.deletePending || trip.syncConflict || trip.syncStatus==='conflict') throw new Error('CREATION_UNRESOLVED');
         x.disposition='ACKNOWLEDGED';x.revision++;j.activeAttemptId=null;commit();return clone(x);
       }); },
@@ -1171,8 +1175,9 @@
         if (saved) { hydrateCachedTrips(); close(); }
         else error.textContent = 'שמירת התאריכים לא אושרה.';
       } catch (failure) {
-        if (current()) error.textContent = cloud.homeAdmission
-          ? 'השמירה לא הושלמה: '+failure.message : 'שמירת התאריכים לא אושרה.';
+        if (current()) error.textContent = failure.message==='TRIP_DATE_RANGE_REVIEW'
+          ? 'יש פריטים מחוץ לטווח החדש. בחרו טווח שכולל אותם או בדקו אותם בעריכת פרטי הטיול.'
+          : cloud.homeAdmission ? 'השמירה לא הושלמה: '+failure.message : 'שמירת התאריכים לא אושרה.';
       } finally {
         submitting = false;
         if (current()) save.disabled = editor.elements.start.disabled = editor.elements.end.disabled = false;
@@ -1294,7 +1299,10 @@
   var accountBackdrop = accountPanel.closest('[data-cloud-account-backdrop]');
   var accountOpenButtons = [].slice.call(document.querySelectorAll('[data-cloud-account-open]'));
   var lastAccountOpenButton = null;
-  authForm.addEventListener('input', function () { accountBackdrop.__travelMateSignInFocusGeneration = (accountBackdrop.__travelMateSignInFocusGeneration || 0) + 1; });
+  authForm.addEventListener('input', function (event) {
+    accountBackdrop.__travelMateSignInFocusGeneration = (accountBackdrop.__travelMateSignInFocusGeneration || 0) + 1;
+    if (['email','password','passwordConfirm'].includes(event.target.name)) clearAccountNotice();
+  });
 
   async function openAccountModal(event) {
     var admit = arguments[1];
@@ -1315,14 +1323,35 @@
     if (firstControl) firstControl.focus();
   }
 
+  function clearAccountNotice() {
+    var notice = accountBackdrop.__travelMateAuthNotice;
+    accountBackdrop.__travelMateAuthNotice = null;
+    if (notice && message.textContent === notice) setMessage('');
+  }
+
+  function clearAuthFormSecrets() {
+    clearAccountNotice();
+    var form = accountPanel.querySelector('[data-cloud-auth-form]');
+    if (form?.elements?.password) form.elements.password.value = '';
+    if (form?.elements?.passwordConfirm) form.elements.passwordConfirm.value = '';
+    var status = accountPanel.querySelector('[data-cloud-message]');
+    if (status?.dataset?.signupValidation === status?.textContent && status?.textContent) setMessage('');
+  }
+
   function closeAccountModal() {
+    if (accountPanel.dataset?.passwordEditing) return finishPasswordChange(true);
+    var wasOpen = !accountBackdrop.hidden;
+    if (wasOpen) clearAuthFormSecrets();
     accountBackdrop.__travelMateOpening = null;
     accountBackdrop.__travelMateSignInFocusGeneration = (accountBackdrop.__travelMateSignInFocusGeneration || 0) + 1;
     if (window.TravelMateSecurity && window.TravelMateSecurity.pauseCaptcha) window.TravelMateSecurity.pauseCaptcha();
     accountBackdrop.hidden = true;
     accountBackdrop.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('cloud-account-open');
-    if (lastAccountOpenButton) lastAccountOpenButton.focus();
+    if (wasOpen) {
+      var returnButton = document.querySelector?.('[data-home-account-entry]') || lastAccountOpenButton;
+      if (returnButton?.isConnected) returnButton.focus({ preventScroll: true });
+    }
   }
 
   accountOpenButtons.forEach(function (button) {
@@ -1345,7 +1374,10 @@
     else if (!accountPanel.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
   });
 
-  function setMessage(value, error) {
+  function setMessage(value, error, signupValidation) {
+    accountBackdrop.__travelMateAuthNotice = null;
+    if (signupValidation) message.dataset.signupValidation = value;
+    else delete message.dataset.signupValidation;
     var state = error ? 'error' : /התקבלה|נשלח|אושר|מסונכרן|הכול מסונכרן/.test(value) ? 'success' : 'info';
     message.textContent = value;
     message.classList.toggle('error', Boolean(error));
@@ -1417,7 +1449,7 @@
     const day=localDateString();
     if(lastGreetingDay!==day){
       lastGreetingDay=day;
-      if(document.body.dataset.homeScreen==='19')
+      if(['01','19','20'].includes(document.body.dataset.homeScreen))
         window.dispatchEvent(new CustomEvent('travelmate:home-rendered',{detail:{localDayChanged:true}}));
     }
     if(!currentSession || !currentSession.user)return;
@@ -1582,7 +1614,8 @@
     sessionGeneration += 1;
     currentSession = null;
     resetTripList(null, 'unavailable');
-    passwordChangeMode = false;
+    clearPasswordReceipt();
+    retirePasswordForm();
     document.body.classList.remove('is-authenticated');
     document.body.classList.remove('has-cached-trips');
     renderPersonalization(null);
@@ -1609,6 +1642,10 @@
     tripListSignedOut = !session && (tripListSignedOut || options?.signedOut === true);
     resetTripList(session, !session ? 'signed-out' : options?.skipSync ? 'unconfirmed' : 'loading');
     if (typeof wizardContinuity !== 'undefined' && wizardContinuity) wizardContinuity.accept(session);
+    // A same-account SDK event can precede the result. Rendering Home closes the dialog.
+    if (passwordOwner(passwordChangeMode)) return;
+    if (passwordReceipt && !passwordOwner(passwordReceipt.view)) clearPasswordReceipt();
+    retirePasswordForm();
     var user = session && session.user;
     var profile = personalizedUser(user);
     document.body.classList.toggle('is-authenticated', Boolean(session));
@@ -1616,8 +1653,11 @@
     hydrateCachedTrips();
     renderAdaptiveHome(Array.from(renderedTrips.values()));
     window.dispatchEvent(new CustomEvent('travelmate:home-auth', { detail: { authenticated: Boolean(session) } }));
-    if (passwordChangeMode && session) return;
     authForm.hidden = Boolean(session);
+    nativeAuthTabs.hidden = Boolean(session);
+    accountPanel.querySelector('#cloud-account-title').textContent = session ? 'החשבון שלי' :
+      v121AuthMode === 'signup' ? 'יצירת חשבון — אופציונלית' : v121AuthMode === 'recovery' ? 'שחזור גישה' : 'התחברות';
+    accountPanel.querySelector('[data-cloud-account-close]').setAttribute('aria-label', session ? 'סגירת חלון החשבון' : 'סגירת חלון ההתחברות');
     passwordForm.hidden = true;
     sessionPanel.hidden = !session;
     accountPanel.querySelector('[data-cloud-email]').textContent = session && session.user ? session.user.email : '';
@@ -1638,6 +1678,7 @@
     });
     if (session) {
       closeAccountModal();
+      if (options?.passwordDismissed) return;
       var pendingInvite = sessionStorage.getItem('travelmate-pending-invite');
       if (pendingInvite) {
         sessionStorage.removeItem('travelmate-pending-invite');
@@ -1652,23 +1693,83 @@
     }
   }
 
+  var passwordReceipt;
+  function passwordOwner(view, session = currentSession) {
+    return Boolean(view && view.api === cloud && view.owner && view.owner === session?.user?.id &&
+      view.owner === cloud.currentUserId() && view.generation === cloud.currentIdentityGeneration() &&
+      cloud.localStorageStatus?.().state === 'READY');
+  }
+
+  function clearPasswordReceipt() {
+    passwordReceipt?.node.remove();
+    passwordReceipt = null;
+  }
+
+  function showPasswordReceipt(view) {
+    if (!passwordOwner(view) || passwordChangeMode) return;
+    clearPasswordReceipt();
+    var node = document.createElement('p');
+    passwordReceipt = { view, node };
+    node.dataset.passwordUpdated = '';
+    node.setAttribute('role', 'status');
+    node.dir = 'rtl';
+    document.body.appendChild(node);
+    node.textContent = 'הסיסמה עודכנה בהצלחה.';
+    setTimeout(function () {
+      if (passwordReceipt?.node === node) clearPasswordReceipt();
+    }, 6000);
+  }
+
+  function passwordPending(busy) {
+    var button = passwordForm.querySelector('button[type="submit"]');
+    button.disabled = busy;
+    if (busy) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+    passwordForm.elements.newPassword.readOnly = busy;
+    passwordForm.elements.confirmPassword.readOnly = busy;
+    passwordForm.querySelector('[data-cloud-password-cancel]').textContent = busy ? 'סגירה בלי להמתין לתשובה' : 'ביטול';
+  }
+
+  function retirePasswordForm() {
+    if (!passwordChangeMode) return;
+    accountPanel.querySelector('#cloud-account-title').textContent = passwordChangeMode.title;
+    passwordChangeMode = false;
+    setMessage('');
+    passwordForm.hidden = true;
+    passwordForm.reset();
+    passwordPending(false);
+    delete accountPanel.dataset.passwordEditing;
+  }
+
   function showPasswordForm(session, isRecovery) {
+    var view = { api: cloud, owner: session?.user?.id, generation: cloud.currentIdentityGeneration() };
+    if (!passwordOwner(view, session)) return;
     if (typeof wizardContinuity !== 'undefined' && wizardContinuity) wizardContinuity.retire();
-    currentSession = session || currentSession;
-    passwordChangeMode = true;
+    clearPasswordReceipt();
+    retirePasswordForm();
+    clearAuthFormSecrets();
+    currentSession = session;
+    passwordChangeMode = view;
+    var title = accountPanel.querySelector('#cloud-account-title');
+    view.title = title.textContent;
+    title.textContent = isRecovery ? 'בחירת סיסמה חדשה' : 'שינוי סיסמה';
+    accountPanel.dataset.passwordEditing = 'true';
     authForm.hidden = true;
     sessionPanel.hidden = true;
     passwordForm.hidden = false;
     passwordForm.reset();
-    setMessage(isRecovery ? 'קישור השחזור אושר. בחר סיסמה חדשה לחשבון.' : 'בחר סיסמה חדשה לחשבון.');
-    openAccountModal();
-    passwordForm.elements.newPassword.focus();
+    for (var field of passwordForm.querySelectorAll('input')) field.setAttribute('aria-label', field.placeholder);
+    passwordPending(false);
+    setMessage(isRecovery ? 'קישור השחזור אושר. בחרו סיסמה חדשה לחשבון.' : 'בחרו סיסמה חדשה לחשבון.');
+    void openAccountModal(null, function () { return passwordChangeMode === view && passwordOwner(view); });
   }
 
-  function finishPasswordChange() {
-    passwordChangeMode = false;
-    passwordForm.hidden = true;
-    setSession(currentSession);
+  function finishPasswordChange(dismissOnly) {
+    var restore = passwordOwner(passwordChangeMode);
+    retirePasswordForm();
+    if (!restore) return closeAccountModal();
+    // Escape, backdrop and X restore local controls without following an invite or starting sync.
+    setSession(currentSession, dismissOnly === true ? { passwordDismissed: true, skipSync: true } : undefined);
   }
 
   async function synchronize(fromRetry) {
@@ -1683,17 +1784,23 @@
       return tripListLoad === request && currentTripListScope(scope);
     }
     try {
-      var trips = await scope.cloud.syncLocalTrips();
+      var trips = await scope.cloud.syncLocalTrips({automatic: !request.fromRetry});
       if (!isCurrent()) return;
-      request.phase = 'confirmed';
+      var conflict = trips.some(trip => trip.syncConflict || trip.syncStatus === 'conflict');
+      var incomplete = trips.some(trip => trip.syncMutationId || ['pending','unknown','failed'].includes(trip.syncStatus));
+      request.phase = conflict ? 'conflict' : incomplete ? 'unconfirmed' : 'confirmed';
       renderTrips(trips);
-      setMessage('הכול מסונכרן · ' + trips.length + ' טיולים זמינים בכל המכשירים');
+      if (!passwordChangeMode) {
+        if (conflict) setMessage('התנגשות בין גרסאות. השינויים במכשיר נשמרו לבדיקה.', true);
+        else if (incomplete) setMessage('הסנכרון נכשל או שטרם התקבל אישור. השינויים במכשיר נשמרו.', true);
+        else setMessage('הכול מסונכרן · ' + trips.length + ' טיולים זמינים בכל המכשירים');
+      }
     } catch (error) {
       if (!isCurrent()) return;
       request.phase = 'failed';
       console.error('TravelMate trip sync failed', error);
       var missingTable = /travel_trips|schema cache|does not exist/i.test(String(error && error.message || ''));
-      setMessage(missingTable ? 'טבלת סנכרון הטיולים עדיין לא הופעלה ב־Supabase.' : 'הסנכרון נכשל זמנית. הטיולים נשארו שמורים במכשיר.', true);
+      if (!passwordChangeMode) setMessage(missingTable ? 'טבלת סנכרון הטיולים עדיין לא הופעלה ב־Supabase.' : 'הסנכרון נכשל זמנית. הטיולים נשארו שמורים במכשיר.', true);
       notifyTripList();
     }
   }
@@ -1707,7 +1814,12 @@
     var focus=accountBackdrop.__travelMateSignInFocusGeneration;
     var mode=v121AuthMode, generation=sessionGeneration, api=cloud;
     var token=accountBackdrop.__travelMateFeedback={};
-    setMessage(text);
+    function report(value,error) {
+      setMessage(value,error);
+      accountBackdrop.__travelMateAuthNotice=value;
+    }
+    report(text);
+    syncAccountSubmit();
     function current() {
       return accountBackdrop.__travelMateFeedback===token && api===cloud && generation===sessionGeneration &&
         mode===v121AuthMode && accountBackdrop.__travelMateSignInFocusGeneration===focus;
@@ -1715,10 +1827,26 @@
     function writable() { return current() && message.textContent===text; }
     function finish() {
       if (accountBackdrop.__travelMateFeedback!==token) return;
-      if (!current() && message.textContent===text) setMessage('');
+      if (message.textContent===text) setMessage('');
       accountBackdrop.__travelMateFeedback=null;
+      syncAccountSubmit();
     }
-    return {current:current,writable:writable,finish:finish};
+    return {current:current,writable:writable,report:report,finish:finish};
+  }
+
+  function syncAccountSubmit() {
+    var submit=authForm.querySelector?.('.cloud-login-submit');
+    if(!submit)return;
+    var pending=Boolean(accountBackdrop.__travelMateFeedback);
+    var waiting=v121AuthMode==='recovery' && authForm.querySelector('[data-cloud-forgot]').disabled;
+    var resend=accountPanel.querySelector('[data-cloud-resend]');
+    resend.disabled=pending || Boolean(accountBackdrop.__travelMateResendCooldown);
+    submit.disabled=pending || waiting;
+    if(pending)submit.setAttribute('aria-busy','true');
+    else submit.removeAttribute('aria-busy');
+    submit.textContent=pending?'ממתינים לסיום הפעולה…':waiting?'אפשר לשלוח שוב תוך דקה':
+      isHomeDemonstration(['23','24'])?'המשך בהדגמה':v121AuthMode==='login'?'התחבר לחשבון':
+      v121AuthMode==='signup'?'צור חשבון':'שלח קישור לשחזור';
   }
 
   function isHomeDemonstration(screens) {
@@ -1733,6 +1861,7 @@
 
   authForm.addEventListener('submit', async function (event) {
     event.preventDefault();
+    if (accountBackdrop.__travelMateFeedback) return;
     if (v121AuthMode === 'signup') { accountPanel.querySelector('[data-cloud-signup]').click(); return; }
     if (v121AuthMode === 'recovery') { accountPanel.querySelector('[data-cloud-forgot]').click(); return; }
     if (stopDemoAuthentication()) return;
@@ -1744,22 +1873,18 @@
       return;
     }
     if(submitButton.disabled)return;
-    submitButton.disabled = true;
-    submitButton.setAttribute('aria-busy', 'true');
     var feedback=beginAccountFeedback('מתחבר/ת…');
     try {
       var result = await cloud.signIn(authForm.elements.email.value.trim(), authForm.elements.password.value);
-      if (result.error && feedback.writable()) { setMessage(authMessage(result.error), true); focusInvalidSignIn(result.error, focusGeneration); }
+      if (result.error && feedback.writable()) { feedback.report(authMessage(result.error), true); focusInvalidSignIn(result.error, focusGeneration); }
     } catch (error) {
       console.error('TravelMate sign in failed', error);
       if (feedback.writable()) {
-        setMessage(authMessage(error), true);
+        feedback.report(authMessage(error), true);
         focusInvalidSignIn(error, focusGeneration);
       }
     } finally {
       feedback.finish();
-      submitButton.disabled = false;
-      submitButton.removeAttribute('aria-busy');
     }
   });
 
@@ -1839,26 +1964,33 @@
 
   var v121AuthMode = 'login';
   function setV121AuthMode(mode) {
-    v121AuthMode = ['login','signup','recovery'].indexOf(mode)>=0 ? mode : 'login';
+    var next = ['login','signup','recovery'].indexOf(mode)>=0 ? mode : 'login';
+    if (v121AuthMode !== next) {
+      accountBackdrop.__travelMateSignInFocusGeneration = (accountBackdrop.__travelMateSignInFocusGeneration || 0) + 1;
+      clearAuthFormSecrets();
+    }
+    v121AuthMode = next;
     accountPanel.dataset.v121AuthMode=v121AuthMode;
     accountPanel.querySelector('#cloud-account-title').textContent=v121AuthMode==='login'?'התחברות':v121AuthMode==='signup'?'יצירת חשבון — אופציונלית':'שחזור גישה';
     authForm.elements.password.closest('label').hidden=v121AuthMode==='recovery';
     authForm.elements.password.required=v121AuthMode!=='recovery';
+    authForm.elements.password.disabled=v121AuthMode==='recovery';
+    authForm.elements.password.autocomplete=v121AuthMode==='signup'?'new-password':'current-password';
     var confirm=authForm.elements.passwordConfirm,confirmLabel=accountPanel.querySelector('[data-native-signup-confirm]');if(confirm&&confirmLabel){confirmLabel.hidden=v121AuthMode!=='signup';confirm.disabled=v121AuthMode!=='signup';confirm.required=v121AuthMode==='signup';if(confirm.disabled)confirm.value='';}
     accountPanel.querySelectorAll('[data-native-auth-mode]').forEach(function(button){button.setAttribute('aria-pressed',String(button.dataset.nativeAuthMode===v121AuthMode));});
-    var demo=isHomeDemonstration(['23','24']);
-    authForm.querySelector('.cloud-login-submit').textContent=demo?'המשך בהדגמה':v121AuthMode==='login'?'התחבר לחשבון':v121AuthMode==='signup'?'צור חשבון':'שלח קישור לשחזור';
+    syncAccountSubmit();
     if(window.TravelMateHomeNavigation){var screen=v121AuthMode==='login'?'23':'24';var current=window.TravelMateHomeNavigation.snapshot();if(current.screen!==screen||(screen==='24'&&current.authMode!==v121AuthMode))window.TravelMateHomeNavigation.navigate(screen,null,{authMode:v121AuthMode});}
   }
   var nativeAuthTabs=document.createElement('div');nativeAuthTabs.className='cloud-native-auth-tabs';nativeAuthTabs.setAttribute('aria-label','הרשמה ושחזור');[['signup','הרשמה'],['recovery','שחזור גישה']].forEach(function(pair){var b=document.createElement('button');b.type='button';b.dataset.nativeAuthMode=pair[0];b.textContent=pair[1];b.addEventListener('click',function(){setV121AuthMode(pair[0]);});nativeAuthTabs.append(b);});if(typeof accountPanel.insertBefore==='function')accountPanel.insertBefore(nativeAuthTabs,authForm);else accountPanel.appendChild(nativeAuthTabs);
   var nativeLoginBack=document.createElement('button'); nativeLoginBack.type='button';nativeLoginBack.className='cloud-native-login-back';nativeLoginBack.textContent='חזרה להתחברות';nativeLoginBack.addEventListener('click',function(){setV121AuthMode('login');});accountPanel.querySelector('.cloud-auth-secondary').append(nativeLoginBack);
   accountPanel.querySelector('[data-cloud-signup]').addEventListener('click', async function (event) {
     if(v121AuthMode!=='signup'){setV121AuthMode('signup');return;}
+    if(accountBackdrop.__travelMateFeedback)return;
     if (stopDemoAuthentication()) return;
     if (!authForm.reportValidity()) return;
-    if(authForm.elements.passwordConfirm&&authForm.elements.passwordConfirm.value!==authForm.elements.password.value){setMessage('הסיסמאות אינן תואמות.',true);authForm.elements.passwordConfirm.focus();return;}
+    if(authForm.elements.passwordConfirm&&authForm.elements.passwordConfirm.value!==authForm.elements.password.value){setMessage('הסיסמאות אינן תואמות.',true,true);authForm.elements.passwordConfirm.focus();return;}
     if (authForm.elements.password.value.length < 8) {
-      setMessage('ליצירת חשבון חדש נדרשת סיסמה של לפחות 8 תווים.', true);
+      setMessage('ליצירת חשבון חדש נדרשת סיסמה של לפחות 8 תווים.', true, true);
       authForm.elements.password.focus();
       return;
     }
@@ -1869,11 +2001,11 @@
     try {
       var result = await cloud.signUp(authForm.elements.email.value.trim(), authForm.elements.password.value, cloud.authRedirectUrl());
       if (!feedback.writable())return;
-      if (result.error) setMessage(authMessage(result.error), true);
-      else if (!result.data.session && result.data.user && Array.isArray(result.data.user.identities) && !result.data.user.identities.length) setMessage('כבר קיים חשבון עם הכתובת הזו. לחץ על „לא קיבלתי מייל” לשליחה חוזרת, או נסה להתחבר.');
-      else if (!result.data.session) setMessage('בקשת ההרשמה התקבלה. בדוק גם בספאם; אם המייל לא הגיע, לחץ על „שלח שוב”.');
+      if (result.error) feedback.report(authMessage(result.error), true);
+      else if (!result.data.session && result.data.user && Array.isArray(result.data.user.identities) && !result.data.user.identities.length) feedback.report('כבר קיים חשבון עם הכתובת הזו. לחץ על „לא קיבלתי מייל” לשליחה חוזרת, או נסה להתחבר.');
+      else if (!result.data.session) feedback.report('בקשת ההרשמה התקבלה. בדוק גם בספאם; אם המייל לא הגיע, לחץ על „שלח שוב”.');
     } catch (error) {
-      if(feedback.writable())setMessage(authMessage(error), true);
+      if(feedback.writable())feedback.report(authMessage(error), true);
     } finally {
       feedback.finish();
       button.disabled = false;
@@ -1881,6 +2013,7 @@
   });
   accountPanel.querySelector('[data-cloud-forgot]').addEventListener('click', async function (event) {
     if(v121AuthMode!=='recovery'){setV121AuthMode('recovery');return;}
+    if(accountBackdrop.__travelMateFeedback)return;
     if (stopDemoAuthentication()) return;
     if (!authForm.elements.email.reportValidity()) return;
     var button = event.currentTarget;
@@ -1890,24 +2023,26 @@
     try {
       var result = await cloud.resetPassword(authForm.elements.email.value.trim(), cloud.authRedirectUrl());
       if (result.error) {
-        if(feedback.writable())setMessage(authMessage(result.error), true);
+        if(feedback.writable())feedback.report(authMessage(result.error), true);
         button.disabled = false;
         return;
       }
-      if(feedback.writable())setMessage('קישור לאיפוס הסיסמה נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
-      button.textContent=feedback.current()?'נשלח · אפשר שוב בעוד דקה':'אפשר שוב בעוד דקה';
+      if(feedback.writable())feedback.report('קישור לאיפוס הסיסמה נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
+      button.textContent='שחזור · אפשר שוב בעוד דקה';
       setTimeout(function () {
         button.disabled = false;
         button.textContent = 'שכחתי סיסמה';
+        syncAccountSubmit();
       }, 60000);
     } catch (error) {
-      if(feedback.writable())setMessage(authMessage(error), true);
+      if(feedback.writable())feedback.report(authMessage(error), true);
       button.disabled = false;
     } finally {
       feedback.finish();
     }
   });
   accountPanel.querySelector('[data-cloud-resend]').addEventListener('click', async function (event) {
+    if(accountBackdrop.__travelMateFeedback)return;
     if (stopDemoAuthentication()) return;
     if (!authForm.elements.email.reportValidity()) return;
     var button = event.currentTarget;
@@ -1921,13 +2056,18 @@
     var sent = false;
     try {
       var result = await cloud.resendSignup(address, cloud.authRedirectUrl());
-      if (result.error) { if(sameForm() && feedback.writable())setMessage(authMessage(result.error), true); return; }
+      if (result.error) { if(sameForm() && feedback.writable())feedback.report(authMessage(result.error), true); return; }
       sent = true;
-      if(sameForm() && feedback.writable())setMessage('מייל אימות נוסף נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
-      button.textContent = sameForm()?'נשלח · אפשר שוב בעוד דקה':'אפשר שוב בעוד דקה';
-      setTimeout(function () { button.disabled = false; button.textContent = 'לא קיבלתי מייל · שלח שוב'; }, 60000);
+      if(sameForm() && feedback.writable())feedback.report('מייל אימות נוסף נשלח. בדוק גם בתיקיות ספאם וקידומי מכירות.');
+      accountBackdrop.__travelMateResendCooldown=true;
+      button.textContent = 'מייל אימות · אפשר שוב תוך דקה';
+      setTimeout(function () {
+        accountBackdrop.__travelMateResendCooldown=false;
+        button.disabled=Boolean(accountBackdrop.__travelMateFeedback);
+        button.textContent='לא קיבלתי מייל · שלח שוב';
+      }, 60000);
     } catch (error) {
-      if(sameForm() && feedback.writable())setMessage(authMessage(error), true);
+      if(sameForm() && feedback.writable())feedback.report(authMessage(error), true);
     } finally {
       feedback.finish();
       if (!sent) button.disabled = false;
@@ -1939,24 +2079,37 @@
   accountPanel.querySelector('[data-cloud-password-cancel]').addEventListener('click', finishPasswordChange);
   passwordForm.addEventListener('submit', async function (event) {
     event.preventDefault();
-    var password = passwordForm.elements.newPassword.value;
-    if (password !== passwordForm.elements.confirmPassword.value) {
-      setMessage('הסיסמאות אינן זהות. בדוק והקלד אותן שוב.', true);
+    var view = passwordChangeMode;
+    function current() {
+      return passwordChangeMode === view && !passwordForm.hidden && !accountBackdrop.hidden && passwordOwner(view);
+    }
+    if (!current() || view.saving) return;
+    var first = passwordForm.elements.newPassword, confirm = passwordForm.elements.confirmPassword;
+    if (first.value !== confirm.value) {
+      setMessage('הסיסמאות אינן זהות. בדקו והקלידו אותן שוב.', true);
+      confirm.focus();
       return;
     }
-    var button = passwordForm.querySelector('button[type="submit"]');
-    button.disabled = true;
+    view.saving = true;
+    passwordPending(true);
     setMessage('שומר את הסיסמה החדשה…');
-    var result = await cloud.updatePassword(password);
-    button.disabled = false;
-    if (result.error) {
-      setMessage(authMessage(result.error), true);
+    var result;
+    try {
+      result = await view.api.updatePassword(first.value);
+    } catch {
+      // A transport failure leaves the outcome unconfirmed. Never resend automatically.
+      result = null;
+    }
+    if (!current()) return;
+    view.saving = false;
+    passwordPending(false);
+    if (result?.error || result?.data?.user?.id !== view.owner) {
+      setMessage(result?.error ? authMessage(result.error) : 'לא התקבל אישור לשינוי הסיסמה. בדקו את מצב החשבון לפני ניסיון נוסף.', true);
+      if (document.activeElement === document.body) first.focus();
       return;
     }
-    passwordChangeMode = false;
-    passwordForm.hidden = true;
-    setSession(currentSession);
-    setMessage('הסיסמה עודכנה בהצלחה והחשבון מחובר.');
+    finishPasswordChange();
+    showPasswordReceipt(view);
   });
 
   if (form) {
@@ -2247,7 +2400,11 @@
       refreshSummaryCreation();
     }
 
-    var wizardSubmitBusy = false, summaryRefresh = 0, candidatePosition = null;
+    var wizardSubmitBusy = false, summaryRefresh = 0, candidatePosition = null, recoveryChoice = null;
+    function recoveryIdentity(trip) {
+      return trip && JSON.stringify([trip.ownerId,trip.id,trip.start,trip.end,trip.updatedAt,
+        trip.cloudRevision,trip.syncMutationId,trip.syncStatus]);
+    }
     function summaryStatus(message) {
       var node = summaryPanel && summaryPanel.querySelector('[data-wizard-summary-status]');
       if (node) node.textContent = message;
@@ -2305,12 +2462,19 @@
         else expiredWizardRange('summary');
       }, Math.max(1, Math.ceil(until - Date.now())));
     }
-    async function refreshSummaryCreation(restoreCreateFocus) {
+    async function refreshSummaryCreation(restoreCreateFocus, released) {
       if (!summaryPanel || !wizardSummaryActive()) return;
       cancelQuoteExpiry();
       var refresh=++summaryRefresh, presentation=creationPresentation;
       var button=summaryPanel.querySelector('[data-wizard-summary-create]');
       var recover=summaryPanel.querySelector('[data-wizard-summary-recover]'), release=summaryPanel.querySelector('[data-wizard-summary-release]');
+      function returnFocus(control) {
+        if (restoreCreateFocus && document.activeElement === document.body && !control.hidden && !control.disabled)
+          control.focus();
+      }
+      var keep=summaryPanel.querySelector('[data-wizard-summary-keep]');
+      recoveryChoice=null;
+      if (keep) keep.hidden=true;
       button.disabled=true; recover.hidden=true; release.hidden=true;
       if(wizardSubmitBusy) { summaryStatus('ממתינים לתוצאת השמירה. אין צורך ללחוץ שוב.'); return; }
       if (creation && creation.journal && creation.navigated) { summaryStatus('הטיול נשמר במכשיר. פותחים את סקירת הטיול.'); return; }
@@ -2328,24 +2492,50 @@
           var retry=creation && creation.journal && creation.draftRevision===draftRevision && creation.record.attemptId===record.attemptId && record.local==='NOT_WRITTEN' && record.remote==='NONE';
           if (retry) retry=creation.input===JSON.stringify({destination:destinationStep02B.destination(),dates:datesStep03.snapshot(),preferences:preferencesStep04.snapshot()}) &&
             JSON.stringify(creation.money)===JSON.stringify(creationBudget05(preferencesStep04.snapshot(),function(k){return localStorage.getItem(k);},Date.now()));
+          var saved = canonicalWizardTrip(record.tripId, creationOwner());
+          recoveryChoice={presentation,owner:creationOwner(),generation:creationGeneration(),
+            id:record.tripId,revision:record.revision,identity:recoveryIdentity(saved),keep:false};
+          if (!release.hidden) release.setAttribute('aria-describedby','wizard-summary-unavailable');
           if(!retry) {
+            recover.setAttribute('aria-describedby','wizard-summary-unavailable');
+            recover.textContent='בדיקת השמירה ופתיחת הטיול אם נשמר';
             recover.hidden=false; release.hidden=!(['PREPARED','NOT_WRITTEN'].includes(record.local)&&record.remote==='NONE');
-            var saved = record.local === 'CONFIRMED' && record.remote !== 'CONFIRMED'
-              ? canonicalWizardTrip(record.tripId, creationOwner()) : null;
             if (saved && !saved.deleted && !saved.deletedAt && !saved.deletePending &&
                 !saved.syncConflict && saved.syncStatus !== 'conflict') {
-              summaryStatus('הטיול נשמר במכשיר. השמירה בענן טרם אומתה. אפשר לבדוק ולפתוח את הטיול שנשמר.');
-              if (restoreCreateFocus && (document.activeElement === document.body || document.activeElement === button))
-                recover.focus();
+              var dates = datesStep03.snapshot();
+              var other = !creation?.input || creation.record?.attemptId !== record.attemptId ||
+                saved.start !== dates.start || saved.end !== dates.end ||
+                creation.input !== JSON.stringify({destination:destinationStep02B.destination(),
+                  dates:dates,preferences:preferencesStep04.snapshot()});
+              var confirmed = record.local === 'CONFIRMED' && record.remote === 'CONFIRMED';
+              var result = confirmed ? 'השמירה במכשיר ובענן אושרה.' :
+                record.local === 'CONFIRMED' ? 'הטיול נשמר במכשיר. השמירה בענן טרם אומתה.' :
+                'נמצא עותק במכשיר. השלמת השמירה טרם אומתה.';
+              var range = [saved.start,saved.end].every(v => /^\d{4}-\d{2}-\d{2}$/.test(v)) ?
+                ' \u2066' + saved.start + ' – ' + saved.end + '\u2069' : '';
+              recover.textContent = other ? 'פתיחת הטיול הקודם ויציאה מהטיוטה' : 'בדיקה ופתיחת הטיול שנשמר';
+              summaryStatus('הטיול הקודם' + range + ' · מזהה \u2066' + record.tripId + '\u2069. ' + result +
+                (other ? ' פתיחתו תסגור את הטיוטה המוצגת בלי לשמור את השינויים בה.' : ''));
+              if (keep && other && confirmed && !cloud.homeAdmission) {
+                recoveryChoice.keep=true;
+                keep.hidden=false;
+              }
+            } else if (!release.hidden) {
+              summaryStatus('הניסיון הקודם לא נכתב. אפשר לשחרר אותו וליצור טיול מהפרטים הנוכחיים.');
             } else {
-              summaryStatus('קיים ניסיון יצירה קודם. ניתן לבדוק ולפתוח טיול שנשמר; תוצאה לא ידועה לא תישלח שוב.');
+              summaryStatus('לא ניתן לאמת שהטיול נשמר. אפשר לבדוק שוב. יצירת טיול נוסף חסומה כדי למנוע כפילות.');
             }
+            returnFocus(release.hidden ? recover : release);
             return;
           }
         }
         var money = creationBudget05(preferencesStep04.snapshot(),function(k){return localStorage.getItem(k);},Date.now());
         watchSummaryQuote(money.budgetFx, refresh, presentation);
-        button.disabled=false;summaryStatus('יצירה תשמור טיול חדש מהפרטים המוצגים.');
+        button.disabled=false;
+        summaryStatus(retry ? 'הטיול לא נשמר. הפרטים נשארו בטופס. אפשר לנסות שוב עם אותם פרטים.' :
+          released ? 'הניסיון שלא נכתב שוחרר. אפשר ליצור טיול מהפרטים המוצגים.' :
+          'יצירה תשמור טיול חדש מהפרטים המוצגים.');
+        returnFocus(button);
       } catch(error) { if(refresh===summaryRefresh && presentation===creationPresentation && wizardSummaryActive())summaryStatus(creationBlockedMessage(error)); }
     }
     function releaseWizardSubmission(submission) {
@@ -2356,7 +2546,8 @@
         expiredWizardRange('summary');
         return;
       }
-      refreshSummaryCreation(submission.restoreCreateFocus);
+      var samePresentation=submission.presentation===creationPresentation;
+      refreshSummaryCreation(samePresentation && submission.restoreCreateFocus, samePresentation && submission.released);
     }
     function retireAcknowledgedCreation(attempt, record, receipt) {
       // Journal completion owns bookkeeping; presentation owns UI and navigation.
@@ -2367,12 +2558,23 @@
       creationLifecycle += 1;
       creation = null;
     }
-    async function recoverSummaryCreation(releaseOnly) {
-      if(!wizardSummaryActive() || wizardSubmitBusy)return;
-      var submission={};wizardSubmitBusy=submission;var presentation=creationPresentation, attempt=creation;
+    async function recoverSummaryCreation(releaseOnly, keepDraft) {
+      var shown = recoveryChoice;
+      if (!wizardSummaryActive() || wizardSubmitBusy || !shown || shown.presentation !== creationPresentation ||
+          keepDraft && !shown.keep) return;
+      var trigger=summaryPanel.querySelector(releaseOnly?'[data-wizard-summary-release]':'[data-wizard-summary-recover]');
+      if (keepDraft) trigger=summaryPanel.querySelector('[data-wizard-summary-keep]');
+      var submission={presentation:creationPresentation,restoreCreateFocus:document.activeElement===trigger};
+      wizardSubmitBusy=submission;var presentation=creationPresentation, attempt=creation;
+      summaryStatus(releaseOnly?'בודקים את הניסיון הקודם…':'בודקים אם הטיול נשמר…');
       try {
         var owner=creationOwner(),journal=wizardJournal(),record=await journal.inspect();
-        if(!record || presentation!==creationPresentation || !wizardSummaryActive())return;
+        function matches(trip) {
+          return presentation===creationPresentation && wizardSummaryActive() && shown.owner===creationOwner() &&
+            shown.generation===creationGeneration() && recoveryIdentity(trip)===shown.identity;
+        }
+        if (!record || record.tripId!==shown.id || record.revision!==shown.revision ||
+            !matches(canonicalWizardTrip(record.tripId,owner))) return;
         if (cloud.homeAdmission) {
           var ctx=cloud.homeAdmission.bind();
           var current=function () { return presentation===creationPresentation && wizardSummaryActive() && creationOwner()===owner && creationGeneration()===ctx.generation; };
@@ -2393,7 +2595,8 @@
             if (!current() || record.remote!=='CONFIRMED') return;
           }
         }
-        var receipt = releaseOnly ? await journal.releaseUnwritten(record) : await journal.ack(record);
+        var receipt = releaseOnly ? await journal.releaseUnwritten(record) :
+          await journal.ack(record,cloud.homeAdmission ? undefined : matches);
         if (cloud.homeAdmission) {
           cloud.homeAdmission.verify(ctx);
           if (!current()) return;
@@ -2401,19 +2604,21 @@
         }
         retireAcknowledgedCreation(attempt, record, receipt);
         if(presentation!==creationPresentation || !wizardSummaryActive())return;
+        if (keepDraft) return;
         if (!releaseOnly) {
           var saved=canonicalWizardTrip(record.tripId,owner);
+          if (!cloud.homeAdmission && !matches(saved)) return;
           if (!saved || saved.deleted || saved.deletedAt || saved.deletePending || saved.syncConflict || saved.syncStatus==='conflict') throw new Error('CREATION_UNRESOLVED');
           if(presentation!==creationPresentation || !wizardSummaryActive() || creationOwner()!==owner)return;
         }
-        if(releaseOnly)summaryStatus('הניסיון שלא נכתב שוחרר. ניתן לאשר יצירה מחדש.');
+        if(releaseOnly)submission.released=true;
         else location.href='trip/custom/index.html?id='+encodeURIComponent(record.tripId)+'&owner='+encodeURIComponent(owner);
       } catch(error) { if(presentation===creationPresentation && wizardSummaryActive())summaryStatus(creationBlockedMessage(error)); }
       finally { releaseWizardSubmission(submission); }
     }
     async function createSummaryTrip() {
       if(!wizardSummaryActive() || wizardSubmitBusy)return;
-      var submission={restoreCreateFocus:document.activeElement===summaryPanel.querySelector('[data-wizard-summary-create]')};
+      var submission={presentation:creationPresentation,restoreCreateFocus:document.activeElement===summaryPanel.querySelector('[data-wizard-summary-create]')};
       wizardSubmitBusy=submission;var presentation=creationPresentation, revision=draftRevision;
       refreshSummaryCreation();
       try {
@@ -2582,6 +2787,10 @@
       if (endInput.value !== fields.end) endInput.value = fields.end;
       renderWizardDuration(datesPanel.querySelector('[data-wizard-dates-duration]'), pendingDateFields ? 0 : state.days);
       datesPanel.querySelector('[data-wizard-dates-flexible]').checked = state.flexible;
+      var previousMonth = datesPanel.querySelector('[data-wizard-dates-prev]');
+      var nextMonth = datesPanel.querySelector('[data-wizard-dates-next]');
+      setWizardCommand(previousMonth, state.month === '1900-01', nextMonth);
+      setWizardCommand(nextMonth, state.month === '9999-12', previousMonth);
       var monthDate = new Date(state.month + '-01T12:00:00Z');
       datesPanel.querySelector('[data-wizard-dates-month]').textContent =
         new Intl.DateTimeFormat('he-IL', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(monthDate);
@@ -2800,6 +3009,7 @@
         return;
       }
       if (event.target.closest('[data-wizard-summary-create]')) { createSummaryTrip(); return; }
+      if (event.target.closest('[data-wizard-summary-keep]')) { recoverSummaryCreation(false,true); return; }
       if (event.target.closest('[data-wizard-summary-recover]')) { recoverSummaryCreation(false); return; }
       if (event.target.closest('[data-wizard-summary-release]')) { recoverSummaryCreation(true); return; }
       if (!event.target.closest('[data-wizard-summary-destination],[data-wizard-summary-dates],[data-wizard-summary-preferences],[data-wizard-summary-back]')) return;

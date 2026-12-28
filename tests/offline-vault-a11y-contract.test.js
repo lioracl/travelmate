@@ -18,11 +18,39 @@ test('offline core includes release-critical Overview lazy assets', () => {
   });
 });
 
-test('Trip Health Check verifies local trip and cache instead of service-worker control alone', () => {
-  assert.match(brief, /TravelMateTripStore&&w\.TravelMateTripStore\.getTrip/);
-  assert.match(brief, /await caches\.keys\(\)/);
-  assert.match(brief, /cache\.match\(canonical,\{ignoreSearch:true\}\)/);
-  assert.doesNotMatch(brief, /serviceWorker&&navigator\.serviceWorker\.controller/);
+test('Trip Health Check verifies local trip and cache instead of service-worker control alone', async () => {
+  // The controlling worker names its cache. A hit in another build cannot prove readiness.
+  const offline = brief.slice(brief.indexOf('async function offline('), brief.indexOf('function weather()'));
+  const sha = '20261015-03', cacheRevision = 'travelmate-smart-v266-' + sha;
+  for (const state of ['absent trip', 'different build only', 'current']) {
+    const calls = [];
+    const w = {
+      location: {href: 'https://synthetic.invalid/trip/custom/index.html?id=T&owner=A'},
+      TravelMateTripStore: {getTrip(id, owner) {
+        calls.push([id, owner]);
+        return state === 'absent trip' ? null : {id, ownerId: owner};
+      }},
+      navigator: {serviceWorker: {controller: {postMessage(request, [port]) {
+        calls.push(request.type);
+        port.reply({data:{sha, cacheRevision}});
+      }}}},
+      MessageChannel: class {
+        port1 = {close() {}};
+        port2 = {reply: event => this.port1.onmessage(event), close() {}};
+      },
+      caches: {async match(entry, options) {
+        calls.push([entry, options.cacheName, options.ignoreSearch]);
+        return options.cacheName !== cacheRevision || state === 'current' ? {ok:true} : undefined;
+      }}
+    };
+    const run = require('node:vm').runInNewContext(offline + '\noffline', {w, URL, setTimeout, clearTimeout});
+    const result = await run({id:'T',ownerId:'A'});
+    assert.equal(result.ready, state === 'current', state);
+    const expected = [['T', 'A']];
+    if (state !== 'absent trip') expected.push('GET_BUILD',
+      ['https://synthetic.invalid/trip/custom/index.html', cacheRevision, true]);
+    assert.deepEqual(calls, expected, state);
+  }
 });
 
 test('Document health comes from the authenticated vault metadata result only', () => {

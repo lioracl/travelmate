@@ -22,7 +22,7 @@
 #modal-destination .wizard-summary-preview-cards small{font-size:11px;color:#697c96}
 #modal-destination .wizard-summary-create{min-height:56px;border:0;border-radius:18px;background:#087bee;color:#fff;font:inherit;font-size:20px;font-weight:700}
 #modal-destination .wizard-summary-create:disabled{opacity:.55;cursor:not-allowed}
-#modal-destination #wizard-summary-unavailable{text-align:center;margin:0;color:#76553c;font-size:13px}
+#modal-destination #wizard-summary-unavailable{overflow-wrap:anywhere;text-align:center;margin:0;color:#76553c;font-size:13px}
 #modal-destination .wizard-summary-back{min-height:45px;border:0;background:transparent;color:#126cc0;font:inherit;font-weight:700;cursor:pointer}
 #modal-destination .wizard-summary-05 button:focus-visible{outline:3px solid #147bf0;outline-offset:3px}
 @media(max-width:430px){#modal-destination .wizard-summary-05{gap:12px}#modal-destination .wizard-summary-hero{min-height:150px}#modal-destination .wizard-summary-grid button{min-height:76px}}
@@ -88,4 +88,19 @@ html body.home-page #modal-destination[data-wizard-stage="summary"] .wizard-summ
 #modal-destination .wizard-summary-grid [data-wizard-summary-interests] {
   overflow-wrap: anywhere;
   line-height: 1.35;
+}
+
+html body.home-page #modal-destination[data-wizard-stage="summary"] :is([data-wizard-summary-release],[data-wizard-summary-recover],[data-wizard-summary-keep]):not([hidden]) {
+  min-height:48px;
+  padding:10px 14px;
+  scroll-margin-block:12px;
+  border:1px solid var(--tm-w-line);
+  border-radius:14px;
+  background:var(--tm-w-card);
+  color:var(--tm-w-ink);
+  -webkit-text-fill-color:currentColor;
+  font:inherit;
+  font-weight:700;
+  overflow-wrap:anywhere;
+  cursor:pointer;
 }

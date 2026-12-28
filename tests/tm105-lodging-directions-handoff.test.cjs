@@ -38,7 +38,7 @@ function lodging(savedPlaces, activity={ linkedHotelId:'hotel' }) {
     doc.body.dataset.places40='active';
     doc.body.emit('travelmate:wave20-ready');
   }
-  return {direction,ready,opened,pages,setPlaces:rows=>{trip={...trip,savedPlaces:rows};}};
+  return {doc,direction,ready,opened,pages,setPlaces:rows=>{trip={...trip,savedPlaces:rows};}};
 }
 
 const hotel={id:'hotel',name:'QA hotel',ownerId:'A',tripId:'T',category:'hotel'};
@@ -74,3 +74,29 @@ test('41-02 revalidates the same saved place when the navigation surface becomes
   assert.deepEqual(f.pages,['places']);
   assert.deepEqual(f.opened,[]);
 });
+
+for(const when of ['before click','while loading']){
+  for(const linked of [false,true]){
+    test('41-02 refuses a changed destination '+when+' linked='+linked,()=>{
+      const first={...hotel,category:linked?'':'hotel',address:'First'};
+      const f=lodging([first]),control=f.direction();
+      if(when==='while loading')control.click();
+      f.setPlaces([{...first,address:'Second'}]);
+      if(when==='before click')control.click();
+      f.ready();assert.deepEqual(f.opened,[]);
+      assert.equal(f.pages.length,when==='before click'?0:1);
+    });
+  }
+}
+for(const action of ['directions','expense','document']){
+  test('41 refresh restores the same action and identity after reorder: '+action,()=>{
+    const other={...hotel,id:'other',name:'Second'};
+    const f=lodging([hotel,other]),doc=f.doc;
+    const controls=()=>doc.querySelectorAll('[data-screen41-'+action+']');
+    const first=controls()[0];first.focus();
+    f.setPlaces([other,hotel]);doc.body.emit('travelmate:places-updated');
+    assert.notEqual(controls()[1],first);assert.equal(doc.activeElement===controls()[1],true);
+    f.setPlaces([other]);doc.body.emit('travelmate:places-updated');
+    assert.equal(doc.activeElement===doc.querySelector('.s41-back'),true);
+  });
+}

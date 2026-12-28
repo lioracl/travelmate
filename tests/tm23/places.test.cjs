@@ -43,6 +43,21 @@ for(const invalid of [{ownerId:'B'},{tripId:'U'},{deletedAt:'2028-01-02'},{delet
     assert.equal(f.render().includes('A only'),false);
   });
 }
+for(const kind of ['valid','retired','duplicate','owner','gone']){
+  test('53 | back resolves the current saved identity or returns to its list: '+kind,()=>{
+    const f=view(), s=f.s, place=f.trip.savedPlaces[0];
+    Object.assign(s,{screen:'53',selectedId:String(place.id),providerDetail:null,draftPicker:null,planFreeTime:null,
+      savedDetailOpener:{screen:'12',key:'place-'+place.id},placementControl:()=>null});
+    s.root.querySelector=()=>null;
+    vm.runInContext(slice('back','closeSub'),s);
+    if(kind==='retired')place.deletedAt='2028-01-02';
+    if(kind==='owner')place.ownerId='B';
+    if(kind==='gone')f.trip.savedPlaces=[];
+    if(kind==='duplicate')f.trip.savedPlaces.push({...place});
+    s.back();
+    assert.deepEqual(f.opened,kind==='valid'?[['11',null,String(place.id)]]:[['12']]);
+  });
+}
 for(const bad of ['','  ',{},false,[]]){
   test('08 | reject ambiguous row identifiers '+JSON.stringify(bad),()=>{
     const f=view();f.trip.savedPlaces[0].id=bad;
@@ -80,6 +95,27 @@ for(const extra of [{tripId:'U'},{ownerId:'B'},{deletedAt:'2028-01-02'},{deleteP
     assert.ok(relation.protected);
     assert.equal(relation.activity,undefined);
     assert.equal(relation.scheduled,null);
+  });
+}
+for(const conflict of ['duplicate','reverse','hotel','deleted','orphan']){
+  test('12 | neither status filter claims a protected '+conflict+' relationship',()=>{
+    const f=view(),p=f.trip.savedPlaces[0];
+    p.linkedActivityId='a';
+    const a={id:'a',savedPlaceId:p.id,date:'2028-03-01'};
+    f.trip.activities=[a];
+    if(conflict==='duplicate')f.trip.savedPlaces.push({...p});
+    if(conflict==='reverse')f.trip.activities.push({...a,id:'b'});
+    if(conflict==='hotel')a.linkedHotelId='other';
+    if(conflict==='deleted')a.deletedAt='2028-03-01';
+    if(conflict==='orphan')delete p.linkedActivityId;
+    f.s.screen='12';
+    if(conflict!=='duplicate')assert.equal(f.s.relationship(f.trip,p).protected,true);
+    for(const filter of ['scheduled','only']){
+      f.s.savedMode=filter;
+      assert.equal(f.s.rowsFor(f.s.context(),null).length,0);
+    }
+    f.s.savedMode='all';
+    assert.ok(f.s.rowsFor(f.s.context(),null).length);
   });
 }
 test('12 | two places cannot both claim the same visit, including an invalid hidden row',()=>{
@@ -662,3 +698,32 @@ for(const route of ['observer','explicit'])test('C4 '+route+' mount must not not
   assert.equal(h.effects.length,2);
   assert.equal(panel.dataset.searchExecutedWithCategory,undefined);
 });
+
+for(const kind of ['collision','forward','undo-forward','undo-reverse','undo-pad','undo-hotel','undo-unrelated']){
+ test('65 | no draft crosses a conflicting identity under the lock: '+kind,async t=>{
+   const x=await placesWriter(t,{id:' 7 '}),receipt=kind.startsWith('undo')?await x.schedule():null;
+   const id=receipt?.activityId||'activity-place-fixed';
+   x.s.crypto={randomUUID:()=> 'fixed'};
+   const edit=x.cloud.editTripFields,before=JSON.stringify(x.disk());
+   let reached=false,proposed=false,retained=false;
+   x.cloud.editTripFields=(...args)=>{
+     const build=args[5];
+     args[5]=row=>{
+       reached=true;
+       const live=JSON.parse(JSON.stringify(row));
+       if(kind==='collision')live.activities.push({id,title:'Unrelated'});
+       else if(kind==='undo-reverse')live.activities.push({id:'other',savedPlaceId:'7'});
+       else if(kind==='undo-pad')live.activities.push({id:'other',savedPlaceId:' 7 '});
+       else if(kind==='undo-hotel')live.activities.push({id:'other',linkedHotelId:' 7 '});
+       else if(kind==='undo-unrelated')live.activities.push({id:'other',savedPlaceId:'8'});
+       else live.savedPlaces.push({id:'other',linkedActivityId:id});
+       const draft=build(live);proposed=true;
+       if(kind==='undo-unrelated')retained=draft.activities.at(-1).savedPlaceId==='8';
+       throw Error('STOP_BEFORE_WRITE');
+     };
+     return edit.apply(x.cloud,args);
+   };
+   await assert.rejects(receipt?receipt.undo(x.guard):x.schedule());
+   assert.equal(reached,true);assert.equal(proposed,kind==='undo-unrelated');assert.equal(retained,proposed);assert.equal(JSON.stringify(x.disk()),before);
+ });
+}

@@ -40,8 +40,18 @@
    return JSON.stringify([nearby(trip.activities.filter(item=>item.id!==target.id)),nearby(trip.savedPlaces||[])]);
   }
 
+  function sameAppliedMove(trip, move) {
+   if(!trip || !move)return false;
+   if(!move.receipted){
+    const identity=trip.syncMutationId || trip.syncSaveAck?.mutationId;
+    return identity===move.mutationId && trip.updatedAt===move.stamp;
+   }
+   return trip.syncSmartUndo?.operationId===move.mutationId &&
+    trip.syncSmartUndo.appliedAt===trip.updatedAt;
+  }
+
   function scopedUndo(trip, move) {
-   if(!move?.mutationId || token?.state!=='undoable')throw Error('SMART_TRIP_UNDO_UNAVAILABLE');
+   if(!move?.mutationId || token?.state!=='undoable' || !sameAppliedMove(trip,move))throw Error('SMART_TRIP_UNDO_UNAVAILABLE');
    const target=movedActivity(trip,token.activityId);
    if(!target || JSON.stringify(timing(target))!==move.target || neighboringTiming(trip,target)!==move.neighbors)
     throw Error('SMART_TRIP_UNDO_CONFLICT');
@@ -74,7 +84,8 @@
      if(String(saved.id)!==captured.id || String(saved.ownerId||'')!==captured.owner ||
         !saved.syncMutationId || saved.syncMutationId===before.syncMutationId || records?.length!==1 || records[0].time!==time)
       throw Error('SMART_TRIP_SAVE_FAILED');
-     if(kind==='apply')applied={mutationId:saved.syncMutationId,target:JSON.stringify(timing(records[0])),neighbors:neighboringTiming(saved,records[0])};
+     if(kind==='apply')applied={mutationId:saved.syncMutationId,stamp:saved.updatedAt,
+      receipted:!!saved.syncSmartUndo,target:JSON.stringify(timing(records[0])),neighbors:neighboringTiming(saved,records[0])};
     }
     if(!admission && !options.scopedSave && asynchronous &&
        (String(saved.id)!==String(action.result.trip.id) ||
@@ -100,6 +111,7 @@
    function stillCurrent(trip){
     if(!current())return false;
     if(!target)return true;
+    if(kind==='undo' && !sameAppliedMove(trip,applied))return false;
     const latest=movedActivity(trip,stepToken.activityId);
     return !!latest&&JSON.stringify(timing(latest))===expected&&neighboringTiming(trip,latest)===neighbors;
    }
@@ -301,7 +313,7 @@
    var trip=read();if(!trip){panel.textContent='הטיול אינו זמין בחשבון הנוכחי.';return;}
    var context=win.TravelMateTripContext,now=new Date(),opening={};(trip.activities||[]).concat(trip.savedPlaces||[]).forEach(function(item){if(!win.TravelMateOpeningHours||!item.openingHours||!item.time)return;var moment=new Date(item.date+'T'+item.time+':00'),at=win.TravelMateOpeningHours.statusAt(item.openingHours,moment),end=win.TravelMateOpeningHours.statusAtMinutes(item.openingHours,moment,Number(item.duration||60));opening[item.id]={status:at.state==='closed'?'closed':at.state==='open'&&end.state==='closed'?'closing':'unknown',source:at.source};});var liveSnapshot=win.TravelMatePlanLiveRouting&&typeof win.TravelMatePlanLiveRouting.getSnapshot==='function'?win.TravelMatePlanLiveRouting.getSnapshot():null,transitionById=selectLiveTransitions(liveSnapshot,trip,now.getTime()),weatherContext=win.TravelMateWeatherContext||null,weatherByKey=buildWeatherByKey(trip,weatherContext);var result=engine.analyze({trip:trip,now:now,context:context,transitionById:transitionById,openingById:opening,offline:win.navigator.onLine===false,weatherByKey:weatherByKey,weather:weatherContext&&typeof weatherContext.snapshot==='function'?weatherContext.snapshot():null});
    var items=result.recommendations.map(function(item){return '<li><strong>'+escape(item.title)+'</strong><p>'+escape(item.reason)+'</p><small>'+escape(item.provenance)+' · '+escape({high:'ביטחון גבוה',medium:'הערכה',low:'לא מאומת'}[item.confidence])+'</small> <a href="'+escape(item.action.href)+'">פתיחה</a></li>';}).join('');alternativeByKey={};var alternativeHtml=(result.alternatives||[]).map(function(item){alternativeByKey[item.key]=item;return '<li><strong>'+escape(item.title)+'</strong><p>'+escape(item.oldTime)+' ← '+escape(item.newTime)+' · '+escape(item.reason)+'</p><small>'+escape(item.provenance)+' · '+escape({high:'ביטחון גבוה',medium:'הערכה',low:'לא מאומת'}[item.confidence]||'לא מאומת')+'</small><button type="button" data-smart-alternative="'+escape(item.key)+'">תצוגה מקדימה לחלופה</button></li>';}).join('');
-   var moves=(trip.activities||[]).filter(function(item){var mode=context.scheduleMode(item);return item.done!==true&&item.date===result.date&&mode!=='fixed'&&mode!=='window'&&/^\d{2}:\d{2}$/.test(item.time||'');});
+   var moves=(trip.activities||[]).filter(function(item){return item&&item.date===result.date&&engine.allowsTimeMove?.(item,context.scheduleMode(item))&&/^\d{2}:\d{2}$/.test(item.time||'');});
    var state=flow.state(),content='';
    if(state==='preview'||state==='confirmed')content='<p>תצוגה מקדימה: '+escape(preview.oldTime)+' ← '+escape(preview.newTime)+'. יתר הפעילויות לא יוזזו; יש לבדוק את התאמת השעה.</p><button type="button" data-smart-step="'+(state==='preview'?'confirm':'apply')+'">'+(state==='preview'?'אישור השינוי':'החלת השינוי')+'</button><button type="button" data-smart-step="cancel">ביטול</button>';
    else if(state==='undoable')content='<p>השעה נשמרה.</p><button type="button" data-smart-step="undo">ביטול השינוי האחרון</button>';

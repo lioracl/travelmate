@@ -441,3 +441,22 @@ for(const mode of ['note','row','detail'])test('E1 • under-lock same value fro
  const prior=c.m.get(active);await release();
  assert.deepEqual(ids(c),[]);assert.equal(c.m.get(active),prior);assert.deepEqual(out,[]);
 });
+
+for(const [time,expected] of [['00:10','1'],['00:40','אין חפיפה מאומתת']]){
+ test('07 overnight overlap with '+time+' counts once, excluding invalid records',async t=>{
+  const c=await day07(t,(tr,r)=>{
+    const prior=new Date(Date.parse(day+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+    tr.start=prior;
+    Object.assign(r,{time,duration:30,scheduleMode:'fixed',done:false});
+    const carry={...r,id:'previous',date:prior,time:'23:40',duration:60};
+    tr.activities.push(carry,{...carry,id:'foreign',ownerId:'B'},{...carry,id:'deleted',deleted:true},{...carry,id:'done',done:true});
+  });
+  assert.equal(c.h.find('[data-plan-day-field="collisions"]').textContent,expected);
+  if(time==='00:10'){
+    const pair=c.h.find('.v121-day-summary-pair');
+    assert.equal(pair.querySelector('[data-plan-day-activity="previous"]')==null,true);
+    assert.match(pair.children[0].textContent,/\d{4}-\d{2}-\d{2} · 23:40/);
+    assert.ok(pair.querySelector('[data-plan-day-activity]'));
+  }
+ });
+}

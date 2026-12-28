@@ -25,12 +25,54 @@ function sameScope(a,b){
  return b&&a.route===b.route&&a.epoch===b.epoch&&a.generation===b.generation&&
    a.actor===b.actor&&a.owner===b.owner&&String(a.trip.id)===String(b.trip.id);
 }
-function lodging(x){var p=/מלון|לינה|hotel|hostel|apartment|accommodation/i;return (x.savedPlaces||[]).concat(x.activities||[]).some(function(a){return p.test(t(a&&(a.category||a.name||a.title)))})}
-function planned(x){return (x.activities||[]).concat(x.savedPlaces||[]).some(function(a){return a&&a.date})}
+function lodging(x){
+ var qualifies=w.TravelMateLodging41Source?.isLodgingRecord;
+ return !!qualifies && readinessRows(x).some(qualifies);
+}
+function readinessRows(x){
+ var admit=w.TravelMateToday?.admittedRows;
+ if(!admit)return [];
+ return admit(x,x.activities).concat(admit(x,x.savedPlaces)).filter(function(row){return !row.ignored});
+}
+function planned(x){return readinessRows(x).some(function(row){return !!row.date})}
 function docs(x){var h=w.TravelMateDocumentHealth;if(h&&String(h.tripId||'')===String(x.id||'')){return{ready:Number(h.count||0)>0,unknown:false,detail:Number(h.count||0)>0?Number(h.count)+' מסמכים שמורים בכספת':'אין מסמכים שמורים בכספת'}}return{unknown:true,detail:'מצב הכספת זמין לאחר טעינת מסך המסמכים'}}
-async function offline(x){var local=!!(w.TravelMateTripStore&&w.TravelMateTripStore.getTrip&&w.TravelMateTripStore.getTrip(x.id,String(x.ownerId||'')));if(!local)return{ready:false,detail:'הטיול אינו שמור במאגר המקומי'};if(!('caches' in w)||!w.location)return{unknown:true,detail:'לא ניתן לאמת את מטמון האופליין בדפדפן הזה'};try{var keys=await caches.keys(),path=w.location.pathname+w.location.search,canonical=new URL('index.html',w.location.href).href;for(var i=0;i<keys.length;i++){var cache=await caches.open(keys[i]);if(await cache.match(path)||await cache.match(w.location.pathname)||await cache.match(canonical,{ignoreSearch:true}))return{ready:true,detail:'הטיול שמור מקומית והעמוד נמצא במטמון'};}return{ready:false,detail:'הטיול שמור מקומית, אבל עמוד הטיול עדיין לא נמצא במטמון'}}catch(err){return{unknown:true,detail:'לא ניתן לאמת כרגע את מטמון האופליין'}}}
+async function offline(x,current){
+ var unknown={unknown:true,detail:'לא ניתן לאמת כרגע את מטמון האופליין'};
+ var channel,timer,expired=false;
+ try{
+  if(!w.TravelMateTripStore?.getTrip(x.id,String(x.ownerId||'')))return{ready:false,detail:'הטיול אינו שמור במאגר המקומי'};
+  var worker=w.navigator?.serviceWorker?.controller;
+  if(!worker||!w.caches?.match||!w.MessageChannel)return unknown;
+  var entry=new URL('index.html',w.location.href).href;
+  channel=new w.MessageChannel();
+  function valid(){return !expired&&worker===w.navigator.serviceWorker.controller&&(!current||current())}
+  var timeout=new Promise(function(resolve){timer=setTimeout(function(){expired=true;resolve(unknown)},1500)});
+  async function check(){
+   var build=await new Promise(function(resolve){
+    channel.port1.onmessage=function(event){resolve(event.data)};
+    channel.port1.onmessageerror=function(){resolve(null)};
+    worker.postMessage({type:'GET_BUILD'},[channel.port2]);
+   });
+   if(!valid()||typeof build?.sha!=='string'||typeof build.cacheRevision!=='string'||!/^travelmate-smart-v\d+-(?:20\d{6}-\d+|[a-f0-9]{40}|snapshot-[a-f0-9]{64})$/.test(build?.cacheRevision)||
+      build.cacheRevision.replace(/^travelmate-smart-v[0-9]+-/,'')!==build.sha)return unknown;
+   var hit=await w.caches.match(entry,{ignoreSearch:true,cacheName:build.cacheRevision});
+   if(!valid())return unknown;
+   return hit?.ok?{ready:true,detail:'הטיול שמור מקומית והעמוד נמצא במטמון',worker:worker}:
+     {ready:false,detail:'הטיול שמור מקומית, אבל עמוד הטיול עדיין לא נמצא במטמון'};
+  }
+  return await Promise.race([check(),timeout]);
+ }catch(_){return unknown}
+ finally{expired=true;clearTimeout(timer);channel?.port1.close()}
+}
 function weather(){var a=document.querySelector('[data-weather-summary]'),b=document.querySelector('[data-weather-temperature]'),s=t(a&&a.textContent);return !s||/טוען|לא הצלחנו/.test(s)?'':[t(b&&b.textContent),s].filter(Boolean).join(' · ')}
-function free(x,now){var c=w.TravelMateTripContext;if(!c||!c.availableMinutesUntilNextFixed)return null;var n=Number(c.availableMinutesUntilNextFixed(x,now,30));return Number.isFinite(n)?Math.max(0,n):null}
+function free(x,now){
+ var c=w.TravelMateTripContext;
+ if(typeof c?.availableMinutesUntilNextFixed!=='function'||typeof c.availableMinutesForNearby!=='function')return null;
+ var limit=c.availableMinutesUntilNextFixed(x,now,30);
+ if(!Number.isFinite(limit)||limit<45)return null;
+ var gap=c.availableMinutesForNearby(x,now);
+ return Number.isFinite(gap)&&gap>=45?Math.min(limit,gap):null;
+}
 function smart(){var c=document.querySelector('[data-smart-trip-mode]');if(!c||c.hidden)return null;var h=c.querySelector('h2'),a=c.querySelector('[data-smart-trip-action]'),href=a?.getAttribute('href');return h&&href?.startsWith('#')?{title:t(h.textContent),reason:t(c.dataset.profileReason),href:href,label:t(a.textContent)||'לפתיחה',action:a}:null}
 function activateSmartSuggestion(trigger){
  var suggestion=trigger._todayBriefSuggestion,current=smart();
@@ -46,8 +88,13 @@ function briefIdentity(scope){
 function render(){
  var scope=tripScope(),b=ensureBrief();if(!b){briefRender=null;return;}if(!scope){briefRender=null;b.innerHTML='';return;}
  var x=scope.trip,now=new Date(),p=phase(x,now),signals=[],wx=weather(),f=free(x,now),s=smart();
- var expenses=(scope.actor===scope.owner ? x.expenses||[] : []).filter(function(a){return String(a&&a.date||'').slice(0,10)===(w.TravelMateToday&&w.TravelMateToday.localDateKey?w.TravelMateToday.localDateKey(now):'')});
- if(wx)signals.push('<button type="button" data-brief-weather><i class="fa-solid fa-cloud-sun" aria-hidden="true"></i>'+e(wx)+'</button>');
+ var today=typeof w.TravelMateToday?.localDateKey==='function'?w.TravelMateToday.localDateKey(now):null;
+ var expenses=scope.actor===scope.owner&&today&&Array.isArray(x.expenses)
+   ? x.expenses.filter(function(a){return typeof a?.date==='string'&&a.date.slice(0,10)===today}) : [];
+ if(wx){
+  var reading=e(wx).replace(/-?\d+°/g,'<bdi dir="ltr">$&</bdi>');
+  signals.push('<button type="button" data-brief-weather><i class="fa-solid fa-cloud-sun" aria-hidden="true"></i><span>'+reading+'</span></button>');
+ }
  if(f!==null&&f>=45)signals.push('<span><i class="fa-regular fa-hourglass-half" aria-hidden="true"></i>'+Math.round(f)+' דקות פנויות</span>');
  if(expenses.length)signals.push('<a href="#budget"><i class="fa-solid fa-wallet" aria-hidden="true"></i>'+expenses.length+' הוצאות היום</a>');
  var rec=s?'<div class="today-brief__suggestion"><span><small>הצעה אחת של Mate</small><strong>'+e(s.title)+'</strong>'+(s.reason?'<small>'+e(s.reason)+'</small>':'')+'</span><a data-brief-smart href="'+e(s.href)+'">'+e(s.label)+'</a></div>':'';
@@ -84,8 +131,17 @@ function briefBudgetReady(x) {
 async function open(trigger){
  var scope=tripScope();if(!scope)return;
  var request=++readinessRequest,x=scope.trip,d=ensureDialog();
- var pr=await profile(),off=await offline(x);
- if(request!==readinessRequest||!sameScope(scope,tripScope())||trigger.isConnected===false)return;
+ function current(){return request===readinessRequest&&sameScope(scope,tripScope())&&trigger.isConnected!==false}
+ var profileTimer,results;
+ try{
+  var limit=new Promise(function(resolve){profileTimer=setTimeout(function(){resolve({unknown:true})},1500)});
+  results=await Promise.all([Promise.race([profile(),limit]),offline(x,current)]);
+ }finally{clearTimeout(profileTimer)}
+ var pr=results[0],off=results[1];
+ var latest=tripScope();
+ if(request!==readinessRequest||!sameScope(scope,latest)||trigger.isConnected===false)return;
+ x=latest.trip;
+ if(off.ready&&off.worker!==w.navigator?.serviceWorker?.controller)off={unknown:true,detail:'לא ניתן לאמת כרגע את מטמון האופליין'};
  var ownsTrip=scope.actor===scope.owner;
  var doc=ownsTrip?docs(x):{unknown:true,detail:'המסמכים זמינים לפי הרשאת הכספת'};
  var items=[
@@ -95,7 +151,7 @@ async function open(trigger){
  {title:'מסמכים חשובים',ready:doc.ready,unknown:doc.unknown,detail:doc.detail,href:'#documents',action:'למסמכים'},
  {title:'העדפות אישיות',ready:pr.ready,unknown:pr.unknown,detail:pr.unknown?'הבדיקה זמינה כשפרטי החשבון טעונים':pr.detail},
  {title:'זמינות אופליין',ready:off.ready,unknown:off.unknown,detail:off.detail}];
- var known=items.filter(function(a){return!a.unknown}),missing=known.filter(function(a){return!a.ready}).length;d.querySelector('[data-readiness-summary]').textContent=missing?'נשארו '+missing+' דברים שכדאי להשלים.':'הבסיס לטיול מוכן.';d.querySelector('[data-readiness-list]').innerHTML=items.map(row).join('');d.hidden=false;d._trigger=trigger;d.querySelector('[data-readiness-close]').focus()
+ var known=items.filter(function(a){return!a.unknown}),missing=known.filter(function(a){return!a.ready}).length;d.querySelector('[data-readiness-summary]').textContent=missing?'נשארו '+missing+' דברים שכדאי להשלים.':known.length<items.length?'חלק מהבדיקות עדיין לא אומתו.':'הבסיס לטיול מוכן.';d.querySelector('[data-readiness-list]').innerHTML=items.map(row).join('');d.hidden=false;d._trigger=trigger;d.querySelector('[data-readiness-close]').focus()
 }
 function retire(){
  readinessRequest++;
@@ -107,6 +163,19 @@ function retire(){
 }
 function close(){readinessRequest++;var d=document.querySelector('[data-readiness]');if(!d||d.hidden)return;var trigger=d._trigger;d._trigger=null;d.hidden=true;if(trigger)trigger.focus()}
 function start(){render();document.addEventListener('click',function(ev){var a=ev.target.closest('[data-readiness-open]');if(a){ev.preventDefault();open(a);return}if(ev.target.closest('[data-readiness-close]')){close();return}if(ev.target.closest('[data-brief-weather]')){var wv=document.querySelector('[data-weather-top-widget]');if(wv)wv.click();return}var suggestion=ev.target.closest('[data-brief-smart]');if(suggestion){ev.preventDefault();activateSmartSuggestion(suggestion);return}var link=ev.target.closest('.today-brief a[href^="#"],.trip-readiness a[href^="#"]');if(link&&w.TravelMateNavigation&&w.TravelMateNavigation.open){ev.preventDefault();var view=link.getAttribute('href').slice(1);close();w.TravelMateNavigation.open(view)}});document.addEventListener('keydown',function(ev){var d=document.querySelector('[data-readiness]');if(ev.key==='Escape'){close();return}if(ev.key!=='Tab'||!d||d.hidden)return;var f=[].slice.call(d.querySelectorAll('button,a[href]')).filter(function(n){return!n.disabled});if(!f.length)return;var first=f[0],last=f[f.length-1];if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus()}else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus()}});['travelmate:planner-rendered','travelmate:places-updated','travelmate:activities-updated','travelmate:smart-trip-updated','travelmate:today-minute'].forEach(function(n){document.addEventListener(n,render)});w.addEventListener('travelmate:weather-context-change',render);w.addEventListener('travelmate:local-trips-updated',render);w.addEventListener('focus',render);w.addEventListener('travelmate:account-context-changed',retire);
+ // Overview has a boundary clock of its own and may not load the Plan minute ticker.
+ document.addEventListener('travelmate:overview-clock',render);
+ // Weather updates the existing label in its own connectivity listener.
+ // Sample it after all listeners, without triggering another forecast request.
+ function syncWeatherLabel(){
+  var previous=briefRender;
+  if(!previous||document.body.dataset.screenId!=='06')return;
+  w.requestAnimationFrame(function(){
+   if(briefRender&&sameScope(previous.scope,tripScope()))render();
+  });
+ }
+ w.addEventListener('online',syncWeatherLabel);
+ w.addEventListener('offline',syncWeatherLabel);
  w.addEventListener('pagehide',function(){suspended=true;retire()});
  w.addEventListener('pageshow',function(){suspended=false;render()});
  var tries=0,settle=w.setInterval(function(){tries+=1;render();if(tries>=16||smart())w.clearInterval(settle)},250)}

@@ -66,15 +66,68 @@
     });
   }
 
+  // Use a second, read-only projection for display. Apply uniqueness to the
+  // original collection first so a masked twin cannot validate its sibling.
+  function forDisplay(trip, runtime, includeLinkedPlaces = false) {
+    var cloud = runtime.TravelMateCloud, actor = cloud?.currentUserId?.();
+    var remote = trip.cloudRevision != null || trip.cloudUpdatedAt || trip.syncStatus === 'synced';
+    var reduced = trip.ownerId && (actor && actor !== trip.ownerId || actor === trip.ownerId &&
+      remote && cloud.budgetProjectionState?.(trip.id, trip.ownerId, trip.cloudRevision) !== 'available');
+    var read = reduced ? runtime.TravelMateTripStore?.getRouteTrip?.(trip.id, trip.ownerId, includeLinkedPlaces ? 'plan' : 'schedule') : trip;
+    var current = read && read.ownerId === trip.ownerId && String(read.id) === String(trip.id) &&
+      read.cloudRevision === trip.cloudRevision && read.cloudUpdatedAt === trip.cloudUpdatedAt &&
+      read.syncMutationId === trip.syncMutationId;
+    function rows(name) {
+      var source = trip[name];
+      if (!current || !Array.isArray(source) || read[name]?.length !== source.length) return [];
+      var eligible = new Set(admittedRows(trip, source));
+      return source.filter(function (row, index) {
+        return eligible.has(row) && !(Object.hasOwn(row, 'ownerId') && row.ownerId == null) &&
+          !(Object.hasOwn(row, 'tripId') && row.tripId == null) &&
+          (!reduced || read[name][index] && JSON.stringify(row) === JSON.stringify(read[name][index]));
+      });
+    }
+    var display = { ...trip, activities: rows('activities'), savedPlaces: rows('savedPlaces') };
+    if (!includeLinkedPlaces && !reduced) {
+      var refs = activityPlaceRefs(display);
+      display.savedPlaces = display.savedPlaces.filter(place =>
+        (place.linkedActivityId == null || place.linkedActivityId === '') && !refs.has(String(place.id)));
+    }
+    return display;
+  }
+
+  // Mirror the existing one-hour calendar and planning fallback only for
+  // timed historical rows with no duration. Do not create a second linked visit.
+  function activityPlaceRefs(trip) {
+    var refs = new Set();
+    admittedRows(trip, trip && trip.activities).forEach(function (activity) {
+      [activity.savedPlaceId, activity.linkedHotelId].forEach(function (id) {
+        if (typeof id === 'string' ? id.trim() !== '' : Number.isSafeInteger(id)) refs.add(String(id));
+      });
+    });
+    return refs;
+  }
+
+  function displayMinutes(item, kind, refs) {
+    if (item.duration != null) return Math.max(0, Number(item.duration));
+    if (!normalizedTime(item.time) || !['fixed', 'planned'].includes(timingMode(item))) return 0;
+    if (kind === 'place') {
+      if (item.linkedActivityId != null && item.linkedActivityId !== '') return 0;
+      if (refs.has(String(item.id))) return 0;
+    }
+    return 60;
+  }
+
   function agenda(trip, date) {
+    var refs = activityPlaceRefs(trip);
     var items = [];
     admittedRows(trip, trip && trip.activities).forEach(function (item) {
       if (!item || item.date !== date) return;
-      items.push({ kind: 'activity', id: item.id, title: item.title || 'פעילות', date: item.date, time: normalizedTime(item.time), duration: Math.max(0, Number(item.duration || 0)), category: item.category || 'פעילות', scheduleMode: timingMode(item), done: item.done === true });
+      items.push({ kind: 'activity', id: item.id, title: item.title || 'פעילות', date: item.date, time: normalizedTime(item.time), duration: displayMinutes(item, 'activity', refs), category: item.category || 'פעילות', scheduleMode: timingMode(item), done: item.done === true });
     });
     admittedRows(trip, trip && trip.savedPlaces).forEach(function (item) {
       if (!item || item.date !== date) return;
-      items.push({ kind: 'place', id: item.id, title: item.name || 'מקום שמור', date: item.date, time: normalizedTime(item.time), duration: Math.max(0, Number(item.duration || 0)), category: item.category || 'מקום שמור', scheduleMode: timingMode(item), done: item.done === true });
+      items.push({ kind: 'place', id: item.id, title: item.name || 'מקום שמור', date: item.date, time: normalizedTime(item.time), duration: displayMinutes(item, 'place', refs), category: item.category || 'מקום שמור', scheduleMode: timingMode(item), done: item.done === true });
     });
     return items.sort(function (left, right) { return scheduleOrder(left, right) || left.title.localeCompare(right.title, 'he'); });
   }
@@ -128,7 +181,7 @@
     var items = allItems(trip).sort(scheduleOrder);
     var todayItems = agenda(trip, phaseState.today);
     var priorDates = [...new Set(items.filter(function (item) {
-      var start = relativeStart(item, phaseState.today), duration = Number(item.duration);
+      var start = relativeStart(item, phaseState.today), duration = item.duration == null ? 60 : Number(item.duration);
       return item.date < phaseState.today && start !== null && Number.isFinite(duration) &&
         start + duration > date.getHours() * 60 + date.getMinutes();
     }).map(function (item) { return item.date; }))];
@@ -154,7 +207,8 @@
     localDateKey: localDateKey, localDateValue: localDateKey,
     dayDistance: dayDistance, daysBetween: dayDistance,
     phase: phase, tripPhase: function (trip, now) { return phase(trip, now).name.toUpperCase(); },
-    normalizedTime: normalizedTime, admittedRows: admittedRows, agenda: agenda, agendaForDate: agenda,
+    forDisplay: forDisplay,
+    normalizedTime: normalizedTime, displayMinutes: displayMinutes, activityPlaceRefs: activityPlaceRefs, admittedRows: admittedRows, agenda: agenda, agendaForDate: agenda,
     relativeStart: relativeStart, currentOrNext: currentOrNext, summary: summary, firstScheduled: firstScheduled, model: model
   };
 });
@@ -419,12 +473,14 @@
     snapshot: function () {
       var trip = localTrip();
       if (!trip) return null;
-      var model = window.TravelMateToday.model(trip, new Date());
+      var now = new Date();
+      var model = window.TravelMateToday.model(window.TravelMateToday.forDisplay(trip, window), now);
       var focus = model.phase === 'ACTIVE' ? model.currentOrNext : null;
       var current = focus && focus.state === 'current' ? focus : null;
       var upcoming = current ? window.TravelMateToday.currentOrNext(model.todayItems.filter(function (item) {
-        return item.kind !== current.kind || item.id !== current.id;
-      }), new Date()) : focus;
+        var start = window.TravelMateToday.relativeStart(item, model.today);
+        return start !== null && start > now.getHours() * 60 + now.getMinutes();
+      }), now, model.today) : focus;
       var start = focus && overviewTimeMinutes(focus.time);
       return { tripId: String(trip.id), ownerId: String(trip.ownerId || ''), userId: tripUser, epoch: tripEpoch,
         title: trip.name || trip.city, model: model, focus: focus, current: current, upcoming: upcoming,
@@ -465,6 +521,7 @@
   }
 
   function overviewItems(trip, includeDone) {
+    var refs = window.TravelMateToday.activityPlaceRefs(trip);
     var items = [];
     admittedOverviewRows(trip, trip.activities).forEach(function (activity) {
       if (!activity || !activity.date || (!includeDone && activity.done)) return;
@@ -473,7 +530,8 @@
         title: activity.title || 'פעילות',
         date: activity.date,
         time: normalizedTime(activity.time),
-        duration: Math.max(0, Number(activity.duration || 0)),
+        duration: window.TravelMateToday.displayMinutes(activity, 'activity', refs),
+        explicitMinutes: activity.duration,
         image: activity.image || '',
         category: activity.category || '',
         location: activity.locationName || activity.address || '',
@@ -487,7 +545,8 @@
         title: place.name || 'מקום שמור',
         date: place.date,
         time: normalizedTime(place.time),
-        duration: Math.max(0, Number(place.duration || 0)),
+        duration: window.TravelMateToday.displayMinutes(place, 'place', refs),
+        explicitMinutes: place.duration,
         image: place.image || '',
         category: place.category || '',
         location: place.address || place.description || '',
@@ -495,7 +554,8 @@
       });
     });
     return items.sort(function (a, b) {
-      return String(a.date + 'T' + a.time).localeCompare(String(b.date + 'T' + b.time));
+      return String(a.date + 'T' + a.time).localeCompare(String(b.date + 'T' + b.time)) ||
+        String(a.title).localeCompare(String(b.title), 'he');
     });
   }
 
@@ -555,9 +615,11 @@
   // Screen41 reads the same admitted trip as Overview. Saved places are locations,
   // not booking confirmations; dates here are recorded place dates only.
   if (document.body && document.body.dataset.screenId === '06') window.TravelMateLodging41Source = Object.freeze({
+    isLodgingRecord: isLodgingRecord,
     snapshot: function () {
       var trip = localTrip();
       if (!trip) return null;
+      trip = window.TravelMateToday.forDisplay(trip, window, true);
       var lodgingPlaces = admittedLodgingRows(trip, trip.savedPlaces);
       return {
         ownerId: tripUser, tripId: tripId, epoch: tripEpoch,
@@ -618,6 +680,7 @@
     var root = document.querySelector('[data-trip-today]');
     if (!root || !trip || !trip.start || !trip.end) return;
     now = now || new Date();
+    trip = window.TravelMateToday.forDisplay(trip, window);
     var state = window.TravelMateToday.phase(trip, now);
     var heading = '<header><div><small>מצב טיול · היום</small><h2 id="trip-today-title">';
     var closingHeading = '</h2></div>';
@@ -769,8 +832,9 @@
     if (!trip) { retireMissingOverview(); return; }
     var root = document.querySelector('[data-overview-control-center]');
     if (!root || root.inert || !renderedTripSignature) return;
-    if (previousDay === localDateValue(new Date())) renderOverviewNext(root, trip);
+    if (previousDay === localDateValue(new Date())) renderOverviewNext(root, window.TravelMateToday.forDisplay(trip, window));
     else renderOverviewControlCenter(trip);
+    document.dispatchEvent(new CustomEvent('travelmate:overview-clock'));
   }
   function overviewPhoto(root, selector, item) {
     var img = root.querySelector(selector), url = item && item.image || '';
@@ -780,6 +844,15 @@
     if (url) { img.src = url; img.onerror = function () { img.hidden = true; img.removeAttribute('src'); }; }
     else img.removeAttribute('src');
   }
+  function overviewNextTime(item) {
+    var start = overviewTimeMinutes(item.time), minutes = item.explicitMinutes;
+    if (start === null || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440)
+      return formatOverviewDate(item.date,item.time);
+    var end = start + minutes;
+    var interval = '\u2066' + item.time + '–' + overviewClockValue(end) + '\u2069';
+    return formatOverviewDate(item.date,interval + (end >= 1440 ? ' (למחרת)' : ''));
+  }
+
   function renderOverviewNext(root, trip) {
     var next = nextOverviewItem(trip);
     var nextLabel = root.querySelector('[data-overview-next-label]');
@@ -789,7 +862,7 @@
       nextLabel.textContent = next.isNow ? 'עכשיו' : 'הבא בתוכנית';
       nextTitle.textContent = next.title;
       nextMeta.textContent = [
-        next.isNow ? 'עד ' + next.endTime : formatOverviewDate(next.date, next.time),
+        next.isNow ? 'עד ' + next.endTime : overviewNextTime(next),
         next.location || next.category
       ].filter(Boolean).join(' · ');
     } else {
@@ -807,9 +880,10 @@
     var root = document.querySelector('[data-overview-control-center]');
     if (!root || !trip) return;
 
-    var next = renderOverviewNext(root, trip);
+    var admitted = window.TravelMateToday.forDisplay(trip, window);
+    var next = renderOverviewNext(root, admitted);
     var budgetModel=renderOverviewBudget(root,trip);
-    var lodging = overviewLodging(trip);
+    var lodging = overviewLodging(window.TravelMateToday.forDisplay(trip, window, true));
     if (document.body.dataset.screenId === '06') overviewPhoto(root, '[data-v121-lodging-image]', lodging);
     var lodgingTitle = root.querySelector('[data-overview-lodging-title]');
     var lodgingMeta = root.querySelector('[data-overview-lodging-meta]');
@@ -823,10 +897,14 @@
       lodgingMeta.textContent = 'אפשר לקבע מלון דרך מקומות';
     }
 
+    renderOverviewAttention(root,trip,admitted,lodging,next,budgetModel);
+  }
+
+  function renderOverviewAttention(root,trip,admitted,lodging,next,budgetModel) {
     var attentionTitle = root.querySelector('[data-overview-attention-title]');
     var attentionMeta = root.querySelector('[data-overview-attention-meta]');
     var attentionLink = root.querySelector('[data-overview-attention-link]');
-    var hasPlan = overviewItems(trip, true).length > 0;
+    var hasPlan = overviewItems(admitted, true).length > 0;
     var today = localDateValue(new Date());
     var beforeTrip = trip.start && today < trip.start;
     var duringTrip = trip.start && trip.end && today >= trip.start && today <= trip.end;
@@ -863,7 +941,7 @@
     }
   }
 
-  async function resolveCloudTrip(seedTrip, token) {
+  async function resolveCloudTrip(seedTrip, token, opening) {
     if (!remoteTripContext()) return null;
     var request = ++tripRequest;
     var before = signature(localTrip());
@@ -897,7 +975,7 @@
         return current() ? invitedTrip : null;
       }
       if (!current() || !tripUser) return null;
-      var cloudTrip = await cloud.getTrip(tripId, String(tripOwner || tripUser));
+      var cloudTrip = await cloud.getTrip(tripId, String(tripOwner || tripUser), opening);
       if (!current()) return null;
       var latest = localTrip();
       // Cloud may already have updated Store; another local edit may be newer than this response.
@@ -920,9 +998,14 @@
   function scheduleCloudRefresh(seedTrip) {
     if (!cloud || !tripId || !seedTrip || !remoteTripContext()) return;
     var epoch = tripEpoch;
+    var openingMutation = seedTrip.syncMutationId;
     var run = function () {
       if (epoch !== tripEpoch || !currentTripContext()) return;
-      resolveCloudTrip(seedTrip, null).then(function (cloudTrip) {
+      // An opening read can recover a pending save, but must not replay a later failed edit.
+      var latest = localTrip();
+      if (latest && String(latest.ownerId) === tripUser && latest.syncStatus === 'failed' &&
+          latest.syncMutationId && latest.syncMutationId !== openingMutation) return;
+      resolveCloudTrip(seedTrip, null, {mutation:openingMutation}).then(function (cloudTrip) {
         if (epoch !== tripEpoch || !currentTripContext() || !cloudTrip) return;
         if (presentationSignature(cloudTrip) !== renderedTripSignature) renderTrip(cloudTrip);
         window.dispatchEvent(new CustomEvent('travelmate:trip-cloud-refreshed', { detail: { id: tripId, ownerId: cloudTrip.ownerId } }));
@@ -1058,6 +1141,22 @@
     if(window.TravelMatePlanner&&window.TravelMatePlanner.activate)window.TravelMatePlanner.activate();
   }
 
+  // An owner read withdraws financial authority before it resolves. The
+  // overview remains mounted behind other views and may receive no store event.
+  window.addEventListener('travelmate:trip-finance-authority-changed',function(){
+    var root=document.querySelector('[data-overview-control-center]');
+    if (!root?.querySelector('[data-overview-budget-title]')) return;
+    var route=window.TravelMateBudgetRead?.context?.();
+    var budget=renderOverviewBudget(root,route?.authority==='available' ? route.trip : null);
+    // A second card can disclose an unset budget. Recompute from permitted
+    // plan and lodging rows without reloading images or changing the route.
+    if (!renderedTripSignature || !root.querySelector('[data-overview-attention-link]')) return;
+    var trip=localTrip();
+    if (!trip) return;
+    var admitted=window.TravelMateToday.forDisplay(trip,window);
+    var lodging=overviewLodging(window.TravelMateToday.forDisplay(trip,window,true));
+    renderOverviewAttention(root,trip,admitted,lodging,nextOverviewItem(admitted),budget);
+  });
   window.addEventListener('travelmate:financial-context-retired',function(){
     expenseRecoveryScopes=new WeakSet();
     admitBudgetSession(null);
@@ -1106,7 +1205,11 @@
     var recoveryOwner = legacyConflictOwner();
     var resolvingRecovery = tripPhase === 'STORAGE_UNAVAILABLE' && conflictAction?.recovery &&
       !conflictAction.settled && currentTripContext();
-    var visible = Boolean(recoveryOwner || resolvingRecovery || trip && String(trip.syncStatus || '') === 'conflict');
+    // Selecting the local version moves the trip out of conflict before
+    // the server answers. Keep the decision and its result visible.
+    var localChoice = trip && conflictAction?.localEpoch===tripEpoch && currentTripContext() &&
+      (!conflictAction.settled || conflictAction.state==='UNCERTAIN_WRITE' && trip.syncStatus!=='synced');
+    var visible = Boolean(recoveryOwner || resolvingRecovery || localChoice || trip && String(trip.syncStatus || '') === 'conflict');
     var revealed = visible && banner.dataset.syncConflictVisible !== 'true';
     banner.dataset.syncConflictVisible = String(visible);
     var localButton = banner.querySelector('[data-sync-keep-local]');
@@ -1171,6 +1274,7 @@
     var epoch = tripEpoch;
     try {
       var action = { state: 'NOT_DISPATCHED', settled: false, done: null, recovery: scope.recovery };
+      if (!scope.recovery && strategy==='local') action.localEpoch=epoch;
       conflictAction = action;
       action.done = Promise.resolve().then(function () {
         var current = conflictChoiceScope(strategy);
@@ -1252,8 +1356,10 @@
   window.addEventListener('offline', refreshOverviewFromStore);
   window.addEventListener('travelmate:viewchange', function () { refreshVisibleOverview(); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') refreshOverviewFromStore();
-    else cancelOverviewBoundary();
+    if (document.visibilityState === 'visible') {
+      refreshOverviewFromStore();
+      if (overviewVisible()) document.dispatchEvent(new CustomEvent('travelmate:overview-clock'));
+    } else cancelOverviewBoundary();
   });
 
   var writeForbiddenNoticeTimer = null, cancelNoticeExpiry = null;

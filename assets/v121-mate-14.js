@@ -144,10 +144,12 @@
     // Retire only this archive immediately and ignore its pending renders.
     var signedOut=false;
     var feedback=add('p','',list);feedback.setAttribute('role','status');
+    var copyStatus=add('p','',list);copyStatus.setAttribute('role','status');
     var access=createArchiveAccess(scope,isCurrent,signal,function(){
       signedOut=true;
       awaitingSync=pendingDelete=renderedNotes=null;
       var focus=entries.contains(document.activeElement);
+      copyStatus.textContent='';
       entries.replaceChildren();
       feedback.textContent='לא ניתן לאמת את הגישה לתשובות. יש לפתוח אותן מחדש לאחר החיבור.';
       if(focus && heading.isConnected)heading.focus({preventScroll:true});
@@ -159,14 +161,23 @@
     function matching(id, note) {
       return JSON.stringify(savedNote(access.read(),id)) === JSON.stringify(note);
     }
+    var copying=false;
     async function copyNote(button, id, note) {
-      if (!button.isConnected || !matching(id,note)) return;
+      if (copying || !button.isConnected) return;
+      copying=true;
+      copyStatus.textContent='';
+      function current(){return button.isConnected && matching(id,note);}
       try {
-        if (!await access.admit() || !button.isConnected || !matching(id,note) ||
-            !navigator.clipboard?.writeText) return;
+        if (!current() || !await access.admit() || !current()) return;
+        if (!navigator.clipboard?.writeText) {
+          copyStatus.textContent='לא ניתן להעתיק את התשובה.';
+          return;
+        }
         await navigator.clipboard.writeText(note.question+'\n\n'+note.answer);
-        if (isCurrent() && button.isConnected) feedback.textContent='התשובה הועתקה.';
-      } catch (_) { if (isCurrent() && button.isConnected) feedback.textContent='לא ניתן להעתיק את התשובה.'; }
+        if (current()) copyStatus.textContent='התשובה הועתקה.';
+      } catch (_) {
+        if (current()) copyStatus.textContent='לא ניתן להעתיק את התשובה.';
+      } finally { copying=false; }
     }
     var awaitingSync;
     // An ACK advances the trip revision. Re-read under the original owner's
@@ -258,6 +269,7 @@
       });
       if(pendingDelete && JSON.stringify(savedNote(trip,pendingDelete.id))!==pendingDelete.signature)
         pendingDelete=null;
+      copyStatus.textContent='';
       entries.replaceChildren();
       var target;
       notes.forEach(function(note) {
@@ -281,7 +293,8 @@
         arrow.setAttribute('aria-hidden','true');
         add('p',note.answer,item);
         if(id){
-          var tools=add('div','',item), copyButton=control('העתקת תשובה',()=>copyNote(copyButton,id,note));
+          var renderedCopy=JSON.parse(JSON.stringify(note));
+          var tools=add('div','',item), copyButton=control('העתקת תשובה',()=>copyNote(copyButton,id,renderedCopy));
           copyButton.dataset.m62Action='copy';tools.append(copyButton);
           if(pendingDelete?.id===id){
             var confirm=control('אישור מחיקה',()=>removeNote(confirm,id,note));
