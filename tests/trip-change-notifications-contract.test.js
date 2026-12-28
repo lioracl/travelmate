@@ -55,7 +55,9 @@ test('cloud API uses persisted events as source of truth and fetches the latest 
 test('read state is written only through the monotonic RPC', () => {
   assert.match(cloud, /rpc\('mark_trip_changes_read'/);
   assert.doesNotMatch(cloud, /from\('trip_change_read_state'\)[\s\S]{0,300}\.(?:insert|upsert|update)\(/);
-  assert.match(source, /cloud\.markTripChangesRead\(ownerId\(\), state\.trip\.id, value\)/);
+  assert.match(source, /owner = ownerId\(\);[^}]*tripId = String\(state\.trip\.id\)/);
+  assert.match(source, /String\(state\.trip\.id\) === tripId && currentUserId\(\) === userId/);
+  assert.match(source, /await cloud\.markTripChangesRead\(owner, tripId, value\);\s*if \(!current\(\)\)/);
 });
 
 test('realtime is an INSERT signal fenced by owner and auth generation', () => {

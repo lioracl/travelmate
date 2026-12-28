@@ -77,7 +77,12 @@ test('travelmate-trips storage key is owned only by Cloud Sync and Trip Store', 
   const assetsDir = path.join(root, 'assets');
   const owners = fs.readdirSync(assetsDir)
     .filter((name) => name.endsWith('.js'))
-    .filter((name) => /['\"]travelmate-trips['\"]/.test(fs.readFileSync(path.join(assetsDir, name), 'utf8')))
+    .filter((name) => {
+      // A strict storage-event key comparison observes a change without owning storage.
+      const code = fs.readFileSync(path.join(assetsDir, name), 'utf8');
+      const withoutEventChecks = code.replace(/\bevent\.key\s*(?:===|!==)\s*(['"])travelmate-trips\1/g, '');
+      return /['"]travelmate-trips['"]/.test(withoutEventChecks);
+    })
     .sort();
   assert.deepEqual(owners, ['cloud-sync.js', 'trip-store.js']);
 });
