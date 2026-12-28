@@ -262,6 +262,12 @@
     return row;
   }
 
+  var confirmedNoteButtons = new WeakMap();
+  function refreshSavedReplies() {
+    ui?.chat?.querySelectorAll?.('.ai-message-tools button:disabled').forEach(function (button) {
+      confirmedNoteButtons.get(button)?.();
+    });
+  }
   function addMessageTools(bubble, responseState) {
     var content = responseState.content;
     var origin = { generation: state.lifecycleGeneration, userId: currentAuthUserId(), storageKey: storageKey,
@@ -275,43 +281,78 @@
     }
     var originContext = responseState.context || tripContext;
     var originTripId = originContext && (originContext.id || originContext.tripId) || currentTripId();
-    var originQuestion = responseState.question || '';
-    if (!originQuestion) for (var q = state.messages.length - 1; q >= 0; q--) {
-      if (state.messages[q].role === 'user') { originQuestion = state.messages[q].content; break; }
-    }
+    var question = responseState.question;
     var tools = document.createElement('div'); tools.className = 'ai-message-tools';
     var speak = document.createElement('button'); speak.type = 'button'; speak.innerHTML = '<i class="fa-solid fa-volume-high"></i> הקראה';
     speak.dataset.aiRead = '';
     speak.addEventListener('click', function () { if (canUseReply() && window.TravelMateVoice) window.TravelMateVoice.speak(content, { owner: 'mate', lang: 'he-IL' }); });
     var copy = document.createElement('button'); copy.type = 'button'; copy.innerHTML = '<i class="fa-regular fa-copy"></i> העתקה';
-    copy.addEventListener('click', function () { if (!canUseReply()) return; navigator.clipboard && navigator.clipboard.writeText(content); copy.textContent = 'הועתק'; });
+    var copying;
+    copy.setAttribute('aria-live', 'polite');
+    copy.addEventListener('click', async function () {
+      if (!state.open || !canUseReply() || copying?.token === mateOpenToken) return;
+      var service = activeCloud(), generation = service?.currentIdentityGeneration?.();
+      var attempt = copying = { token:mateOpenToken, epoch:notesRouteEpoch };
+      copy.textContent = 'העתקה';
+      var copied = false;
+      try {
+        await navigator.clipboard.writeText(content);
+        copied = true;
+      } catch (_) { /* Permission denied or clipboard unavailable. */ }
+      if (copying !== attempt) return;
+      copying = null;
+      if (state.open && attempt.token === mateOpenToken && attempt.epoch === notesRouteEpoch &&
+          copy.isConnected && service === activeCloud() && generation === service?.currentIdentityGeneration?.() &&
+          canUseReply()) copy.textContent = copied ? 'הועתק' : 'לא הועתק';
+    });
     tools.appendChild(speak); tools.appendChild(copy);
     var tripId = originTripId;
     var noteScope = captureAiNoteScope(tripId);
-    if (noteScope) {
+    if (noteScope && typeof question === 'string' && question.trim()) {
       var saveNote = document.createElement('button');
       saveNote.type = 'button';
       saveNote.innerHTML = '<i class="fa-solid fa-file-circle-plus"></i> \u05e9\u05de\u05d5\u05e8 \u05d1\u05de\u05e1\u05de\u05db\u05d9\u05dd';
       var saveStatus = document.createElement('span');
       saveStatus.setAttribute('role', 'status');
+      var saveLabel = saveNote.innerHTML;
+      function inArchive(trip) {
+        return window.TravelMateTripStore?.mateNotesForTrip?.(trip)?.some(function (note) {
+          return note.question === question && note.answer === content;
+        });
+      }
+      function refreshAfterRemoval() {
+        var live = noteScope.current();
+        if (live && inArchive(live) === false && canUseReply()) {
+          confirmedNoteButtons.delete(saveNote);
+          saveNote.innerHTML = saveLabel;
+          saveNote.disabled = false;
+        }
+      }
       saveNote.addEventListener('click', async function () {
-        if (!canUseReply()) return;
-        var question = originQuestion;
-        if (!question) { saveNote.textContent = '\u05e9\u05d0\u05dc \u05e9\u05d0\u05dc\u05d4 \u05ea\u05d7\u05d9\u05dc\u05d4'; return; }
+        if (saveNote.disabled || !state.open || !canUseReply()) return;
         saveNote.disabled = true;
         saveStatus.textContent = '';
         var token = mateOpenToken;
         function stillCurrent() { return state.open && token === mateOpenToken && canUseReply(); }
         var saved;
-        try { saved = await saveTripAnswer(tripId, question, content, undefined, stillCurrent, noteScope); }
+        try {
+          saved = await saveTripAnswer(tripId, question, content, undefined, stillCurrent, noteScope);
+          // Storage deduplication also sees retired rows and ambiguous IDs. Documents does not.
+          var live = stillCurrent() && noteScope.current();
+          if (!live || !inArchive(live)) throw new Error('TRIP_SAVE_UNCONFIRMED');
+        }
         catch (error) {
-          if (stillCurrent()) {
+          // The same chat can reopen before a cancelled write settles.
+          if (saveNote.isConnected && canUseReply()) {
             saveNote.disabled = false;
-            saveStatus.textContent = 'השמירה לא אושרה.';
+            if (stillCurrent()) saveStatus.textContent = error?.code === 'ITINERARY_AUTHORITY_UNAVAILABLE'
+              ? 'השמירה לא אושרה. אפשר לנסות שוב לאחר טעינת הטיול.'
+              : 'השמירה לא אושרה.';
           }
           return;
         }
         if (!stillCurrent()) return;
+        confirmedNoteButtons.set(saveNote, refreshAfterRemoval);
         if (saved) {
           saveNote.innerHTML = '<i class="fa-solid fa-check"></i> \u05e0\u05e9\u05de\u05e8 \u05d1\u05de\u05e1\u05de\u05db\u05d9 \u05d4\u05d8\u05d9\u05d5\u05dc';
           saveNote.disabled = true;
@@ -758,8 +799,13 @@
     retireFinancialReplies();
     ui.chat.innerHTML = '';
     if (!state.messages.length) addMessage('assistant', tripContext && (tripContext.city || tripContext.destination) ? 'היי, אני Mate 👋\nאני מכיר את הטיול שמופיע כאן ויכול לעזור לתכנן, לבדוק עומס, להציע רעיונות — וגם לענות על שאלות כלליות.' : 'היי, אני Mate 👋\nהעוזר האישי שלך ב־TravelMate. אפשר לשאול אותי על יעדים, תכנון, תקציב, אריזה — או על כל נושא אחר.', {welcome:true});
-    var question = '';
-    state.messages.forEach(function (message) { if (message.role === 'user') question = message.content; addMessage(message.role, message.content, message.role === 'assistant' ? { responseState: { content: message.content, question: question, message:message } } : undefined); });
+    state.messages.forEach(function (message, index) {
+      // The retained history can start mid-turn. Never borrow a later question.
+      var previous = state.messages[index - 1];
+      var question = previous?.role === 'user' ? previous.content : '';
+      addMessage(message.role, message.content, message.role === 'assistant' ?
+        { responseState: { content: message.content, question: question, message:message } } : undefined);
+    });
   }
 
   var tripHistory = window.TravelMateHistory || null;
@@ -1551,7 +1597,8 @@
     var nearbyAction = contextualNearbyIntent(content);
     if (nearbyAction) {
       var confirmation = nearbyAction.intent.miniRoute ? 'פותח את Places כדי לבנות מסלול קצר של עד ' + nearbyAction.intent.routeStops + ' תחנות. המיקום יתבקש רק דרך מסך ההסכמה הקיים, ושום מקום לא יישמר או יתווסף לתוכנית אוטומטית.' : 'פותח את Places לחיפוש קרוב. המיקום יתבקש רק דרך מסך ההסכמה הקיים, ושום מקום לא יישמר או יתווסף לתוכנית אוטומטית.';
-      state.messages.push({ role: 'assistant', content: confirmation }); state.messages = state.messages.slice(-16); persistMessages(); addMessage('assistant', confirmation);
+      state.messages.push({ role: 'assistant', content: confirmation }); state.messages = state.messages.slice(-16); persistMessages();
+      addMessage('assistant', confirmation, { responseState: { content: confirmation, question: content } });
       setBusy(true); setStatus('פותח את Places…');
       try {
         await openContextualNearby(nearbyAction);
@@ -1694,6 +1741,8 @@
   });
   document.addEventListener('visibilitychange', retireFinancialReplies);
   window.addEventListener('travelmate:local-trips-updated', renderAiNotesArchive);
+  window.addEventListener('travelmate:local-trips-updated', refreshSavedReplies);
+  window.addEventListener('travelmate:trip-synced', refreshSavedReplies);
   ['offline','travelmate:trip-write-forbidden','travelmate:account-context-changed','travelmate:canonical-trip-replaced'].forEach(function(name){
     window.addEventListener(name,retireSharedNotes);
   });
@@ -1722,22 +1771,50 @@
     var section=document.createElement('div');
     section.className='ai-quick-prompts';section.hidden=true;
     section.setAttribute('role','group');section.setAttribute('aria-label','קיצורי MATE');
+    var pendingReview=null;
+    function retireReview(){
+      if(!pendingReview)return;
+      pendingReview.control.disabled=false;
+      pendingReview=null;
+    }
+    async function requestReview(control,open,unavailable){
+      retireReview();
+      var request=pendingReview={control:control},token=mateOpenToken,generation=state.lifecycleGeneration;
+      function current(){
+        return pendingReview===request && token===mateOpenToken && generation===state.lifecycleGeneration && scope();
+      }
+      control.disabled=true;
+      try{
+        if(!await open(current) && current())setStatus(unavailable);
+      }catch(_){if(current())setStatus('לא ניתן לאמת את התוכנית כרגע.');}
+      finally{if(pendingReview===request)retireReview();}
+    }
+    ui.panel.querySelector('[data-ai-clear]').addEventListener('click',retireReview);
     var actions=[['14-01','בדיקת הצעה ואישור'],['14-03','סגנון דיבור'],['14-04','הגדרות קול']];
     actions.forEach(function(action){
       var control=document.createElement('button');
       control.type='button';control.dataset.mateExistingAction=action[0];control.textContent=action[1];
       control.addEventListener('click',async function(){
         if(!scope() || control.disabled || control.getAttribute('aria-disabled')==='true')return;
+        if(action[0]==='14-01')return requestReview(control,
+          current=>window.TravelMateSmart28?.openMateProposal(control,ui.panel,current),'הקיצור אינו זמין בהקשר הנוכחי.');
+        retireReview();
         control.disabled=true;
         try{
-          var opened=action[0]==='14-01'
-            ? await window.TravelMateSmart28?.openMateProposal(control,ui.panel)
-            : await window.TravelMateOverview06?.openMateSettings(action[0]==='14-03'?'68':'38',control,ui.panel);
+          var opened=await window.TravelMateOverview06?.openMateSettings(action[0]==='14-03'?'68':'38',control,ui.panel);
           if(!opened && scope())setStatus('הקיצור אינו זמין בהקשר הנוכחי.');
         }finally{control.disabled=false;}
       });
       section.append(control);
     });
+    const remove=document.createElement('button');
+    remove.type='button';remove.textContent='בחירת פעילות להסרה';remove.dataset.mateRemove='';
+    remove.addEventListener('click',async event=>{
+      if(!event.isTrusted || !scope() || remove.disabled)return;
+      return requestReview(remove,current=>window.TravelMateMate30?.selectRemoval(remove,ui.panel,current),
+        'אין פעילות גמישה שניתן להסיר בבטחה כרגע.');
+    });
+    section.append(remove);
     function scope(){
       var admitted=window.TravelMateNext25Source?.snapshot();
       return !ui.panel.hidden && ui.panel.dataset.waveScreen==='14' && admitted?.userId &&
@@ -1745,6 +1822,7 @@
     }
     function refresh(){
       section.hidden=!scope();section.style.display=section.hidden?'none':'';
+      if(section.hidden)retireReview();
       section.firstElementChild.setAttribute('aria-disabled',String(!window.TravelMateSmart28?.hasMateProposal()));
       // The native presenter moves the prompt container into the Screen14 scroll region.
       if(ui.prompts.parentNode && section.previousElementSibling!==ui.prompts)ui.prompts.after(section);

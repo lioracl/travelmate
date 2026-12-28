@@ -441,15 +441,17 @@
     }
   }
 
-  function trips() {
+  function trips(placesRoute, planRoute) {
     var service = cloud();
     if (service && typeof service.getLocalTrips === 'function') {
       try {
-        var value = service.getLocalTrips();
+        var value = planRoute ? service.getLocalTrips({planRoute}) :
+          placesRoute ? service.getLocalTrips({placesRoute}) : service.getLocalTrips();
         if (Array.isArray(value)) return value;
       } catch (error) {}
     }
-    return fallbackTrips();
+    // A failed scoped display read must not fall through to an unscoped cache.
+    return placesRoute || planRoute ? [] : fallbackTrips();
   }
 
   function sameTrip(left, rightId, rightOwnerId) {
@@ -466,8 +468,11 @@
     return matches[0] || null;
   }
 
-  function getRouteTrip(id, ownerId) {
-    var matches = trips().filter(function (row) {
+  function getRouteTrip(id, ownerId, view) {
+    var placesRoute = view === 'places' ? {tripId:String(id),ownerId:ownerId} : null;
+    var planRoute = view === 'plan' || view === 'schedule' ?
+      {tripId:String(id),ownerId:ownerId,schedule:view === 'schedule'} : null;
+    var matches = trips(placesRoute,planRoute).filter(function (row) {
       return sameTrip(row, id, ownerId);
     });
     if (matches.length !== 1) return null;
@@ -899,6 +904,73 @@
     },undefined,intent);
   }
 
+  function mateRemovable(trip,id) {
+    if(!trip || trip.archived || trip.archivedAt || trip.isActive===false || trip.deleted ||
+       trip.deletedAt || trip.deleted_at || trip.deletePending || trip.syncConflict)return null;
+    const row=ordinaryActivity(trip,id);
+    if(!row)return null;
+    // Removal is stricter than display: a fixed alias vetoes even an explicit flexible mode.
+    const modes=[row.scheduleMode,row.timingMode,row.flexibility].map(value=>String(value??'').trim().toLowerCase());
+    if(modes.some(mode=>['fixed','booked','reservation'].includes(mode)))return null;
+    if(row.scheduleMode!=='flexible' || row.done || row.completed || row.completedAt ||
+       row.fixed || row.isFixed || row.locked || row.fixedTime || row.status && row.status!=='planned' ||
+       !containsActivityDate(trip,row.date) || typeof row.title!=='string' || !row.title.trim() ||
+       Object.keys(row).some(k=>/^(linked.*|.*(?:booking|reservation|flight|hotel|transport|document|expense|receipt|place)Id)$/i.test(k) && row[k]!=null && row[k]!==''))return null;
+    return row;
+  }
+
+  // Keep the inverse in this proposal only. Both operations use the itinerary projection lock.
+  function mateRemoval(baseline,id,current) {
+    const before=copy(baseline), item=mateRemovable(before,id), index=before.activities.indexOf(item);
+    const context=captureSaveContext(), scope=captureEditScope(before), owner=before.ownerId;
+    const lease=context.service?.currentSessionLease?.();
+    if(!item || index<0 || !owner || context.actor!==owner || lease?.actor!==owner || !lease.lineage ||
+       lease.generation!==context.generation || !scope.admitted(before) || before.syncStatus!=='synced' ||
+       before.syncMutationId || before.syncConflict || before.deletePending || before.deletedAt)throw Error('STALE_VERSION');
+    assertActivityIdentity(before.activities);
+    const remaining=before.activities.filter(row=>row!==item);
+    let phase='review', removed;
+    function active(){
+      const now=context.service.currentSessionLease();
+      return current() && now?.actor===owner && now.generation===lease.generation && now.lineage===lease.lineage;
+    }
+    function check(ok){if(!ok)throw Error('STALE_VERSION');}
+    async function save(undo){
+      check(phase===(undo?'undoable':'confirmed'));
+      phase='saving';
+      const base=undo?removed:before;
+      function guard(row){
+        if(phase!=='saving' || !active())return false;
+        // The projection lock passes its live trip before building and again before committing.
+        if(row && !undo && !mateRemovable(row,id))return false;
+        return scope.admitted(base) && (!row || equal(row,base));
+      }
+      check(guard());
+      let saved;
+      if(!undo){
+        saved=await removeOrdinaryActivity(before,id,scope.options,guard);
+      }else{
+        const intent=itineraryChanges({...base,activities:before.activities},base,['activities'],context,undefined,guard);
+        saved=await context.service.editTripFields(base.id,owner,owner,context.generation,undefined,row=>{
+          check(guard(row) && equal(row.activities,remaining) && !row.activities.some(a=>String(a.id)===String(id)));
+          const activities=row.activities.slice();
+          activities.splice(index,0,copy(item));
+          check(mateRemovable({...row,activities},id));
+          return {...row,activities};
+        },undefined,intent);
+      }
+      check(phase==='saving' && active() && scope.admitted(saved) && equal(saved.activities,undo?before.activities:remaining));
+      removed=undo?null:copy(saved);
+      phase=undo?'undone':'undoable';
+      window.TravelMateEvents?.emit(window.TravelMateEvents.names.activitiesUpdated,{tripId:before.id,activityId:id,action:undo?'restored':'removed'});
+    }
+    return Object.freeze({
+      state:()=>phase,reset(){phase='closed';removed=null;},
+      confirm(){check(phase==='review' && active() && scope.admitted(before));phase='confirmed';},
+      apply:()=>save(false),undo:()=>save(true)
+    });
+  }
+
   function smartMoveIntent(move, trip, baseline, itinerary, fields) {
     if (!itinerary?.activities || fields.length !== 1 || typeof move.activityId !== 'string' ||
         !/^[a-f0-9]{64}$/.test(move.leaseProof) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(move.oldTime) ||
@@ -1083,6 +1155,7 @@
     saveTripFields: saveTripFields,
     containsActivityDate: containsActivityDate,
     ordinaryActivity: ordinaryActivity,
+    mateRemovable, mateRemoval,
     removeOrdinaryActivity: removeOrdinaryActivity,
     saveOwnedBudgetSettings: saveOwnedBudgetSettings,
     commitOwnedExpenses: commitOwnedExpenses,

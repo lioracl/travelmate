@@ -13,6 +13,92 @@ const css = fs.readFileSync(path.join(root, 'assets', 'trip-experience.css'), 'u
 const customTrip = fs.readFileSync(path.join(root, 'assets', 'custom-trip.js'), 'utf8');
 const glass = fs.readFileSync(path.join(root, 'assets', 'readable-glass.css'), 'utf8');
 
+test('Budget Back cancels receipt selection before the draft and the filtered list', async t => {
+  const {openBudget,settle}=require('./tm22/budget-runtime.cjs');
+  const b=await openBudget(t,{offline:true});
+  const views=[];
+  b.win.history={state:{travelMateTrip:true,travelMateView:'budget'}};
+  b.win.TravelMateHistory={
+    pushOverlay(name,close){assert.equal(name,'budget-subview');views.push(close);}
+  };
+  async function back(){
+    assert.equal(views.length,1);
+    views.pop()();
+    await settle();
+  }
+  b.show('list');
+  const sort=b.field('expenseSort');
+  sort.value='oldest';await sort.emit('change');
+  await b.at('[data-b40-key="add70"]').emit('click');
+  b.fill({amount:'48.17',note:'third night'});
+  await b.at('[data-b40-key="receipt"]').emit('click');
+  assert.ok(b.at('[data-b40-key="cancel-receipt"]'));
+  await back();
+  assert.equal(b.field('amount').value,'48.17');
+  assert.equal(b.field('note').value,'third night');
+  assert.equal(b.win.document.activeElement,b.at('[data-b40-key="receipt"]'));
+  await back();
+  assert.equal(b.field('expenseSort').value,'oldest');
+  assert.equal(b.win.document.activeElement,b.at('[data-b40-key="add70"]'));
+  await back();
+  assert.equal(views.length,0);
+  assert.ok(b.at('[data-b15-action="list"]'));
+  assert.equal(b.field('amount'),null);
+});
+
+async function newReceiptDraft(t) {
+  const {openBudget}=require('./tm22/budget-runtime.cjs');
+  const b=await openBudget(t,{offline:true});
+  b.entry();
+  await b.at('[data-b40-key="receipt"]').emit('click');
+  const file=b.slot.querySelectorAll('input').find(n=>n.type==='file'&&!n.getAttribute('capture'));
+  file.files=[new File(['%PDF-1.5 fixture'],'synthetic-receipt.pdf',{type:'application/pdf'})];
+  await file.emit('change');
+  await b.slot.querySelectorAll('button').find(n=>n.textContent.includes('שמירת הקבלה')).emit('click');
+  return b;
+}
+
+for (const marker of ['stagedReceipt','localKey']) test('A failed receipt stage cannot be detached or saved twice: '+marker,async t=>{
+  const b=await newReceiptDraft(t);
+  let attempts=0;
+  b.win.TravelMateFeatures.ensureExpenseService=async()=>({create:()=>({
+    async saveExpense(context,attempt){
+      ++attempts;
+      attempt[marker]=marker==='localKey'?'synthetic':{localKey:'synthetic'};
+      throw new Error('RECEIPT_JOURNAL_TRANSITION_PENDING');
+    }
+  })});
+  await b.submit();
+  const detach=b.at('[data-b40-key="discard-draft-receipt"]');
+  assert.match(b.status(),/לא ניתן לאמת את מצב הקבלה/);
+  assert.doesNotMatch(b.slot.textContent,/הקובץ טרם נשמר/);
+  assert.equal(detach.disabled,true);
+  assert.equal(b.at('[data-b40-key="receipt"]').disabled,true);
+  await detach.emit('click');
+  await b.submit();
+  assert.equal(attempts,1);
+  assert.equal(b.disk().expenses.length,0);
+  assert.equal(b.server.writes.length,0);
+});
+
+test('An unadmitted new receipt can be explicitly detached without saving or losing the expense draft', async t => {
+  const {values,settle}=require('./tm22/budget-runtime.cjs');
+  const b=await newReceiptDraft(t);
+  await b.submit();await settle();
+  assert.match(b.status(),/לא ניתן לשמור קבלה/);
+  assert.equal(b.disk().expenses.length,0);
+  await b.at('[data-b40-key="discard-draft-receipt"]').emit('click');
+  assert.match(b.status(),/ההוצאה טרם נשמרה/);
+  assert.equal(b.disk().expenses.length,0);
+  for (const key of ['note','date','amount','currency','category']) assert.equal(b.field(key).value,String(values[key]));
+  await b.submit();await settle();
+  const expenses=b.disk().expenses;
+  assert.equal(expenses.length,1);
+  assert.equal(expenses[0].amount,values.amount);
+  assert.ok(!Object.entries(expenses[0]).some(([key,v])=>/^receipt/i.test(key)&&v));
+  assert.equal(b.server.writes.length,0);
+});
+
 test('Budget V2 supports limited and unlimited modes explicitly', () => {
   assert.match(js, /value="limited"/);
   assert.match(js, /value="unlimited"/);

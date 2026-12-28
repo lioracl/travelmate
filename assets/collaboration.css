@@ -18,6 +18,12 @@
 #group .group-composer{padding:10px}
 @media(max-width:760px){#group .chat-card{height:min(520px,66dvh)}#group .group-card>header{padding:12px 13px}#group .member-list{padding:5px 12px}}
 /* Phase 8 — Group semantic contrast authority. */
+#group [data-group-chat] .group-message.mine:not(.place-message) > p{
+  --tm-card-heading:#fff;
+  --tm-card-secondary:#fff;
+  color:#fff;
+  -webkit-text-fill-color:#fff
+}
 #group .group-message:not(.mine){
   --sender-bg:#eef7f2;--sender-ink:#24664f;
   --tm-card-heading:#18362c;--tm-card-secondary:#18362c;

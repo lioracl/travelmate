@@ -20,6 +20,16 @@
   function itineraryPlaces(trip) {
     var names = [];
     function add(value) { var name = String(value || '').trim(); if (name && name.length > 1 && names.indexOf(name) === -1) names.push(name); }
+    if (document.body.dataset.screenId === '06') {
+      // A rendered Plan or a previous trip snapshot may still contain retired rows.
+      var current = transportContext()?.trip;
+      if (!current) return [];
+      add(current.name || current.title);
+      admittedRows(current, current.activities).concat(admittedRows(current, current.savedPlaces)).forEach(function (row) {
+        add(row.name || row.title || row.placeName || row.destinationName);
+      });
+      return names.slice(0, 80);
+    }
     function scan(value, depth) {
       if (!value || depth > 5) return;
       if (Array.isArray(value)) { value.forEach(function (item) { scan(item, depth + 1); }); return; }
@@ -218,21 +228,26 @@
         c.tripId!==params.get('id') || params.getAll('id').length!==1 || params.getAll('owner').length>1 ||
         (params.has('owner') && c.ownerId!==params.get('owner'))) return null;
     var row=window.TravelMateTripStore?.getRouteTrip(c.tripId,c.ownerId);
-    if (!row || String(row.id)!==c.tripId || String(row.ownerId)!==c.ownerId) return null;
+    if (!row || row.deleted || row.deletedAt || row.deleted_at || row.deletePending ||
+        String(row.id)!==c.tripId || String(row.ownerId)!==c.ownerId) return null;
+    // A masked owner projection omits the row identity and retirement flags.
+    // As in Lodging, wait for the existing owner proof before listing those rows.
+    if (c.userId===c.ownerId && (row.cloudRevision!=null || row.cloudUpdatedAt || row.syncStatus==='synced') &&
+        cloud.budgetProjectionState?.(c.tripId,c.ownerId,row.cloudRevision)!=='available') return null;
     return {user:c.userId,owner:c.ownerId,id:c.tripId,epoch:c.epoch,
       generation:cloud.currentIdentityGeneration?.(),trip:row};
   }
 
+  function admittedRows(trip, rows) {
+    if (!trip || trip.deleted || trip.deletedAt || trip.deleted_at || trip.deletePending) return [];
+    // Count duplicates in the full collection before projecting away the nested identity.
+    return window.TravelMateToday?.admittedRows?.(trip, rows) || [];
+  }
+
   function canonicalSegments(trip) {
-    var activities=Array.isArray(trip?.activities) ? trip.activities : [];
-    var ids=new Map(), segments=[];
-    activities.forEach(function(item){
-      if(item?.id==null || !String(item.id))return;
-      var id=String(item.id);ids.set(id,(ids.get(id)||0)+1);
-    });
-    activities.forEach(function(item){
-      if(item?.id==null || ids.get(String(item.id))!==1 ||
-         !/^(?:transport|תחבורה)$/i.test(String(item.category||'').trim()) ||
+    var segments=[];
+    admittedRows(trip, trip?.activities).forEach(function(item){
+      if(!/^(?:transport|תחבורה)$/i.test(String(item.category||'').trim()) ||
          typeof item.title!=='string' || !item.title.trim() ||
          typeof item.date!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.date))return;
       var day=Date.parse(item.date+'T00:00:00Z');
@@ -250,87 +265,137 @@
     contains:function(trip,id){return canonicalSegments(trip).some(segment=>segment.id===id);}
   });
 
+  function segmentLabel(item,segments) {
+    var matches=segments.filter(row=>row.label===item.label);
+    if(matches.length<2)return item.label;
+    var index=1+matches.findIndex(row=>row.id===item.id);
+    return [item.label,'מקטע '+index,item.date,item.origin && 'מוצא '+item.origin,
+      item.destination && 'יעד '+item.destination].filter(Boolean).join(' · ');
+  }
   function wireSavedSegments(section) {
     if(document.body.dataset.screenId!=='06')return;
     var list=document.createElement('section'), items=document.createElement('div'), detail=null;
     var title=document.createElement('h2');title.textContent='מקטעי תחבורה שמורים';
     var receipt=document.createElement('p');receipt.setAttribute('role','status');receipt.dataset.transportExpenseReceipt='';
     list.dataset.transportSegments='';list.append(title,receipt,items);section.append(list);
+    var saved=null;
+    function clearResult(){saved=null;receipt.textContent='';}
     function liveContext(){
       if(!section.isConnected || document.body.dataset.tripView!=='transport')return null;
       var c=transportContext();
       return c && c.user===c.owner && Number.isSafeInteger(c.generation) ? c : null;
     }
-    function close(restore,fromHistory){
+    function close(restore,reason){
       var old=detail;if(!old)return;
       detail=null;old.release?.();old.slot.remove();
       old.background.forEach(function(entry){entry.node.hidden=entry.hidden;entry.node.inert=entry.inert;});
-      if(!fromHistory)window.TravelMateHistory?.closeOverlay('transport-item');
-      if(restore && liveContext()){
+      // Account replacement and page teardown already own navigation.
+      if(reason==='retire')window.TravelMateHistory?.retireOverlay('transport-item');
+      else if(reason!=='history')window.TravelMateHistory?.closeOverlay('transport-item');
+      if((restore || ((reason==='history' || reason==='return') && old.sameTrip())) && liveContext()){
         refresh();
+        if(!restore){title.focus({preventScroll:true});return;}
         var attribute=old.mode==='document'?'transportDocument':'transportExpense';
         var opener=[...items.querySelectorAll('button')].find(node=>node.dataset[attribute]===old.itemId);
         (opener||title).focus({preventScroll:true});
       }
     }
-    function open(item,mode) {
-      var initial=liveContext(), navigation=window.TravelMateHistory;
+    function open(item,mode,initial) {
+      var navigation=window.TravelMateHistory;
       if(detail || !initial || !navigation)return;
       var cloud=window.TravelMateCloud, revision=JSON.stringify(item);
+      function sameTrip(now=liveContext()){
+        return now && cloud===window.TravelMateCloud && now.owner===initial.owner && now.id===initial.id &&
+          now.epoch===initial.epoch && now.generation===initial.generation;
+      }
       function current(){
         var now=liveContext();
-        return now && cloud===window.TravelMateCloud && now.owner===initial.owner && now.id===initial.id &&
-          now.epoch===initial.epoch && now.generation===initial.generation &&
-          canonicalSegments(now.trip).some(segment=>JSON.stringify(segment)===revision);
+        return sameTrip(now) && canonicalSegments(now.trip).some(segment=>JSON.stringify(segment)===revision);
       }
       if(!current())return;
-      receipt.textContent='';
+      clearResult();
+      var display=segmentLabel(item,canonicalSegments(initial.trip));
       var slot=document.createElement('section');slot.dataset.transportItemDetail='';slot.dir='rtl';
       slot.setAttribute('role','dialog');slot.setAttribute('aria-modal','true');slot.setAttribute('aria-label',mode==='document'?'מסמך למקטע התחבורה':'הוצאה למקטע התחבורה');
       var background=[...section.children].map(node=>({node,hidden:node.hidden,inert:node.inert}));
       background.forEach(function(entry){entry.node.hidden=true;entry.node.inert=true;});
       section.append(slot);
       var source={ownerId:initial.owner,tripId:initial.id,kind:'transportActivity',itemId:item.id,
-        current,back:function(){close(Boolean(current()));}};
+        current,back:function(){close(Boolean(current()),'return');}};
       var release=mode==='document'?window.TravelMateVault40?.mountRelatedDocument(slot,source):
-        window.TravelMateBudget40?.openTransportDraft(slot,{...source,label:item.label,date:item.date,finish:function(){
-          queueMicrotask(function(){if(!detail && current())receipt.textContent='ההוצאה נשמרה במכשיר. הסנכרון לענן ממתין לאישור.';});
+        window.TravelMateBudget40?.openTransportDraft(slot,{...source,label:item.label,sourceLabel:display,date:item.date,finish:function(result){
+          if(current())saved={id:item.id,revision:revision,result:result};
         }});
       if(!release){
         slot.remove();background.forEach(function(entry){entry.node.hidden=entry.hidden;entry.node.inert=entry.inert;});
         return;
       }
-      detail={slot,release,background,itemId:item.id,current,mode};
-      navigation.pushOverlay('transport-item',function(){close(Boolean(current()),true);});
+      detail={slot,release,background,itemId:item.id,current,sameTrip,mode};
+      navigation.pushOverlay('transport-item',function(){close(Boolean(current()),'history');});
     }
     function refresh(){
       if(detail){if(!detail.current())close(false);else return;}
       var scope=liveContext(), segments=canonicalSegments(scope?.trip);
-      if(!scope)receipt.textContent='';
       var focused=document.activeElement?.dataset.transportExpense, focusedDocument=document.activeElement?.dataset.transportDocument;
+      if(saved){
+        var status=saved.result(), match=segments.find(row=>JSON.stringify(row)===saved.revision);
+        if(status==='verifying' && section.isConnected && document.body.dataset.tripView==='transport'){
+          receipt.textContent='ממתינים לאימות התקציב.';
+          if(focused===saved.id){
+            receipt.tabIndex=-1;
+            receipt.focus({preventScroll:true});
+            focused=null;
+          }
+        }else if(status==='available' && match){
+          if(document.activeElement===receipt)focused=saved.id;
+          var message='ההוצאה נשמרה במכשיר עבור '+segmentLabel(match,segments)+'. ניתן לבדוק את הסנכרון בתקציב.';
+          if(receipt.textContent!==message)receipt.textContent=message;
+        }else{
+          if(document.activeElement===receipt && document.body.dataset.tripView==='transport')
+            title.focus({preventScroll:true});
+          clearResult();
+        }
+      }
       items.replaceChildren();
       title.tabIndex=-1;
+      if((focused || focusedDocument) && !segments.some(row=>row.id===(focused || focusedDocument)) &&
+         document.body.dataset.tripView==='transport')title.focus({preventScroll:true});
       if(!segments.length){
-        var empty=document.createElement('p');empty.textContent='אין מקטע תחבורה שמור וזמין בטיול זה.';items.append(empty);return;
+        var empty=document.createElement('p');empty.textContent=scope?'אין מקטע תחבורה שמור וזמין בטיול זה.':'מקטעי הנסיעה אינם זמינים עד לאימות נתוני הטיול.';items.append(empty);return;
       }
       segments.forEach(function(item){
         var row=document.createElement('article'), label=document.createElement('strong'), info=document.createElement('p');
         var expense=document.createElement('button');
         label.textContent=item.label;info.textContent=[item.date,item.origin,item.destination].filter(Boolean).join(' · ');
         expense.type='button';expense.textContent='הוצאה עבור '+item.label;expense.dataset.transportExpense=item.id;
-        expense.addEventListener('click',function(){if(expense.isConnected)open(item,'expense');});
+        expense.addEventListener('click',function(){if(items.contains(expense))open(item,'expense',scope);});
         var documents=document.createElement('button');documents.type='button';documents.dataset.transportDocument=item.id;
         documents.textContent='מסמכי הנסיעה עבור '+item.label;
-        documents.addEventListener('click',function(){if(documents.isConnected)open(item,'document');});
+        var display=segmentLabel(item,segments);
+        if(display!==item.label){
+          info.textContent=display.slice(item.label.length+' · '.length);
+          expense.setAttribute('aria-label','הוצאה עבור '+display);
+          documents.setAttribute('aria-label','מסמכי הנסיעה עבור '+display);
+        }
+        documents.addEventListener('click',function(){if(items.contains(documents))open(item,'document',scope);});
         row.append(label,info,expense,documents);items.append(row);
         if(focused===item.id)expense.focus({preventScroll:true});
         if(focusedDocument===item.id)documents.focus({preventScroll:true});
       });
     }
     ['travelmate:activities-updated','travelmate:planner-rendered','travelmate:places-updated'].forEach(function(name){document.addEventListener(name,refresh);});
-    ['travelmate:viewchange','travelmate:feature-ready','travelmate:trip-synced','travelmate:local-trips-updated'].forEach(function(name){window.addEventListener(name,refresh);});
-    ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','travelmate:trip-write-forbidden','pagehide']
-      .forEach(function(name){window.addEventListener(name,function(){close(false);receipt.textContent='';items.replaceChildren();});});
+    ['travelmate:viewchange','travelmate:feature-ready','travelmate:trip-synced','travelmate:trip-finance-authority-changed','travelmate:local-trips-updated','pageshow']
+      .forEach(function(name){window.addEventListener(name,refresh);});
+    window.addEventListener('travelmate:trip-cloud-refreshed',function(){if(saved)refresh();});
+    window.addEventListener('storage',function(event){
+      if(saved && (!event.key || event.key==='travelmate-trips' || event.key==='travelmate-trips-user:'+window.TravelMateCloud?.currentUserId?.()))refresh();
+    });
+    window.addEventListener('travelmate:canonical-trip-replaced',function(){close(false);clearResult();refresh();});
+    ['travelmate:account-context-changed','travelmate:trip-write-forbidden','pagehide']
+      .forEach(function(name){window.addEventListener(name,function(){
+        close(false,name==='travelmate:trip-write-forbidden' ? undefined : 'retire');
+        clearResult();items.replaceChildren();
+      });});
     section.addEventListener('keydown',function(event){
       if(event.key==='Escape' && detail?.slot.contains(event.target) && !event.defaultPrevented){
         event.preventDefault();event.stopPropagation();close(Boolean(detail.current()));
@@ -435,11 +500,18 @@
     var savedDestination = form.elements.savedDestination;
     wireDateToPlan(section,form);
     wireSavedSegments(section);
-    function refreshDestinations() {
+    function replaceDestinations(places) {
       var selected = savedDestination.value;
-      var places = itineraryPlaces(latestTrip(trip));
       savedDestination.innerHTML = '<option value="">בחר מקום מהתוכנית…</option>' + places.map(function (name) { return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>'; }).join('');
       if (places.indexOf(selected) >= 0) savedDestination.value = selected;
+      else if (selected && destinationInput.value === selected) destinationInput.value = '';
+    }
+    function refreshDestinations() { replaceDestinations(itineraryPlaces(trip)); }
+    if (document.body.dataset.screenId === '06') {
+      ['travelmate:trip-synced','travelmate:local-trips-updated','travelmate:canonical-trip-replaced','pageshow']
+        .forEach(function (name) { window.addEventListener(name, refreshDestinations); });
+      ['travelmate:account-context-changed','travelmate:trip-write-forbidden','pagehide']
+        .forEach(function (name) { window.addEventListener(name, function () { replaceDestinations([]); }); });
     }
     refreshDestinations();
     ['travelmate:planner-rendered','travelmate:places-updated','travelmate:activities-updated','travelmate:trip-synced'].forEach(function (eventName) {

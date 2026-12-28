@@ -20,7 +20,7 @@
   function identityKey(){try{var q=new URLSearchParams(location.search);return JSON.stringify([window.TravelMateCloud?.currentUserId(),window.TravelMateCloud?.currentIdentityGeneration(),q.get('id'),q.get('owner'),window.TravelMateNext25Source?.snapshot()?.epoch]);}catch(_){return null;}}
   function stopMotion(ui){
     var s=motionSession;if(!s||(ui&&s.ui!==ui))return;
-    motionSession=null;clearInterval(s.timer);s.controller.abort();s.observer.disconnect();s.removal.disconnect();s.media.removeEventListener('change',s.onReduced);
+    motionSession=null;clearInterval(s.timer);s.controller.abort();s.viewport?.disconnect();s.observer.disconnect();s.removal.disconnect();s.media.removeEventListener('change',s.onReduced);
     s.scene.dataset.w29Motion='stopped';s.scene.hidden=true;delete s.scene.dataset.w29Scenario;
     s.root.querySelectorAll('[data-w29-scenario]').forEach(function(b){b.disabled=true;b.setAttribute('aria-pressed','false');});
     s.auto.checked=false;s.auto.disabled=true;s.root.querySelector('.v121-weather29-demo').textContent='תחזית';
@@ -41,14 +41,14 @@
       var atmosphere=s.selected?atmospheres[scenarios.indexOf(s.selected)]:forecast;
       scene.hidden=!atmosphere||atmosphere==='idle';
       if(!scene.hidden)scene.dataset.weatherAtmosphere=atmosphere;
-      scene.dataset.w29Motion=scene.hidden||document.hidden||s.media.matches?'paused':'running';
+      scene.dataset.w29Motion=scene.hidden||s.offscreen||document.hidden||s.media.matches?'paused':'running';
     }
     s.refresh=refresh;
     function syncVisibility(){
       if(!current())return;
       clearInterval(s.timer);s.timer=null;refresh();
-      if(reviewEnabled()&&auto.checked&&!s.media.matches&&!document.hidden){
-        s.timer=setInterval(function(){if(current()&&!document.hidden&&!s.media.matches)choose(scenarios[(scenarios.indexOf(s.selected)+1)%scenarios.length]);},2500);
+      if(reviewEnabled()&&auto.checked&&!s.offscreen&&!s.media.matches&&!document.hidden){
+        s.timer=setInterval(function(){if(current()&&!s.offscreen&&!document.hidden&&!s.media.matches)choose(scenarios[(scenarios.indexOf(s.selected)+1)%scenarios.length]);},2500);
       }
     }
     function choose(id){
@@ -63,6 +63,15 @@
     auto.addEventListener('change',function(){if(!current()||!reviewEnabled())return;if(!auto.checked||s.media.matches){pause();refresh();return;}choose(s.selected||'sun');syncVisibility();},{signal:s.controller.signal});
     s.onReduced=function(){if(!current())return;auto.disabled=!reviewEnabled()||s.media.matches;if(s.media.matches)pause();syncVisibility();};s.media.addEventListener('change',s.onReduced);
     document.addEventListener('visibilitychange',syncVisibility,{signal:s.controller.signal});
+    if(typeof IntersectionObserver==='function'){
+      s.offscreen=true;
+      s.viewport=new IntersectionObserver(function(entries){
+        if(!current())return;
+        s.offscreen=!entries[entries.length-1].isIntersecting;
+        syncVisibility();
+      });
+      s.viewport.observe(scene);
+    }
     s.observer=new MutationObserver(current);s.observer.observe(root,{attributes:true,attributeFilter:['class','hidden']});
     s.removal=new MutationObserver(function(){if(!root.isConnected)stopMotion(ui);});s.removal.observe(document.body,{childList:true,subtree:true});
     ['travelmate:account-context-changed','travelmate:canonical-trip-replaced','pagehide'].forEach(function(name){window.addEventListener(name,function(){stopMotion(ui);},{signal:s.controller.signal});});
@@ -73,6 +82,7 @@
     // Return shared DOM before replacing the old dialog, including after a
     // previous failed return. Keep the lease until insertion succeeds.
     close(ui);
+    ui.selectForecastDate=null;
     var root = ui.backdrop;
     root.classList.add('v121-weather29');
     root.replaceChildren();
@@ -176,6 +186,25 @@
     target?.focus({preventScroll:true});
   }
 
+  // Keep provider indices intact when malformed or repeated local hours are omitted.
+  function forecastHours(stamps, date) {
+    var slots=new Map(), list=[];
+    if (!date || !Array.isArray(stamps)) return list;
+    stamps.forEach(function(stamp,index) {
+      if (typeof stamp!=='string' || stamp.slice(0,10)!==date || !/^T(?:[01]\d|2[0-3]):00$/.test(stamp.slice(10))) return;
+      var time=stamp.slice(11);
+      slots.set(time,slots.has(time)?-1:index);
+    });
+    ['09:00','12:00','15:00','18:00','21:00'].forEach(function(time) {
+      if (slots.get(time)>=0) list.push([time,slots.get(time)]);
+    });
+    if (!list.length) Array.from(slots.keys()).sort().forEach(function(time) {
+      var index=slots.get(time);
+      if (index>=0 && list.length<5) list.push([time,index]);
+    });
+    return list;
+  }
+
   function matchingForecastHour(hours, timestamp) {
     if(!timestamp)return null;
     var matches=Array.from(hours.querySelectorAll('[data-forecast-hour]')).filter(function(button){
@@ -187,8 +216,9 @@
   function render(ui, place, data, helpers) {
     var root = ui.backdrop, daily = data.daily || {}, hourly = data.hourly || {}, current = data.current || {};
     function number(value) {
-      return (typeof value==='number'||typeof value==='string'&&value.trim())&&Number.isFinite(Number(value))?Number(value):null;
+      return (typeof value==='number'||typeof value==='string'&&/^-?\d+(?:\.\d+)?$/.test(value.trim()))&&Number.isFinite(Number(value))?Number(value):null;
     }
+    function at(values,index){return Array.isArray(values)?number(values[index]):null;}
     function measured(value, unit) { return number(value)===null?'--'+unit:helpers.round(value)+unit; }
     var days = root.querySelector('[data-v121-weather29-days]');
     var hours = root.querySelector('[data-v121-weather29-hours]');
@@ -196,7 +226,7 @@
     var metrics = root.querySelector('[data-v121-weather29-metrics]');
     var forecastDates=new Map();
     if(Array.isArray(daily.time))daily.time.forEach(function(date,index){
-      if(forecastDates.size===7||forecastDates.has(date))return;
+      if(typeof date!=='string'||forecastDates.size===7||forecastDates.has(date))return;
       var value=new Date(date+'T12:00:00Z');
       if(Number.isFinite(value.getTime())&&value.toISOString().slice(0,10)===date)forecastDates.set(date,index);
     });
@@ -209,7 +239,13 @@
     ui.updated.textContent = [provenance?.label || 'עדכניות התחזית אינה ידועה', 'אזור זמן ' + (data.timezone_abbreviation || data.timezone || place.timezone || 'מקומי')].concat(provenance?.timestamps || []).join(' · ');
     root.querySelector('[data-w29-forecast-controls]').hidden=false;
     var previousFocus=captureForecastFocus(root), matchingDay=null;
-    root.querySelector('.v121-weather29-source').textContent='נתוני תחזית ממקור מזג האוויר. המידע עשוי להשתנות.';
+    // Keep the first observation and the original provider indices, just
+    // like the compact row. A repeated date is not reliable planning advice.
+    var repeated=Array.from(forecastDates.keys()).filter(date=>daily.time.lastIndexOf(date)!==forecastDates.get(date));
+    var warning=repeated.length?'* לתאריכים '+repeated.map(shortDate).join(', ')+' התקבלו כמה תחזיות. מוצגת התחזית הראשונה.':'';
+    var note=root.querySelector('.v121-weather29-source');
+    note.textContent=warning || 'נתוני תחזית ממקור מזג האוויר. המידע עשוי להשתנות.';
+    if(motionSession?.ui===ui)motionSession.forecastNote=note.textContent;
     days.replaceChildren();
     forecastDates.forEach(function (index,date) {
       var localDate=new Date(date+'T12:00:00Z');
@@ -218,38 +254,59 @@
       if(previousFocus?.date===date)matchingDay=button;
       button.setAttribute('aria-pressed', String(index === selected));
       var weekday = new Intl.DateTimeFormat('he-IL',{weekday:'long',timeZone:'UTC'}).format(localDate).replace('יום ','');
-      var code=number(daily.weather_code?.[index]);
+      var code=at(daily.weather_code,index);
       var visual = node('span', 'v121-weather29-day-icon');
       if(code!==null)visual.innerHTML=helpers.weatherSvg(helpers.weatherDetails(code,1).icon);
-      button.append(node('small','',weekday),visual,node('b','',measured(daily.temperature_2m_max?.[index],'°')));
-      button.addEventListener('click',function(){selected=index;updateSelected();}); days.append(button);
+      button.append(node('small','',weekday+(repeated.includes(date)?'*':'')),visual,node('b','',measured(at(daily.temperature_2m_max,index),'°')));
+      button.setAttribute('aria-label',weekday+' '+shortDate(date)+' · '+helpers.weatherDetails(code,1).label+' · '+measured(at(daily.temperature_2m_max,index),'°'));
+      if(repeated.includes(date))button.setAttribute('aria-description','התקבלו כמה תחזיות. מוצגת התחזית הראשונה.');
+      button.addEventListener('click',function(){selectDate(date);}); days.append(button);
     });
+    function shortDate(date){return Number(date.slice(8))+'.'+Number(date.slice(5,7));}
+    function selectDate(date){
+      if(ui.selectForecastDate!==selectDate||!forecastDates.has(date)||selected===forecastDates.get(date))return;
+      selected=forecastDates.get(date);
+      updateSelected();
+    }
+    ui.selectForecastDate=selectDate;
     function updateSelected() {
+      var date=(daily.time||[])[selected];
+      var caption='תחזית לפי שעות ופרטים'+(date?' · '+shortDate(date):'');
+      root.querySelector('[data-v121-weather29-hourly-toggle]').firstChild.textContent=caption;
+      ui.button.querySelectorAll('[data-compact-date]').forEach(function(day){
+        day.dataset.selected=String(day.dataset.compactDate===date);
+      });
+      if(date)ui.button.setAttribute('aria-description',warning?caption+' · '+warning:caption);
+      else ui.button.removeAttribute('aria-description');
       days.querySelectorAll('button').forEach(function(button){button.setAttribute('aria-pressed',String(Number(button.dataset.v121Weather29Day)===selected));});
-      var date = (daily.time || [])[selected], list = [];
-      var stamps = Array.isArray(hourly.time) ? hourly.time : [];
-      ['09:00','12:00','15:00','18:00','21:00'].forEach(function(time){var at=stamps.indexOf(date+'T'+time);if(at>=0)list.push([time,at]);});
-      if(!list.length) stamps.forEach(function(stamp,index){if(stamp.slice(0,10)===date&&list.length<5)list.push([stamp.slice(11,16),index]);});
+      var list = forecastHours(hourly.time, date);
       hours.replaceChildren();
       if(!list.length) hours.append(node('p','v121-weather29-hour-empty','תחזית לפי שעות עדיין אינה זמינה ליום זה.'));
       list.forEach(function(pair){
         var time=pair[0],index=pair[1],hour=node('button','v121-weather29-hour'); hour.type='button'; hour.dataset.v121Weather29Hour='';
-        hour.dataset.forecastHour=stamps[index];
+        hour.dataset.forecastHour=hourly.time[index];
         hour.setAttribute('aria-pressed','false');
-        var code=(hourly.weather_code||[])[index],visual=node('span'); visual.innerHTML=helpers.weatherSvg(helpers.weatherDetails(code,1).icon);
-        hour.append(node('time','',time),visual,node('b','',measured((hourly.temperature_2m||[])[index],'°'))); hours.append(hour);
+        var code=at(hourly.weather_code,index),visual=node('span');
+        if(code!==null)visual.innerHTML=helpers.weatherSvg(helpers.weatherDetails(code,1).icon);
+        hour.setAttribute('aria-label',time+' · '+helpers.weatherDetails(code,1).label+' · '+measured(at(hourly.temperature_2m,index),'°'));
+        hour.append(node('time','',time),visual,node('b','',measured(at(hourly.temperature_2m,index),'°'))); hours.append(hour);
         hour.addEventListener('click',function(){
           hours.querySelectorAll('[data-v121-weather29-hour]').forEach(function(button){button.setAttribute('aria-pressed',String(button===hour));});
         });
       });
       metrics.replaceChildren();
-      var high=number(daily.temperature_2m_max?.[selected]),low=number(daily.temperature_2m_min?.[selected]);
-      var rain=number(daily.precipitation_probability_max?.[selected]),wind=number(daily.wind_speed_10m_max?.[selected]);
-      var code=number(daily.weather_code?.[selected]);
+      var high=at(daily.temperature_2m_max,selected),low=at(daily.temperature_2m_min,selected);
+      var rain=at(daily.precipitation_probability_max,selected),wind=at(daily.wind_speed_10m_max,selected);
+      var code=at(daily.weather_code,selected);
       var windUnit=({'km/h':'קמ״ש','m/s':'מ׳/ש׳','mph':'מייל/שעה','kn':'קשר'})[data.daily_units?.wind_speed_10m_max||'km/h'];
       function metric(label,value,glyph) {
-        var detail=node('span','',label+': '+(value??'אין נתון'));
-        detail.prepend(icon(glyph));metrics.append(detail);
+        var detail=node('span'), copy=node('bdi','',label+': ');
+        if(value?.endsWith('°')){
+          var reading=node('bdi','',value);
+          reading.dir='ltr';
+          copy.append(reading);
+        } else copy.append(value??'אין נתון');
+        detail.append(icon(glyph),copy);metrics.append(detail);
       }
       metric('מצב',code===null?null:helpers.weatherDetails(code,1).label,'fa-cloud');
       metric('גבוהה',high===null?null:measured(high,'°'),'fa-temperature-high');
@@ -267,6 +324,10 @@
   function renderError(ui, retry) {
     var root=ui.backdrop,previousFocus=captureForecastFocus(root);
     stopMotion(ui);
+    ui.selectForecastDate=null;
+    ui.button.removeAttribute('aria-description');
+    ui.button.querySelector('[data-v121-weather-days]')?.replaceChildren();
+    root.querySelector('[data-v121-weather29-hourly-toggle]').firstChild.textContent='תחזית לפי שעות ופרטים';
     root.querySelector('[data-v121-weather29-temperature]').textContent='--°';
     root.querySelector('[data-v121-weather29-icon]').replaceChildren();
     root.querySelector('[data-v121-weather29-summary]').textContent='התחזית לא נטענה';

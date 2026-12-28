@@ -1072,8 +1072,8 @@ test('Z1 adaptive Home and personal summary both skip impossible days and deleti
 });
 
 
-function appearanceFixture(screen) {
- const state = {theme:'light', accent:'blue', fail:false};
+function appearanceFixture(screen,accent='blue') {
+ const state = {theme:'light', accent, fail:false};
  const f = profile17(screen, ({win,doc}) => {
   doc.documentElement ||= doc.createElement('html');
   doc.documentElement.dataset.theme = state.theme;
@@ -1085,6 +1085,7 @@ function appearanceFixture(screen) {
   };
   state.sync = sync;
   win.TravelMateTheme = {
+   accents:{ocean:{label:'אוקיינוס',primary:'#147D92'},emerald:{label:'אמרלד',primary:'#176B52'}},
    getPreference: () => state.theme, getAccent: () => state.accent,
    set: value => { if (state.fail) throw Error('theme owner unavailable'); sync('theme', value); return {value, persisted:true}; },
    setAccent: value => { if (state.fail) throw Error('accent owner unavailable'); sync('accent', value); return {value, persisted:true}; }
@@ -1141,4 +1142,34 @@ test('18 • theme and accent events preserve a focused checkbox and the scroll 
  external.focus();
  state.sync('theme', 'light');
  assert.equal(f.doc.activeElement, external);
+});
+
+test('18 → 39 | device accent remains truthful without extending the reference palette',()=>{
+ const {f,state}=appearanceFixture('18','ocean');
+ const label=()=>f.doc.querySelector('[data-pf40-accent-summary]').textContent;
+ assert.match(label(),/אוקיינוס/);
+ assert.equal(f.cmd('accent-blue').getAttribute('aria-pressed'),'false');
+ f.cmd('accent-green').click();
+ assert.equal(state.accent,'green');
+ f.cmd('appearance').click();
+ const restore=f.cmd('restore-device-accent');
+ assert.equal(restore.hidden,false);
+ state.fail=true;restore.click();
+ assert.equal(state.accent,'green');
+ assert.equal(restore.hidden,false);
+ state.fail=false;restore.click();
+ assert.equal(state.accent,'ocean');
+ assert.equal(restore.hidden,true);
+ assert.match(f.doc.querySelector('[data-pf40-accent-heading]').textContent,/אוקיינוס/);
+});
+test('39 | an external change retires the previous device color and a stale control cannot apply it',()=>{
+ const {f,state}=appearanceFixture('39','emerald');
+ const restore=f.cmd('restore-device-accent');
+ assert.ok(restore.hidden);
+ f.cmd('color-green').click();f.cmd('color-blue').click();
+ assert.equal(restore.hidden,false);
+ state.sync('accent','pink');
+ assert.equal(restore.hidden,true);
+ restore.click(); assert.equal(state.accent,'pink');
+ assert.equal(f.cmd('color-pink').getAttribute('aria-pressed'),'true');
 });

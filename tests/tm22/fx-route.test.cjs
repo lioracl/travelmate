@@ -70,6 +70,42 @@ for(const when of ['route','account','retirement']){
     assert.equal(f.storage.get('travelmate-eur-rates:CZK'),before);
   });
 }
+for(const mode of ['reconnect','succeeded','ordinary','offline','route','account','retired','persistent failure','late reconnect']){
+ test('FX reconnect during delayed last provider: '+mode,async t=>{
+  const f=await fx(t),gate=pause(),key='travelmate-eur-rates:CZK';
+  const before=f.storage.get(key), trip=f.storage.get('travelmate-trips-user:A');
+  f.reply.get=async name=>{
+   if(f.attempts.length<3)throw Error('synthetic network');
+   if(f.attempts.length===3){
+    await gate.wait();
+    if(mode==='succeeded')return good;
+    throw Error('last provider failed');
+   }
+   if(mode==='persistent failure')throw Error('still offline at provider');
+   return {result:'success',base_code:'EUR',time_last_update_utc:good.date,rates:good.rates};
+  };
+  const first=f.refresh();await gate.started;
+  f.nav.onLine=false;const lost=f.refresh();f.nav.onLine=true;
+  if(mode==='late reconnect'){gate.resume();await first;}
+  const joins=Array.from({length:3},()=>f.refresh(mode!=='ordinary'));
+  if(mode==='route')f.win.location.search='?id=two&owner=A';
+  if(mode==='account')await f.switchTo('B');
+  if(mode==='retired')f.win.TravelMateFx.retireBudget();
+  if(mode==='offline')f.nav.onLine=false;
+  if(mode!=='late reconnect')gate.resume();
+  await Promise.all([first,lost,...joins]);
+  const updated=['reconnect','late reconnect','succeeded'].includes(mode);
+  const expected=mode==='persistent failure'?6:updated&&mode!=='succeeded'?4:3;
+  assert.equal(f.attempts.length,expected);
+  assert.equal(f.changes.length,updated?1:0);
+  if(updated){
+   const result=f.reader.snapshot();assert.equal(result.fxQuoteStatus,'current');assert.equal(result.limit,75*26);
+   assert.equal(f.reader.convert(52,'CZK','EUR',result.quote),2);
+  }else assert.equal(f.storage.get(key),before);
+  if(mode==='persistent failure'){await f.refresh();assert.equal(f.attempts.length,6);}
+  if(mode!=='account')assert.equal(f.storage.get('travelmate-trips-user:A'),trip);
+ });
+}
 test('Q05 Jerusalem midnight including leap day recomputes Today without changing deliberately selected day',async t=>{
   const row={start:'2024-02-28',end:'2024-03-02',budgetCurrency:'EUR',expenses:['2024-02-28','2024-02-29','2024-03-01'].map((date,i)=>({...values,id:'e'+i,amount:i+1,date}))};
   const f=await openBudget(t,{row});

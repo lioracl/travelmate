@@ -27,3 +27,67 @@ test('Editing the previous duration refreshes cached live transition advice',asy
 test('account change invalidates cached and late routing responses for the same trip',async()=>{
  const trip={id:'t',ownerId:'owner',activities:[record('previous','12:00'),record('next','14:00')],savedPlaces:[]};let resolve;const {api,storage,listeners}=runtime(trip,()=>new Promise(r=>resolve=r));const pending=api.refresh(true);await settle();assert.equal(typeof resolve,'function');storage.user='other';listeners['travelmate:account-context-changed']();resolve({leg:()=>({minutes:100,distanceKm:1,provider:'QA'})});await pending;assert.equal(api.getSnapshot().updatedAt,0);assert.equal(Object.keys(api.getTransitions()).length,0);
 });
+
+for(const kind of ['activities','savedPlaces']){
+ for(const [time,extra,end] of [['13:00:01',{},'14:31'],['13:00',{scheduleMode:'flexible',timingMode:' BOOKED '},'14:30'],['13:00',{scheduleMode:'window',flexibility:' Reservation '},'14:30']]){
+  test(kind+' reserves '+time+' '+JSON.stringify(extra),()=>{
+   const api=context(),item={...record('booking',time),...extra},trip={activities:[],savedPlaces:[],[kind]:[item]},original=JSON.stringify(trip);
+   const gaps=api.freeTimeWindowsForDate(trip,date,{startTime:'12:00',endTime:'16:00'});
+   assert.deepEqual(Array.from(gaps,g=>[g.startTime,g.endTime]),[['12:00','13:00'],[end,'16:00']]);
+   assert.equal(api.availableMinutesUntilNextFixed(trip,new Date(date+'T12:00:00'),0),60);
+   assert.equal(JSON.stringify(trip),original);
+  });
+ }
+}
+test('Nearby reserves an earlier required arrival even for a later appointment',()=>{
+ const api=context(),trip={activities:[record('first','13:00'),{...record('later','13:15'),arrivalBufferMinutes:45}]};
+ assert.equal(api.availableMinutesUntilNextFixed(trip,new Date(date+'T12:00:00'),0),30);
+});
+
+test('Equal starts reserve the largest incoming lead in either order',()=>{
+ const api=context(),items=[record('a','13:00'),{...record('b','13:00'),arrivalBufferMinutes:45}];
+ for(const activities of [items,items.slice().reverse()]){
+  const gap=api.freeTimeWindowsForDate({activities},date,{startTime:'11:00',endTime:'16:00'})[0];
+  assert.equal(gap.endTime,'12:15');assert.equal(gap.afterId,'b');
+ }
+});
+test('A later required arrival can precede the very first start',()=>{
+ const api=context(),activities=[record('a','13:00'),{...record('b','13:15'),arrivalBufferMinutes:45}];
+ assert.equal(api.freeTimeWindowsForDate({activities},date,{startTime:'11:00',endTime:'16:00'})[0].endTime,'12:30');
+});
+
+test('Overview shows only a continuous gap from now, never time during an active visit',()=>{
+ const api=context(),s=read('today-brief.js'),w={TravelMateTripContext:api},box={w};
+ vm.runInNewContext(s.slice(s.indexOf('function free('),s.indexOf('function smart(')),box);
+ const at=new Date(date+'T12:00:00'),next=record('next','15:00');
+ assert.equal(box.free({activities:[next]},at),150);
+ for(const kind of ['activities','savedPlaces']){
+   const trip={activities:[next],savedPlaces:[]};trip[kind].push(record('ongoing','11:40'));
+   assert.ok(!(box.free(trip,at)>=45));
+ }
+});
+
+for(const kind of ['activities','savedPlaces'])test('Today carries a timed historical '+kind+' row only until its inferred end',()=>{
+ const api=require('../assets/custom-trip.js'),row={id:'old',date:'2027-01-01',time:'23:40',scheduleMode:'fixed'};
+ const trip={start:'2027-01-01',end:'2027-01-03',activities:[],savedPlaces:[],[kind]:[row]};
+ const current=()=>api.model(trip,new Date('2027-01-02T00:20:00')).currentOrNext;
+ assert.equal(current()?.id,'old');assert.equal(row.duration,undefined);
+ assert.equal(api.model(trip,new Date('2027-01-02T00:40:00')).currentOrNext,null);
+ row.duration=0;assert.equal(current(),null);delete row.duration;
+ row.scheduleMode='flexible';assert.equal(current(),null);
+ if(kind==='savedPlaces'){
+   row.scheduleMode='planned';trip.activities=[{id:'linked',savedPlaceId:'old',date:'2027-01-01',done:true}];
+   assert.equal(current(),null);
+ }
+});
+
+test('06 to 25 upcoming excludes every ongoing visit, even with simultaneous starts',()=>{
+ const api=require('../assets/custom-trip.js'),source=read('custom-trip.js');
+ const code=source.slice(source.indexOf('snapshot: function () {',source.indexOf('window.TravelMateNext25Source = Object.freeze')),source.indexOf('function signature(trip)')).split('\n  });')[0];
+ class Clock extends Date{constructor(...args){super(...(args.length?args:['2028-05-08T12:00:00']))}}
+ const trip={start:'2028-05-07',end:'2028-05-09',id:'t',ownerId:'A',activities:['11:15','11:30','13:00'].map((time,i)=>({id:'a'+i,title:'Event '+i,time,date:'2028-05-08',duration:60}))};
+ const get=vm.runInNewContext('({'+code+'}).snapshot',{localTrip:()=>trip,tripUser:'A',tripEpoch:1,Date:Clock,window:{TravelMateToday:api},overviewTimeMinutes:()=>675,overviewClockValue:()=>''});
+ assert.equal(get().current.id,'a0');assert.equal(get().upcoming.id,'a2');
+ trip.activities[1].time='11:15';assert.equal(get().upcoming.id,'a2');
+ trip.activities[2].done=true;assert.equal(get().upcoming,null);
+});

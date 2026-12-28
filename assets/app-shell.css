@@ -307,3 +307,50 @@ html[data-native-shell="android"] body#v121-trip[data-screen-id="06"]:is([data-t
   width:var(--tm-native-trip-safe-width);
   padding-bottom:8px;
 }
+
+/* The update offer clears the raised dock. Keep modal actions unobstructed. */
+body > .pwa-update-offer {
+  position:fixed;
+  z-index:2000;
+  bottom:calc(110px + var(--tm-safe-bottom));
+  left:50%;
+  transform:translateX(-50%);
+  display:flex;
+  align-items:center;
+  gap:4px;
+  width:max-content;
+  max-width:calc(100% - 24px);
+  box-sizing:border-box;
+  padding:4px;
+  border:1px solid #d5e8ff;
+  border-radius:18px;
+  background:#fff;
+  box-shadow:0 4px 18px #12345a33;
+}
+body > .pwa-update-offer button {
+  min-height:44px;
+  padding:8px 12px;
+  border:0;
+  border-radius:14px;
+  background:#eef6ff;
+  color:#21456e;
+  font:600 14px/1.4 Rubik,Arial,sans-serif;
+  cursor:pointer;
+  white-space:nowrap;
+}
+body > .pwa-update-offer [data-pwa-update] {
+  background:#095fbd;
+  color:#fff;
+  white-space:normal;
+}
+body > .pwa-update-offer button:focus-visible {
+  outline:2px solid #1b3c65;
+  outline-offset:2px;
+}
+body:has(#travelmate-ai-panel:not([hidden]),[data-cloud-account-backdrop]:not([hidden]),
+         [data-security-dialog]:not([hidden]),.b40-stage[aria-modal="true"],
+         .v40[data-v40-document-mode="product"][aria-modal="true"]:not([hidden]):is([data-wave-screen="16"],[data-wave-screen="34"],[data-wave-screen="35"]),
+         :is(.v121-screen41,[data-transport-item-detail])[aria-modal="true"]:not([hidden]),
+         [data-wave-screen="26"][role="dialog"]:not([hidden]),dialog[open]) > .pwa-update-offer {
+  display:none;
+}

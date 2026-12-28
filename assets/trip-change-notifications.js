@@ -143,11 +143,11 @@
   var tripReady = root.travelMateTripReady || Promise.resolve(root.TravelMateTripStore && root.TravelMateTripStore.getTrip ? root.TravelMateTripStore.getTrip(document.body.dataset.tripId || '') : null);
 
   var state = {
-    trip: null, session: null, members: [], events: [], lastReadId: 0,
+    trip: null, session: null, members: [], events: [], lastReadId: 0, failedReadId: 0,
     unsubscribe: null, authSubscription: null, open: false, panelSequence: 0, activated: false,
     refreshPromise: null, refreshIdentity: '', lastRefreshAt: 0, opener: null, accountToken: 0,
     lease: null, leaseTimer: null, leaseSubscription: null, feedPromise: null, pendingSignIn: null,
-    frozen: false,
+    frozen: false, pendingMarks: new WeakMap(),
     startToken: 0, tripEpoch: 0, unloaded: false, suspended: false, registrationEpoch: 0,
     routeIdentity: routeIdentity(), suspendedIdentity: null, retirementReason: null, identityGeneration: null
   };
@@ -236,7 +236,7 @@
     [ui.desktopButton, ui.mobileButton].forEach(function (button) {
       if (!button) return;
       var badge = button.querySelector('[data-trip-notification-badge]'); if (badge) badge.remove();
-      button.setAttribute('aria-label', 'פתיחת עדכוני הטיול');
+      setLauncherLabel(button);
       button.setAttribute('aria-expanded', 'false');
     });
     publishContext(0);
@@ -284,10 +284,27 @@
     } catch (error) { return ''; }
   }
 
+  function setLauncherLabel(button, count) {
+    var english = document.documentElement.lang === 'en';
+    var label = english ? 'Open trip updates' : 'פתיחת עדכוני הטיול';
+    var caption = button.querySelector('.trip-notification-label');
+    if (caption) caption.textContent = english ? 'Updates' : 'עדכונים';
+    if (count != null) label += ' · ' + (english ? (count ? count + ' unread' : 'No unread updates') :
+      (count ? count + ' לא נקראו' : 'אין עדכונים שלא נקראו'));
+    button.setAttribute('aria-label', label);
+  }
+
+  root.addEventListener('travelmate:language-change', function () {
+    var count = admittedMembership() ? unreadCount(state.events, currentUserId(), state.lastReadId) : null;
+    [ui.desktopButton, ui.mobileButton].forEach(function (button) { if (button) setLauncherLabel(button, count); });
+  });
+
   function createLauncher(className, label) {
     var button = document.createElement('button');
     button.type = 'button';
     button.className = className;
+    // The live counter owns its translation. Reattaching a header must not restore a cached count.
+    button.dataset.noTranslate = '';
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-expanded', 'false');
     button.setAttribute('aria-label', label);
@@ -388,7 +405,7 @@
         badge.hidden = false;
         badge.textContent = String(count);
       }
-      button.setAttribute('aria-label', count ? 'פתיחת עדכוני הטיול · ' + count + ' לא נקראו' : 'פתיחת עדכוני הטיול · אין עדכונים שלא נקראו');
+      setLauncherLabel(button, count);
     });
     ui.readAll.disabled = count === 0;
     publishContext(count);
@@ -399,18 +416,44 @@
     updateBadges();
     var mine = currentUserId();
     var items = externalEvents(state.events, mine).slice().sort(function (a, b) { return numericId(b.id) - numericId(a.id); }).slice(0, 40);
+    var focused = state.open && ui.list.contains(document.activeElement) && document.activeElement.dataset.tripChangeId;
+    function restoreRow() {
+      if (!focused || !state.open || ui.panel.hidden || document.activeElement !== document.body) return;
+      var next = Array.from(ui.list.querySelectorAll('[data-trip-change-id]')).find(function (button) {
+        return button.dataset.tripChangeId === focused;
+      });
+      (next || ui.close).focus({ preventScroll: true });
+    }
     if (!items.length) {
       ui.list.innerHTML = '<div class="trip-notification-empty"><i class="fa-regular fa-bell-slash" aria-hidden="true"></i><strong>אין עדיין עדכונים מחברי הטיול</strong><span>שינויים משותפים יופיעו כאן.</span></div>';
+      restoreRow();
       return;
     }
+    var snapshot = items.some(function (item) { return item.entity_type === 'activity'; }) ? localSnapshot() : null;
     ui.list.innerHTML = items.map(function (item) {
       var unread = numericId(item.id) > numericId(state.lastReadId);
-      var canOpenExact = Boolean(item.entity_id && item.action !== 'removed' && (item.entity_type === 'activity' || item.entity_type === 'place'));
+      var canOpenExact = Boolean(item.entity_id && item.action !== 'removed' &&
+        (item.entity_type === 'activity' ? findLocalRecord(item, snapshot) : item.entity_type === 'place'));
       return '<button type="button" class="trip-notification-item' + (unread ? ' is-unread' : '') + '" data-trip-change-id="' + escapeHtml(item.id) + '">' +
         '<span class="trip-notification-dot" aria-hidden="true"></span><span class="trip-notification-copy"><strong>' + escapeHtml(actionLabel(item)) + '</strong>' +
         '<small>' + escapeHtml(memberName(item.actor_user_id)) + ' · ' + escapeHtml(eventTime(item.created_at)) + '</small></span>' +
         '<span class="trip-notification-open">' + (canOpenExact ? 'לפריט' : 'למסך') + ' <i class="fa-solid fa-chevron-left" aria-hidden="true"></i></span></button>';
     }).join('');
+    restoreRow();
+  }
+
+  var syncMessage = 'מסנכרן עדכונים…';
+  var readFailure = 'סימון הקריאה לא נשמר כרגע. אפשר לנסות שוב.';
+
+  function clearReadFailure() {
+    state.failedReadId = 0;
+    if (ui.status && ui.status.textContent === readFailure) ui.status.textContent = '';
+  }
+
+  function acceptReadThrough(id) {
+    state.lastReadId = Math.max(state.lastReadId, numericId(id));
+    // A feed response can be older than a denied mark. Only a covering read clears it.
+    if (state.failedReadId && state.lastReadId >= state.failedReadId) clearReadFailure();
   }
 
   async function refresh(force) {
@@ -423,7 +466,7 @@
     var requestOwner = ownerId(), requestTrip = String(state.trip.id);
     state.refreshPromise = (async function () {
       try {
-        ui.status.textContent = 'מסנכרן עדכונים…';
+        if (!state.failedReadId) ui.status.textContent = syncMessage;
         var values = await Promise.all([
           cloud.listTripChangeEvents(requestOwner, requestTrip, 100),
           cloud.getTripChangeReadState(requestOwner, requestTrip),
@@ -433,11 +476,12 @@
         if (!leaseCurrent()) { reconcileLease(); return; }
         if (!verifiesMembership(values[2])) { retirePresentation(); return; }
         state.events = values[0] || [];
-        state.lastReadId = numericId(values[1] && values[1].last_read_event_id);
+        // A refresh can have read the old watermark before the mark-through RPC settled.
+        acceptReadThrough(values[1] && values[1].last_read_event_id);
         state.members = values[2];
         setLaunchersVisible(true);
         state.lastRefreshAt = Date.now();
-        ui.status.textContent = '';
+        if (ui.status.textContent === syncMessage) ui.status.textContent = '';
         render();
       } catch (error) {
         if (token !== state.accountToken || identity !== contextIdentity()) return;
@@ -504,17 +548,37 @@
 
   async function markThrough(eventId, panelSequence) {
     var value = numericId(eventId);
-    if (!value || !reconcileLease() || !admittedMembership()) return;
+    if (!value || !reconcileLease() || !admittedMembership() ||
+        value <= state.lastReadId) return;
+    // The panel retires on suspension, but an already dispatched read is
+    // still pending for that exact lease and trip until its promise settles.
+    var grant = state.lease, epoch = state.tripEpoch, owner = ownerId();
+    var pending = state.pendingMarks.get(grant);
+    if (!pending) state.pendingMarks.set(grant, pending = new Map());
+    if (pending.get(value) === epoch) return;
     var token = state.accountToken, tripId = String(state.trip.id), userId = currentUserId(), identity = contextIdentity();
     function current() {
       return admittedMembership() && token === state.accountToken && identity === contextIdentity() && state.trip &&
         String(state.trip.id) === tripId && currentUserId() === userId;
     }
+    pending.set(value, epoch);
     try {
-      var saved = await cloud.markTripChangesRead(ownerId(), state.trip.id, value);
-      if (!current()) return;
+      var saved = await cloud.markTripChangesRead(owner, tripId, value);
+      if (!current()) {
+        // Never apply the retired reply. A resumed feed may have read the old
+        // watermark already. Obtain a fresh read under its current membership.
+        function resumed() {
+          return grant === state.lease && epoch === state.tripEpoch && leaseCurrent() &&
+            currentUserId() === userId && ownerId() === owner && String(state.trip.id) === tripId;
+        }
+        if (numericId(saved) >= value && resumed()) {
+          if (state.refreshPromise) await state.refreshPromise;
+          if (resumed() && admittedMembership() && state.lastReadId < value) await refresh(true);
+        }
+        return;
+      }
       var restoreFocus = panelSequence === state.panelSequence && state.open && document.activeElement === ui.readAll;
-      state.lastReadId = Math.max(state.lastReadId, numericId(saved));
+      acceptReadThrough(saved);
       render();
       if (restoreFocus && panelSequence === state.panelSequence && state.open && current() &&
           !ui.panel.hidden && ui.readAll.disabled && ui.close.isConnected &&
@@ -524,7 +588,12 @@
     } catch (error) {
       if (!current()) return;
       console.error('TravelMate mark trip changes read failed', error);
-      ui.status.textContent = 'העדכון נפתח, אך סימון הקריאה לא נשמר כרגע.';
+      if (state.open && panelSequence === state.panelSequence && state.lastReadId < value) {
+        state.failedReadId = Math.max(state.failedReadId, value);
+        ui.status.textContent = readFailure;
+      }
+    } finally {
+      if (pending.get(value) === epoch) pending.delete(value);
     }
   }
 
@@ -552,6 +621,7 @@
   }
 
   function closePanel(restoreFocus, fromHistory) {
+    clearReadFailure();
     if (!ui.panel || ui.panel.hidden) return;
     state.open = false;
     ui.panel.hidden = true;
@@ -568,16 +638,31 @@
     }
   }
 
-  function findLocalRecord(event) {
+  function localSnapshot() {
     var store = root.TravelMateTripStore;
-    var trip = store && store.getTrip ? store.getTrip(state.trip.id, ownerId()) : state.trip;
+    return store && store.getTrip ? store.getTrip(state.trip.id, ownerId()) : state.trip;
+  }
+
+  function findLocalRecord(event, trip = localSnapshot()) {
     if (!trip || !event.entity_id) return null;
-    var list = event.entity_type === 'activity' ? trip.activities || [] : event.entity_type === 'place' ? trip.savedPlaces || [] : [];
-    return list.find(function (item) { return String(item.id) === String(event.entity_id); }) || null;
+    if (event.entity_type === 'place') return (trip.savedPlaces || []).find(function (item) {
+      return String(item.id) === String(event.entity_id);
+    }) || null;
+    if (event.entity_type !== 'activity' || !Array.isArray(trip.activities) ||
+        String(trip.id) !== String(state.trip.id) || String(trip.ownerId) !== ownerId()) return null;
+    var matches = trip.activities.filter(function (item) {
+      return item && String(item.id) === String(event.entity_id);
+    });
+    var item = matches.length === 1 && matches[0];
+    function id(value) { return typeof value === 'string' ? value && value.trim() === value : Number.isSafeInteger(value); }
+    if (!item || !id(event.entity_id) || !id(item.id) || item.deleted || item.deletedAt || item.deleted_at || item.deletePending ||
+        (Object.hasOwn(item,'ownerId') && (!id(item.ownerId) || String(item.ownerId) !== ownerId())) ||
+        (Object.hasOwn(item,'tripId') && (!id(item.tripId) || String(item.tripId) !== String(trip.id)))) return null;
+    return item;
   }
 
   function openActivityFromNotification(event, identity) {
-    var controller = new AbortController(), timer, deadline = Date.now() + 3500;
+    var controller = new AbortController(), timer, deadline = Date.now() + 3500, remaining = 47;
     var options = { capture: true, signal: controller.signal };
     function cancel() { clearTimeout(timer); controller.abort(); }
     // A later user action, route or account owns the presentation and focus.
@@ -589,7 +674,7 @@
       if (e.detail && e.detail.view !== 'plan') cancel();
     }, options);
     function retry() {
-      if (Date.now() >= deadline) cancel();
+      if (Date.now() >= deadline || --remaining <= 0) cancel();
       else timer = setTimeout(openWhenReady, 75);
     }
     function openWhenReady() {
@@ -598,7 +683,8 @@
       if (!activity) { cancel(); return; }
       var plan = document.querySelector('.v121-plan-native');
       // The router may still be releasing the notification overlay.
-      if (document.body.dataset.tripView !== 'plan' || !plan || !plan.getClientRects().length) { retry(); return; }
+      if (root.history?.state?.travelMateOverlay === 'notifications49' ||
+          document.body.dataset.tripView !== 'plan' || !plan || !plan.getClientRects().length) { retry(); return; }
       if (plan.closest('[hidden],[inert]') || document.querySelector('.v121-activity-page')) { cancel(); return; }
       var row = Array.from(plan.querySelectorAll('[data-wave-activity-id]')).find(function (node) {
         return node.dataset.waveActivityId === String(activity.id);
@@ -624,6 +710,7 @@
     var identity = contextIdentity();
     var deadline = Date.now() + 3500;
     var record = findLocalRecord(event);
+    if (event.entity_type === 'activity' && !record) return;
     if (event.entity_type === 'activity' && record && typeof root.TravelMateActivityPresentation?.open === 'function') {
       openActivityFromNotification(event, admittedIdentity);
       return;

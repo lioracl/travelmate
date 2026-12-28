@@ -6,7 +6,7 @@ body#v121-trip[data-trip-view=plan]{background:#edf7ff}body#v121-trip[data-trip-
 body#v121-trip[data-trip-view="plan"]{background:var(--v121-plan-surface,#eff7ff)!important;--trip-bg-image:none;background-image:none!important}
 body#v121-trip[data-trip-view="plan"]::before,body#v121-trip[data-trip-view="plan"]::after,body#v121-trip[data-trip-view="plan"] .workspace::before,body#v121-trip[data-trip-view="plan"] main.content::before{content:none!important}
 body#v121-trip[data-trip-view="plan"] main.content{padding:0 0 100px!important;background:transparent!important}
-body#v121-trip[data-trip-view="plan"] main.content>:not(#plan){display:none!important}
+body#v121-trip[data-trip-view="plan"] main.content>:not(#plan):not([data-fixed-reminder-banner]){display:none!important}
 body#v121-trip[data-trip-view="plan"] #plan{display:block!important;border:0;background:var(--v121-plan-surface,#f1f8ff)!important;margin:0!important;padding:0!important}
 body#v121-trip[data-trip-view="plan"] #plan>:not(.v121-plan-native){display:none!important}
 body#v121-trip .v121-plan-native,body#v121-trip .v121-plan-native *{-webkit-text-fill-color:currentColor;text-shadow:none;box-sizing:border-box}
@@ -55,6 +55,9 @@ body#v121-trip .v121-plan-native .v121-plan-arrow{flex-shrink:0}
 .v121-activity-page *{box-sizing:border-box}
 .v121-activity-meta{display:flex;flex-wrap:wrap;gap:8px 14px;line-height:1.5}
 .v121-activity-meta span{display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere}
+.v121-activity-destination:not([hidden]){display:grid;gap:6px;margin:14px 0;font-size:14px;line-height:1.5}
+.v121-activity-destination select{max-width:100%;width:100%;min-width:0;border-radius:12px;min-height:46px;padding:8px 10px;font:inherit;background:#fff;color:#17385b;border:1px solid #667f99}
+html[data-theme="dark"] .v121-activity-destination select{background:#172943;color:#edf5ff}
 .v121-activity-tools{flex-wrap:wrap}
 .v121-activity-tools>*{flex:1;min-height:44px;text-align:center}
 .v121-activity-facts{grid-template-columns:minmax(100px,38%) minmax(0,1fr);gap:0;font-size:13px;line-height:1.65}
@@ -104,7 +107,19 @@ body#v121-trip:has(.v121-activity-page) #travelmate-ai-panel.v121-mate { z-index
 .v121-activity-page[data-wave-screen="26"] .v121-activity-card {padding:12px 16px;margin-bottom:10px}
 .v121-activity-page[data-wave-screen="26"] .v121-activity-facts {margin-top:10px}
 .v121-activity-page[data-wave-screen="26"] .v121-activity-facts :is(dt,dd) {padding-block:5px}
-.v121-activity-page[data-wave-screen="26"] .v121-activity-tools {margin-block:8px}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools {
+  margin-block:8px;
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools > * {min-width:0;overflow-wrap:anywhere;line-height:1.45}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools > :is(small,.v121-activity-share-preview),
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools > .v121-activity-share-preview + button {grid-column:1 / -1}
+.v121-activity-page[data-wave-screen="26"] .v121-activity-tools > small:not(:empty) {text-align:start;min-height:0}
+html:not([data-theme="dark"]) .v121-activity-page[data-wave-screen="26"] .v121-activity-tools > :is(small,button) {color:#175a9d}
+@media (max-width:350px) {
+  .v121-activity-page[data-wave-screen="26"] .v121-activity-tools {grid-template-columns:minmax(0,1fr)}
+}
 .v121-activity-page[data-wave-screen="26"] .v121-activity-tools > small[role="status"]:empty {position:absolute;width:1px;height:1px;min-height:0;padding:0;border:0;overflow:hidden;clip-path:inset(50%)}
 
 /* Explicit RTL scroll controls and a compact card backed by the existing Today owner. */
@@ -319,7 +334,7 @@ html[data-theme=dark] .v121-activity-page[data-wave-screen="44"] .v121-calendar-
 .v121-activity-page[data-wave-screen="44"] .v121-calendar-body>button:not(.v121-primary){min-height:44px;padding:10px;border:1px solid var(--cal-line);border-radius:14px;background:var(--cal-card);color:var(--cal-ink);font:500 13px/1.4 Rubik,Arial,sans-serif}
 
 /* Night V2: export45 stays an explicit local ICS handoff; no provider connection. */
-.v121-activity-page[data-wave-screen="45"]{--export-card:#fff;--export-ink:#17385b;--export-muted:#687f92;--export-line:#dce9f5}
+.v121-activity-page[data-wave-screen="45"]{--export-card:#fff;--export-ink:#17385b;--export-muted:#47647d;--export-line:#dce9f5}
 html[data-theme=dark] .v121-activity-page[data-wave-screen="45"]{--export-card:#1c314c;--export-ink:#e7f3ff;--export-muted:#b8cde0;--export-line:#39516d}
 .v121-activity-page[data-wave-screen="45"] .v121-activity-header{position:relative;min-height:58px;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:10px;align-items:center;padding:7px 16px;background:var(--export-card);color:var(--export-ink)}
 .v121-activity-page[data-wave-screen="45"] .v121-activity-header>button{float:none;grid-row:1/3;width:44px;height:44px;min-height:44px;padding:0;display:grid;place-items:center;border:1px solid var(--export-line)}
@@ -409,6 +424,12 @@ html[data-theme] body#v121-trip .v121-activity-trip-controls > [data-trip-profil
   color:#fff;
 }
 body#v121-trip:has(.v121-activity-trip-controls) > :is(.trip-notification-panel,.pf40) {z-index:1401}
+
+.v121-activity-page[data-wave-screen="44"] .v121-agenda-heading{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
+.v121-activity-page[data-wave-screen="44"] .v121-agenda-heading small{color:var(--cal-muted)}
+.v121-activity-page[data-wave-screen="66"] .v121-activity-form>[data-field="notes"]{grid-column:1/-1}
+.v121-activity-page[data-wave-screen="66"] .v121-activity-form>button.v121-activity-cancel:not([data-calendar-full-editor]){color:#2468be;background:#edf5ff;border-color:#d7e6ff}
+html[data-theme="dark"] .v121-activity-page[data-wave-screen="66"] .v121-activity-form>button.v121-activity-cancel:not([data-calendar-full-editor]){color:#d8edff;background:#243d5c;border-color:#506e91}
 
 /* R212 L7: Screen66 Save/Cancel share approved full-width centered typography. */
 .v121-activity-page[data-wave-screen="66"] .v121-activity-form>:is(button[type="submit"],button.v121-activity-cancel){grid-column:1/-1;display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin:0;padding:10px 12px;font:600 14px/1.5 Rubik,Arial,sans-serif;text-align:center}
@@ -527,6 +548,20 @@ body#v121-trip .v121-day-intelligence {
 body#v121-trip .v121-plan-native .v121-plan-actions button[hidden] {
   display: none;
 }
+body#v121-trip .v121-plan-native .v121-plan-sync-notice {
+  margin: 8px 12px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid currentColor;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+body#v121-trip .v121-plan-native .v121-plan-actions :is([data-wave-plan-today-pin],[data-wave-plan-add]) {
+  --v121-plan-ink: #0963a5;
+  color: var(--v121-plan-ink);
+}
+html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-actions :is([data-wave-plan-today-pin],[data-wave-plan-add]) {
+  --v121-plan-ink: #8fceff;
+}
 body#v121-trip .v121-plan-native .v121-plan-actions [data-wave-plan-today-pin] {
   justify-self: start;
   min-height: 44px;
@@ -542,4 +577,85 @@ body#v121-trip .v121-plan-native .v121-plan-actions[data-plan-next-pinned] {
 }
 html[data-theme="dark"] body#v121-trip .v121-plan-native .v121-plan-actions[data-plan-next-pinned] {
   background: #122237;
+}
+
+/* Explicit retry stays next to the affected day and stays reachable at larger text sizes. */
+body#v121-trip .v121-plan-native .v121-visit-recovery,
+.v121-activity-page[data-wave-screen="44"] .v121-visit-recovery {
+  display: grid;
+  gap: 8px;
+  text-align: start;
+  min-width: 0;
+}
+body#v121-trip .v121-plan-native .v121-visit-recovery p,
+.v121-activity-page[data-wave-screen="44"] .v121-visit-recovery p {
+  margin: 0;
+  line-height: 1.55;
+}
+html:not([data-theme="dark"]) body#v121-trip .v121-plan-native .v121-visit-recovery {
+  color: #345779;
+}
+body#v121-trip .v121-plan-native [data-verify-saved-visits],
+.v121-activity-page[data-wave-screen="44"] [data-verify-saved-visits],
+.v121-activity-page[data-wave-screen="45"] [data-calendar-verify] {
+  display: block;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  padding: 8px 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+body#v121-trip .v121-plan-native .v121-plan-row:has(+ .v121-visit-recovery)::before {
+  inset-block-end: 0;
+}
+/* The saved visit is a non-button card and needs the same theme as the activities. */
+body#v121-trip .v121-plan-native [data-wave-saved-place-id] > .v121-plan-open {
+  background: var(--v121-plan-bg);
+  border: var(--v121-plan-border);
+  color: var(--v121-plan-ink);
+}
+
+/* Local calendar preview: keep each civil date with its time in RTL. */
+.v121-activity-page:is([data-wave-screen="26"],[data-wave-screen="45"]) [data-local-event-preview] {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 2px 0;
+  padding: 12px;
+  border-radius: 12px;
+  color: var(--export-ink, #17385b);
+  background: var(--export-card, #f1f8ff);
+  line-height: 1.5;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+html[data-theme="dark"] .v121-activity-page[data-wave-screen="26"] [data-local-event-preview] {
+  color: #e7f3ff;
+  background: #203954;
+}
+.v121-activity-page [data-local-event-preview] .v121-event-boundary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions [data-calendar-confirm] {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+@media (max-width:350px) {
+  .v121-activity-page[data-wave-screen="45"] .v121-calendar-export-actions {
+    grid-template-columns: minmax(0,1fr);
+  }
 }

@@ -322,7 +322,16 @@
     var scope = consumer ? consumer.scope : state.trip, code = consumer ? consumer.code : state.localCurrency;
     var route = typeof location === 'undefined' ? null : location.href;
     var running = consumer ? budgetFlights.get(code) : state.rateRequest;
-    if (running && running.scope === scope) return running.promise;
+    if (running && running.scope === scope) {
+      if (!consumer?.reconnected || running.reconnected) return running.promise;
+      // A reconnect may arrive before an interrupted request reports failure.
+      // Coalesce those signals and never retry a failed cache write or lock.
+      if (!running.recovery) running.recovery = running.promise.then(function () {
+        if (running.providersFailed && consumer.current() && (typeof navigator === 'undefined' || navigator.onLine !== false))
+          return loadCanonicalRate(consumer);
+      });
+      return running.recovery;
+    }
     if (consumer && running) {
       // Retired requests cannot publish. Wait for their transport before using the same currency again.
       await running.promise;
@@ -356,7 +365,8 @@
     }
     var failed = consumer && budgetFailures.get(code);
     if (failed && failed.scope === scope && !consumer.reconnected && Date.now() < failed.retryAt) return;
-    var request = { scope:scope, promise:refresh() };
+    var request = { scope:scope, reconnected:consumer?.reconnected };
+    request.promise = refresh();
     if (consumer) budgetFlights.set(code, request);
     else state.rateRequest = request;
     try { await request.promise; }
@@ -408,6 +418,7 @@
         if (consumer) {
           if (fetched) budgetFailures.delete(code);
           else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            request.providersFailed = true;
             budgetFailures.set(code, {scope:scope, retryAt:Date.now()+30000});
           }
           if (best && (fetched || typeof navigator === 'undefined' || navigator.onLine !== false)) {

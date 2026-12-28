@@ -80,6 +80,22 @@ for(const [name,width,height] of [['phone-390',390,844],['phone-430',430,932],['
    await expect(selected(dates.tomorrow).locator('.v121-plan-empty')).toBeVisible();
    await expect(plan.locator('[data-wave-plan-add]:visible').first()).toBeVisible();
    expect(await noOverflow(page)).toBe(true);
+   await plan.getByLabel('כלי תוכנית',{exact:true}).click();
+   await plan.locator('[data-wave-plan-calendar]').click();
+   const calendar=page.locator('[data-wave-screen="44"]');
+   const chosen=calendar.locator('.v121-calendar-grid button').filter({hasText:/^15$/});
+   await chosen.click();
+   const add=calendar.getByRole('button',{name:'הוסף פעילות',exact:true});
+   await add.press('Enter');
+   const editor=page.locator('[data-wave-screen="27"]');
+   await expect(editor.locator('[name=date]')).toHaveValue(dates.future2);
+   await editor.getByRole('button',{name:'ביטול',exact:true}).click();
+   await expect(chosen).toHaveAttribute('aria-pressed','true');
+   await expect(calendar.locator('[data-calendar-activity="future-1"]')).toBeVisible();
+   await expect(add).toBeFocused();
+   await page.keyboard.press('Escape');
+   await expect(calendar).toHaveCount(0);
+   await expect(selected(dates.tomorrow).locator('.v121-plan-empty')).toBeVisible();
    expect(errors).toEqual([]);
   });
 

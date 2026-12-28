@@ -269,17 +269,33 @@ function transitionAssessmentsForDate(trip,date,options){
   }
   return map
 }
-function scheduledEntries(trip,dayStamp){
+// Project legacy clocks into occupied whole minutes only. Leave route targets,
+// calendar eligibility, original data and editable values untouched.
+function occupancyTime(record){
+  var raw=record.time;
+  var match=typeof raw==='string' && /^([01]?\d|2[0-3]):([0-5]\d):([0-5]\d)$/.exec(raw);
+  return match ? {minute:Number(match[1])*60+Number(match[2]),spill:Number(match[3])>0?1:0} :
+    {minute:minutes(raw),spill:0};
+}
+function hasBookingSignal(record){
+  return [record.scheduleMode,record.timingMode,record.flexibility].some(function(token){
+    return typeof token==='string'&&['fixed','booked','reservation'].includes(token.trim().toLowerCase());
+  });
+}
+function scheduledEntries(trip,dayStamp,budgetOnly){
+
   var entries=[];
   function include(record,kind){
     if(!currentScheduleRow(trip,record)||record.done===true)return;
-    var mode=scheduleMode(record),time=minutes(record.time);
-    if(mode==='flexible'||mode==='window'||time===null)return;
+    var mode=scheduleMode(record),clock=budgetOnly?occupancyTime(record):null;
+    var time=clock?clock.minute:minutes(record.time);
+    if(time===null || ((mode==='flexible'||mode==='window')&&!(budgetOnly&&hasBookingSignal(record))))return;
     var offset=(civilDay(record.date)-dayStamp)/60000;
     if(!Number.isFinite(offset)||offset>1440)return;
     var start=offset+time;
     var duration=scheduledDuration(record);
     var end=duration===null?offset+1440:start+duration;
+    if(clock && duration>0)end+=clock.spill;
     if(offset < -1440 && end < 0)return;
     entries.push({record:record,kind:kind,start:start,end:end,duration:duration});
   }
@@ -293,7 +309,7 @@ function freeTimeWindowsForDate(trip,date,options){
   var minimum=Math.max(15,nonnegativeMinutes(options.minimumMinutes)??45);
   var dayStamp=civilDay(date);
   if(dayStart===null||dayEnd===null||dayEnd<=dayStart||!Number.isFinite(dayStamp))return [];
-  var entries=scheduledEntries(trip,dayStamp);
+  var entries=scheduledEntries(trip,dayStamp,true);
   var windows=[],previous=null,priorDayOrigin=null;
   function append(end,next,origin){
     var start=Math.max(dayStart,previous?previous.end:dayStart);
@@ -302,44 +318,83 @@ function freeTimeWindowsForDate(trip,date,options){
       durationMinutes:Math.round(end-start),beforeId:origin?String(origin.record.id||''):'',
       afterId:next?String(next.record.id||''):''}));
   }
-  for(var entry of entries){
-    if(entry.start<0&&entry.end<=0){
+  // An overlapping commitment may require arriving before the first one's start.
+  var deadline=Infinity;
+  for(var i=entries.length-1;i>=0;i--){
+    var row=entries[i];
+    deadline=Math.min(deadline,row.start-(nonnegativeMinutes(row.record.arrivalBufferMinutes)??0));
+    row.arrivalDeadline=deadline;
+  }
+  // Keep all possible origins tied at the latest finish. IDs stabilize display
+  // only and never choose a shorter approach or turn unknown travel into free time.
+  var finishes=new Map();
+  for(var occupied of entries){
+    if(!finishes.has(occupied.end))finishes.set(occupied.end,[]);
+    finishes.get(occupied.end).push(occupied);
+  }
+  function precedes(a,b){return a.kind+':'+String(a.record.id??'')<b.kind+':'+String(b.record.id??'')}
+  for(var first=0,last;first<entries.length;first=last){
+    var entry=entries[first],latest=entry;
+    for(last=first+1;last<entries.length&&entries[last].start===entry.start;last++){
+      var peer=entries[last];
+      if(peer.end>latest.end || (peer.end===latest.end && precedes(peer,latest)))latest=peer;
+    }
+    if(entry.start<0&&latest.end<=0){
       // This entry does not occupy today's schedule, but a known route from it may still matter.
-      if(!priorDayOrigin||entry.end>priorDayOrigin.end)priorDayOrigin=entry;
+      if(!priorDayOrigin||latest.end>priorDayOrigin.end)priorDayOrigin=latest;
       continue;
     }
     if(!previous||entry.start>=previous.end){
       var origin=previous||(entry.start<1440?priorDayOrigin:null);
-      var travel=estimateTravelMinutes(origin&&origin.record,entry.record);
-      var reserve=travel?travel.minutes+arrivalBuffer(entry.record,options):nonnegativeMinutes(entry.record.arrivalBufferMinutes)??0;
-      var cutoff=entry.start-reserve;
+      // Tied starts share the incoming leg. Do not carry a later stop's travel across other stops.
+      var reserve=-1,limiting=entry,from=previous,known=true;
+      var sources=origin?finishes.get(origin.end):[null];
+      for(var k=first;k<last;k++){
+        var next=entries[k];
+        for(var source of sources){
+          // A zero-duration row that starts now is not a preceding leg.
+          if(source && source.start>=entry.start)continue;
+          var travel=estimateTravelMinutes(source&&source.record,next.record);
+          if(!travel && previous)known=false;
+          var needed=travel?travel.minutes+arrivalBuffer(next.record,options):nonnegativeMinutes(next.record.arrivalBufferMinutes)??0;
+          var departs=travel?source:previous;
+          if(needed>reserve || (needed===reserve && (precedes(next,limiting) ||
+             (next===limiting && departs && from && precedes(departs,from))))){
+            reserve=needed;limiting=next;from=departs;
+          }
+        }
+      }
+      var cutoff=Math.min(entry.start-reserve,entry.arrivalDeadline);
       if(entry.start>=dayEnd&&cutoff>=dayEnd)break;
       // Unknown travel still prevents promising a gap between applicable commitments.
-      if(travel||!previous)append(cutoff,entry,travel?origin:previous);
+      if(known)append(cutoff,limiting,from);
     }
     if(entry.start>=dayEnd)return windows;
-    if(!previous||entry.end>previous.end)previous=entry;
+    if(!previous||latest.end>previous.end)previous=latest;
   }
   append(dayEnd,null,previous);
   return windows;
 }
-function nextFixedActivity(trip,now){
+function upcomingFixed(trip,now,budgetOnly){
   var moment=now instanceof Date?now:new Date(now||Date.now()),today=localDateKey(moment),current=moment.getHours()*60+moment.getMinutes();
   return recordsForDate(trip,today).map(function(entry){
-    var start=minutes(entry.record.time);
+    var start=budgetOnly?occupancyTime(entry.record).minute:minutes(entry.record.time);
     return{kind:entry.kind,record:entry.record,start:start}
   }).filter(function(entry){
-    return entry.record.done!==true&&scheduleMode(entry.record)==='fixed'&&entry.start!==null&&entry.start>=current
-  }).sort(function(a,b){return a.start-b.start})[0]||null
+    return entry.record.done!==true&&(scheduleMode(entry.record)==='fixed'||(budgetOnly&&hasBookingSignal(entry.record)))&&entry.start!==null&&entry.start>=current
+  }).sort(function(a,b){return a.start-b.start})
+}
+function nextFixedActivity(trip,now){
+  return upcomingFixed(trip,now,false)[0]||null
 }
 function availableMinutesUntilNextFixed(trip,now,bufferMinutes){
-  var moment=now instanceof Date?now:new Date(now||Date.now()),next=nextFixedActivity(trip,moment);
-  if(!next)return null;
+  var moment=now instanceof Date?now:new Date(now||Date.now()),upcoming=upcomingFixed(trip,moment,true);
+  if(!upcoming.length)return null;
   var current=moment.getHours()*60+moment.getMinutes();
-  // Nearby's independent reserve and the activity's arrival lead overlap.
-  // Use the longer one, without adding them or discarding an explicit zero.
-  var reserve=Math.max(nonnegativeMinutes(bufferMinutes)??30,nonnegativeMinutes(next.record.arrivalBufferMinutes)??0);
-  return Math.max(0,next.start-current-reserve)
+  return Math.max(0,upcoming.reduce(function(limit,next){
+    var reserve=Math.max(nonnegativeMinutes(bufferMinutes)??30,nonnegativeMinutes(next.record.arrivalBufferMinutes)??0);
+    return Math.min(limit,next.start-current-reserve);
+  },Infinity))
 }
 function availableMinutesForNearby(trip,now,windows){
   var moment=now instanceof Date?now:new Date(now||Date.now());

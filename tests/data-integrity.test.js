@@ -344,7 +344,10 @@ test('offline edit survives a fresh runtime and synchronizes once on reconnect',
   await assert.rejects(c.cloud.saveTrip(changed,'A'), {code:'OFFLINE'});
   const pending = c.disk(doc.id);
   assert.equal(pending.syncStatus,'failed');
-  assert.equal(c.server.calls.filter(call=>call.name==='wp_a_save_trip').length,1);
+  // A known offline write is stopped before the SDK. Only reconnect may send it.
+  const sends = () => c.server.calls.filter(call=>call.name==='wp_a_save_trip');
+  assert.equal(sends().length,0);
+  assert.equal(pending.syncDispatch,'offline');
   assert.ok(pending.syncMutationId);
   assert.equal(c.server.writes.length,0);
   assert.deepEqual(c.disk(doc.id),c.backup(doc.id));
@@ -352,6 +355,8 @@ test('offline edit survives a fresh runtime and synchronizes once on reconnect',
 
   const fresh = await runtime(t,c.server,{storage:c.storage,online:false});
   assert.equal(fresh.disk(doc.id).syncMutationId,pending.syncMutationId);
+  assert.equal(fresh.disk(doc.id).syncDispatch,'offline');
+  assert.equal(sends().length,0);
   const gate = pause();
   fresh.state.intercept = async (name,result) => {
     if (name === 'wp_a_save_trip') { fresh.state.intercept = null; await gate.wait(); }
@@ -367,11 +372,17 @@ test('offline edit survives a fresh runtime and synchronizes once on reconnect',
   try {
     assert.equal(await Promise.race([gate.started.then(()=>'at write'),synced]),'at write');
     assert.equal(fresh.disk(doc.id).syncStatus,'pending');
+    assert.equal(fresh.disk(doc.id).syncDispatch,'attempted');
+    assert.equal(sends().length,1);
+    assert.equal(sends()[0].args.p_mutation_id,pending.syncMutationId);
+    assert.equal(Object.hasOwn(sends()[0].args.p_trip,'syncDispatch'),false);
     assert.deepEqual(c.server.writes.map(x=>x.mutation),[pending.syncMutationId]);
   } finally { gate.resume(); }
   await restored.promise;
   assert.equal(fresh.disk(doc.id).activities[0].note,'Offline edit');
   assert.equal(fresh.disk(doc.id).syncStatus,'synced');
+  assert.equal(sends().length,1);
+  assert.equal(Object.hasOwn(fresh.disk(doc.id),'syncDispatch'),false);
   assert.deepEqual(fresh.disk(doc.id),fresh.backup(doc.id));
   assert.equal(c.server.writes.length,1);
 });

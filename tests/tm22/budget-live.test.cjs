@@ -82,11 +82,14 @@ for(const invalid of [0,-8,NaN,Infinity,-Infinity]){
     assert.deepEqual(b.disk(),before);
   });
 }
-test('F07 empty object journal on shipping HTML never admits a file write or leaves an expense-only row',async t=>{
+test('F07 shipping declares one qualified journal and an unqualified host never leaves a file or expense-only row',async t=>{
   const b=await openBudget(t),s=b.service(),before=b.disk();
   const file=new File(['%PDF-1.5 test'],'synthetic.pdf',{type:'application/pdf'});
   const html=require('node:fs').readFileSync('trip/custom/index.html','utf8');
-  assert.doesNotMatch(html,/travelmate-receipt-journal-v2/);
+  const marker='<meta name="travelmate-receipt-journal-v2" content="qualified">';
+  assert.equal(html.split('travelmate-receipt-journal-v2').length,2);
+  assert.ok(html.match(/<head>([\s\S]*?)<\/head>/i)?.[1].includes(marker));
+  assert.equal(b.win.document.head.children.length,0);
   await assert.rejects(s.save({id:'e1'},values,null,file),/RECEIPT_JOURNAL_TRANSITION_PENDING/);
   assert.deepEqual(b.disk(),before);
   assert.deepEqual(b.backup().expenses,[]);
@@ -274,3 +277,87 @@ for(const [name,inconsistent]of [['negative',{amount:-2}],['nonfinite',{amount:N
     assert.equal(b.backup().expenses.length,0);
   });
 }
+
+for(const mode of ['replaced','deleted','draft','account','current','download replacement','download exit']){
+ test('15 | delayed receipt action respects latest detail: '+mode,async t=>{
+  const expense={...values,id:'r',receiptLocalKey:'A:qa',receiptName:'QA.png'};
+  const b=await openBudget(t,{row:{expenses:[expense]}});
+  const gate=require('./runtime.cjs').pause();
+  let calls=0,urls=0;
+  const download=mode.startsWith('download');
+  b.win.URL=class extends URL {static createObjectURL(){urls++;throw Error('Unexpected download');}};
+  b.win.TravelMateFeatures.ensureExpenseService=async()=>({create:()=>({
+   ownedTrip:()=>b.reader.context()?.trip,
+   async receiptBlob(){calls++;if(!download||calls===2)await gate.wait();return new Blob(['QA']);}
+  })});
+  b.ui.show('detail',null,'r');
+  const button=b.at('[data-b40-key="openReceipt"]');assert.ok(button);
+  await button.emit('click');await settle();assert.equal(calls,1,b.status());
+  if(download){
+    await b.at('[data-budget-receipt-download]').emit('click');await settle();assert.equal(calls,2);
+  }
+  if(mode==='draft'||mode==='download exit')b.entry({note:'new draft'});
+  if(mode==='account')b.retire();
+  if(mode==='deleted'||mode==='replaced'||mode==='download replacement'){
+   for(const key of ['travelmate-trips','travelmate-trips-user:A']){
+    const rows=JSON.parse(b.storage.get(key));
+    rows[0].expenses=mode==='deleted'?[]:[{...expense,note:'updated',receiptLocalKey:'A:changed'}];
+    b.storage.set(key,JSON.stringify(rows));
+   }
+   b.ui.refresh();
+  }
+  gate.resume();await settle();
+  assert.equal(urls,0);assert.equal(!!b.at('[data-budget-receipt-download]'),mode==='current');
+  if(mode==='draft'||mode==='download exit')assert.equal(b.field('note').value,'new draft');
+  if(mode==='deleted')assert.equal(!!b.at('[data-b40-key="openReceipt"]'),false);
+  if(mode==='replaced')assert.equal(b.at('.b40-expense').querySelector('h2').textContent,'updated');
+ });
+}
+
+for(const mode of ['list','draft']){
+ test('15 | delayed receipt action recomputes deletion without replacing '+mode,async t=>{
+  const expense={...values,id:'r'};
+  const b=await openBudget(t,{row:{expenses:[expense]}});
+  const gate=require('./runtime.cjs').pause();
+  b.win.confirm=()=>true;
+  let calls=0;
+  b.win.TravelMateFeatures.ensureExpenseService=async()=>({create:()=>({
+    ownedTrip:()=>b.reader.context()?.trip,
+    async persistReceiptRemoval(){calls++;await gate.wait();}
+  })});
+  b.ui.show('detail',null,'r');
+  await b.at('[data-b40-key="deleteExpense"]').emit('click');await settle();assert.equal(calls,1);
+  if(mode==='list')b.ui.show('list');else b.entry({note:'new draft'});
+  for(const key of ['travelmate-trips','travelmate-trips-user:A']){
+   const rows=JSON.parse(b.storage.get(key));rows[0].expenses=[];b.storage.set(key,JSON.stringify(rows));
+  }
+  b.ui.refresh();gate.resume();await settle();
+  if(mode==='draft'||mode==='download exit')assert.equal(b.field('note').value,'new draft');
+  else {
+    assert.equal(!!b.at('[data-b40-key="expense70:r"]'),false);
+    assert.match(b.at('.b70-total').querySelector('bdi').textContent,/^\D*0(?:[.,]00)?\D*$/);
+  }
+ });
+}
+
+test('15 | delayed receipt action rebinds a different detail with equal display values',async t=>{
+ const item={...values,id:'r',receiptLocalKey:'A:qa',receiptName:'QA.png'};
+ const b=await openBudget(t,{row:{expenses:[item,{...item,id:'b',receiptLocalKey:'A:other'}]}});
+ const gate=require('./runtime.cjs').pause(),keys=[];
+ b.win.TravelMateFeatures.ensureExpenseService=async()=>({create:()=>({
+  ownedTrip:()=>b.reader.context()?.trip,
+  async receiptBlob(record){keys.push(record.receiptLocalKey);if(keys.length===1)await gate.wait();return new Blob(['QA']);}
+ })});
+ const open=async()=>{await b.at('[data-b40-key="openReceipt"]').emit('click');await settle();};
+ b.ui.show('detail',null,'r');await open();
+ b.ui.show('list');b.ui.show('detail',null,'b');
+ for(const key of ['travelmate-trips','travelmate-trips-user:A']){
+  const rows=JSON.parse(b.storage.get(key));
+  rows[0].expenses.find(e=>e.id==='b').receiptLocalKey='A:latest';
+  b.storage.set(key,JSON.stringify(rows));
+ }
+ b.ui.refresh();gate.resume();await settle();
+ assert.equal(!!b.at('[data-budget-receipt-download]'),false);
+ await open();assert.deepEqual(keys,['A:qa','A:latest']);
+ assert.ok(b.at('[data-budget-receipt-download]'));
+});

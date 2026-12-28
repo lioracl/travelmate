@@ -251,9 +251,9 @@ function dayRecords(trip,date){
   (trip.savedPlaces||[]).forEach(function(record){if(String(record.date||'')===date)list.push(record)});
   return list
 }
-function enhanceDay(card,index,trip,today,transitions){
+function enhanceDay(card,index,trip,today,transitions,display){
   var date=String(card.dataset.dayDate||card.dataset.tripDate||'');if(!date)return;
-  var records=dayRecords(trip,date),done=records.filter(function(record){return !!record.done}).length,total=records.length;
+  var records=dayRecords(display,date),done=records.filter(function(record){return !!record.done}).length,total=records.length;
   card.classList.toggle('tm-plan-day-current',date===today&&String(trip.start||'')<=today&&String(trip.end||'')>=today);
   card.classList.toggle('tm-plan-day-future',date>today);card.classList.toggle('tm-plan-day-past',date<today);
   var heading=card.querySelector('.day-heading'),summary=heading&&heading.querySelector('.day-summary');
@@ -261,7 +261,7 @@ function enhanceDay(card,index,trip,today,transitions){
   if(heading){
     var meta=heading.querySelector('.tm-plan-day-kind');if(!meta){meta=document.createElement('span');meta.className='tm-plan-day-kind';heading.querySelector('div').appendChild(meta)}
     setPlanText(meta,date===today&&card.classList.contains('tm-plan-day-current')?'היום':date<today?'עבר':'עתידי');
-    var mode=dayMode(trip,date),modeText=dayModeLabel(mode),modeBadge=heading.querySelector('.tm-plan-day-mode');
+    var mode=dayMode(display,date),modeText=dayModeLabel(mode),modeBadge=heading.querySelector('.tm-plan-day-mode');
     if(modeText){
       if(!modeBadge){modeBadge=document.createElement('span');modeBadge.className='tm-plan-day-mode';heading.querySelector('div').appendChild(modeBadge)}
       setPlanText(modeBadge,modeText);modeBadge.dataset.dayMode=mode
@@ -321,6 +321,10 @@ function nextPlanItem(trip,now){
   return null
 }
 function ensureNextBanner(plan,trip){
+  if(plan.querySelector('.v121-plan-native')){
+    plan.querySelector('[data-plan-next]')?.remove();
+    return;
+  }
   var focus=nextPlanItem(trip,new Date()),banner=plan.querySelector('[data-plan-next]');
   if(!banner){
     banner=document.createElement('section');banner.className='tm-plan-next';banner.dataset.planNext='';banner.setAttribute('aria-label','עכשיו והבא בתוכנית');
@@ -334,7 +338,14 @@ function ensureNextBanner(plan,trip){
       if(!row)return;markDateSelection(item.date);apply();setExpanded(row,true);row.scrollIntoView({behavior:'smooth',block:'center'});var toggle=row.querySelector('[data-plan-details-toggle]');if(toggle)toggle.focus({preventScroll:true})
     }
   }
-  banner.hidden=!focus;banner._planFocus=focus;if(!focus)return;
+  banner.hidden=!focus;banner._planFocus=focus;
+  if(!focus){
+    delete banner.dataset.signature;
+    banner.querySelector('[data-plan-next-label]').textContent='';
+    banner.querySelector('[data-plan-next-title]').textContent='';
+    banner.querySelector('[data-plan-next-time]').textContent='';
+    return
+  }
   var label=focus.state==='current'?'עכשיו':'הבא בתוכנית',time=focus.date+' · '+(focus.time==='23:59'?'ללא שעה':focus.time),signature=[focus.kind,focus.id,label,focus.title,time].join('|');
   if(banner.dataset.signature===signature)return;banner.dataset.signature=signature;
   banner.querySelector('[data-plan-next-label]').textContent=label;banner.querySelector('[data-plan-next-title]').textContent=focus.title;banner.querySelector('[data-plan-next-time]').textContent=time
@@ -403,11 +414,14 @@ function ensureDateSelection(plan,trip){
 function apply(){
   if(document.body.dataset.tripView!=='plan')return;
   var plan=document.getElementById('plan'),trip=currentTrip();if(!plan)return;if(!trip){var strip=plan.querySelector('[data-plan-date-navigation]');if(strip)strip.remove();return}
-  plan.dataset.planUxReady='true';ensureToolbar(plan,trip);ensureNextBanner(plan,trip);ensureDateSelection(plan,trip);
-  var today=localDateKey(new Date()),statuses=statusMap(trip),transitions=transitionMap(trip);
-  [].slice.call(plan.querySelectorAll('.generated-day')).forEach(function(card,index){enhanceDay(card,index,trip,today,transitions)});
-  plan.querySelectorAll('.planned-activity,.saved-place').forEach(function(row){enhanceRow(row,trip,statuses,transitions)});
-  enhancePastStrip(plan,trip)
+  // Keep raw edit scope and date selection. Only presentation uses the
+  // scoped projection, including progress recomputed after planner-rendered.
+  var display=window.TravelMateToday.forDisplay(trip,window);
+  plan.dataset.planUxReady='true';ensureToolbar(plan,trip);ensureNextBanner(plan,display);ensureDateSelection(plan,trip);
+  var today=localDateKey(new Date()),statuses=statusMap(display),transitions=transitionMap(display);
+  [].slice.call(plan.querySelectorAll('.generated-day')).forEach(function(card,index){enhanceDay(card,index,trip,today,transitions,display)});
+  plan.querySelectorAll('.planned-activity,.saved-place').forEach(function(row){enhanceRow(row,display,statuses,transitions)});
+  enhancePastStrip(plan,display)
 }
 function schedule(){if(scheduled)return;scheduled=requestAnimationFrame(function(){scheduled=0;apply()})}
 function setExpanded(row,open){

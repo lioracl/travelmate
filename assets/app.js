@@ -105,6 +105,10 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
     });
     return loadedScripts[key]
   }
+  async function nearbyCategoryOptions(){
+    if(!window.TravelMateNearby?.categories && !await loadScript('nearby.js'))return [];
+    return (window.TravelMateNearby?.categories||[]).map(({key,he})=>({key,he}));
+  }
   async function lookupNearbyResults(trip,category,radius,signal,current) {
     function admitted() {
       return !signal.aborted && current()===true && document.body?.dataset.screenId==='06' &&
@@ -128,6 +132,16 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
     if (!admitted() || (cachedOnly && !places.length)) return null;
     return {places,point:{lat:point.lat,lon:point.lon},loadGuidance:()=>
       loadSequence(['trip-context.js','opening-hours.js'])};
+  }
+  async function savedPlacesMap(container,places,signal,current,choose,center){
+    function admitted(){
+      return !signal.aborted && navigator.onLine!==false && container.isConnected &&
+        document.body?.dataset.screenId==='06' && document.body.dataset.tripView==='places' &&
+        document.body.dataset.places40Screen==='10' && current()===true;
+    }
+    if(!admitted())return false;
+    if(!window.TravelMateNearby?.mountResultMap && !await loadScript('nearby.js'))return false;
+    return admitted() && window.TravelMateNearby.mountResultMap(container,places,signal,admitted,choose,null,center);
   }
   async function nearbyInteractive(signal,current,action,usesLocation=false){
     function admitted(){
@@ -235,12 +249,35 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
     var sidebarMenu=document.querySelector('.trip-sidebar-more-menu'),sidebarButton=document.querySelector('[data-ai-sidebar-open]');
     if(!sidebarButton&&sidebarMenu){sidebarButton=document.createElement('button');sidebarButton.type='button';sidebarButton.className='trip-sidebar-mate';sidebarButton.dataset.aiSidebarOpen='';sidebarButton.innerHTML='<i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>Mate <small>עוזר אישי</small></span>';var smartHub=sidebarMenu.querySelector('[data-smart-hub-open]');if(smartHub)smartHub.insertAdjacentElement('beforebegin',sidebarButton);else sidebarMenu.appendChild(sidebarButton)}
     var loading=false;
+    const tripOrb=!isHomePage && Boolean(orb.closest('[data-v121-orb-host]'));
     function requestAssistant(source){
       if(window.__travelMateAiAssistantLoaded){window.TravelMateEvents.emit(window.TravelMateEvents.names.askAi,{source:source});return}
       if(loading)return;loading=true;
+      if(tripOrb && source==='assistant-shell'){
+        const cloud=window.TravelMateCloud, actor=cloud?.currentUserId?.(), generation=cloud?.currentIdentityGeneration?.();
+        const view=activeView(), route=location.href, pending=new AbortController();
+        const options={signal:pending.signal};
+        function current(){
+          return !pending.signal.aborted && orb.isConnected && view===activeView() && route===location.href &&
+            cloud===window.TravelMateCloud && actor===cloud?.currentUserId?.() &&
+            generation===cloud?.currentIdentityGeneration?.();
+        }
+        function finish(){pending.abort();loading=false;orb.removeAttribute('aria-busy');}
+        orb.setAttribute('aria-busy','true');
+        window.addEventListener('pagehide',finish,options);
+        window.addEventListener('travelmate:account-context-changed',finish,options);
+        window.addEventListener('travelmate:viewchange',function(){if(!current())finish();},options);
+        document.addEventListener('keydown',function(e){if(e.key==='Escape')finish();},options);
+        document.addEventListener('click',function(e){if(!orb.contains(e.target))finish();},{...options,capture:true});
+        coreReady.then(function(ok){return ok!==false && current() && loadFeature('assistant');}).then(function(ready){
+          if(ready && current())window.TravelMateEvents.emit(window.TravelMateEvents.names.askAi,{source:source});
+        }).catch(function(){}).finally(function(){if(!pending.signal.aborted)finish();});
+        return;
+      }
       loadFeature('assistant').then(function(ready){loading=false;if(ready===false)return;window.TravelMateEvents.emit(window.TravelMateEvents.names.askAi,{source:source})}).catch(function(){loading=false})
     }
     function activate(event){
+      if(tripOrb && loading){event.preventDefault();event.stopImmediatePropagation();return;}
       if(window.__travelMateAiAssistantLoaded){orb.removeEventListener('click',activate,true);return}
       event.preventDefault();event.stopImmediatePropagation();
       requestAssistant('assistant-shell')
@@ -347,7 +384,9 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
   }else{
     ensureLazyNavigation();
     var baseReady=Promise.all(baseStyles.map(loadStyle));
-    baseReady.then(createAssistantShell);
+    // The custom trip already renders a usable MATE button before lazy styles settle.
+    if(document.querySelector('[data-v121-orb-host] .ai-orb[data-ai-shell]'))createAssistantShell();
+    else baseReady.then(createAssistantShell);
     var coreReady=baseReady.then(function(){return loadSequence(['language.js','navigation-memory.js','trip-redesign.js','theme.js','user-profile.js','fixed-reminders.js'])});
     coreReady.then(function(){wireTripProfile()});
     var initialView=activeView();
@@ -376,7 +415,7 @@ var appAssetVersion=(function(){try{return new URL(appScript.src,location.href).
       button.removeAttribute('data-lazy-account');button.click();
     });
   },true);
-  window.TravelMateFeatures=Object.freeze({load:loadFeature,has:function(view){return Boolean(features[view])},ensureAssistant:function(){return loadFeature('assistant')},ensureAccount:function(){return loadFeature('account')},ensureExpenseService:loadExpenseService,ensureCalendarExport:function(){return loadSequence(['calendar-export.js','calendar-export-ui.js']);},ensurePlanHours:function(){return loadSequence(['opening-hours.js','plan-opening-hours.js'])},lookupNearbyResults:lookupNearbyResults,nearbyInteractive:nearbyInteractive,ensureLearnedProfile:function(){return loadSequence(['learned-preferences.js','learned-profile.js']).then(function(ready){return ready&&window.TravelMateLearnedProfile||null;});},ensureTripAnalytics:function(){return loadSequence(['trip-context.js','trip-analytics.js']).then(function(ready){return ready&&window.TravelMateTripAnalytics||null;});},ensureTripReplay:function(){return loadScript('trip-replay.js');}});
+  window.TravelMateFeatures=Object.freeze({load:loadFeature,has:function(view){return Boolean(features[view])},ensureAssistant:function(){return loadFeature('assistant')},ensureAccount:function(){return loadFeature('account')},ensureExpenseService:loadExpenseService,ensureCalendarExport:function(){return loadSequence(['calendar-export.js','calendar-export-ui.js']);},ensurePlanHours:function(){return loadSequence(['opening-hours.js','plan-opening-hours.js'])},nearbyCategoryOptions,lookupNearbyResults:lookupNearbyResults,nearbyInteractive:nearbyInteractive,savedPlacesMap:savedPlacesMap,ensureLearnedProfile:function(){return loadSequence(['learned-preferences.js','learned-profile.js']).then(function(ready){return ready&&window.TravelMateLearnedProfile||null;});},ensureTripAnalytics:function(){return loadSequence(['trip-context.js','trip-analytics.js']).then(function(ready){return ready&&window.TravelMateTripAnalytics||null;});},ensureTripReplay:function(){return loadScript('trip-replay.js');}});
 })();
 
 window.addEventListener('beforeinstallprompt',function(event){
@@ -397,14 +436,26 @@ window.addEventListener('beforeinstallprompt',function(event){
   }
   function offerUpdate(){
     if(button)return;
+    var notice=document.createElement('div'),later=document.createElement('button'),returnFocus=null;
+    notice.setAttribute('role','group');notice.setAttribute('aria-label','עדכון האפליקציה');notice.dir='rtl';
+    notice.className='pwa-update-offer';
     button=document.createElement('button');button.type='button';button.dataset.pwaUpdate='';button.textContent='גרסה חדשה זמינה — רענון';
-    button.style.cssText='position:fixed;z-index:2000;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);max-width:calc(100% - 24px);min-height:44px;padding:10px 18px;border:1px solid #fff;border-radius:12px;background:#12343d;color:#fff;font:inherit;box-shadow:0 2px 12px #0005;';
+    later.type='button';later.textContent='אחר כך';
+    notice.addEventListener('focusin',function(event){
+      if(!notice.contains(event.relatedTarget))returnFocus=event.relatedTarget;
+    });
+    later.addEventListener('click',function(){
+      if(accepted||!notice.isConnected)return;
+      notice.remove();button=null;
+      if(returnFocus?.isConnected && document.activeElement===document.body)returnFocus.focus({preventScroll:true});
+    });
     button.addEventListener('click',function(){
-      if(accepted)return;accepted=true;
+      if(accepted||!notice.isConnected)return;
+      accepted=true;later.disabled=true;
       if(registration&&registration.waiting){button.disabled=true;registration.waiting.postMessage({type:'SKIP_WAITING'});}
       else reloadOnce();
     });
-    document.body.appendChild(button);
+    notice.append(button,later);document.body.appendChild(notice);
   }
   function reloadOnce(){if(reloaded)return;reloaded=true;location.reload();}
   var hadController=!!navigator.serviceWorker.controller;
@@ -672,12 +723,16 @@ document.addEventListener('submit',function(event){var form=event.target.closest
 document.addEventListener('dragstart',function(event){var item=event.target.closest('.day-item');if(!item)return;item.classList.add('dragging');event.dataTransfer.effectAllowed='move'});
 document.addEventListener('dragend',function(event){var item=event.target.closest('.day-item');if(!item)return;item.classList.remove('dragging');checkDayConflicts(item.closest('.day-panel'))});
 document.addEventListener('dragover',function(event){var list=event.target.closest('[data-sortable-day]');if(!list)return;event.preventDefault();var dragging=list.querySelector('.dragging');if(!dragging)return;var siblings=[].slice.call(list.querySelectorAll('.day-item:not(.dragging)'));var next=siblings.find(function(item){return event.clientY<item.getBoundingClientRect().top+item.getBoundingClientRect().height/2});list.insertBefore(dragging,next||null)});
-document.addEventListener('keydown',function(event){trapGenericModalFocus(event);if(event.key==='Escape'){var weatherModal=document.getElementById('modal-weather-live');if(!(weatherModal&&weatherModal.classList.contains('open')))closeModal();closeMobileMenu(true)}});
+document.addEventListener('keydown',function(event){trapGenericModalFocus(event);if(event.key==='Escape'){
+  // Close the Places menu without also dismissing the card beneath it.
+  if(mobileMenuOpener?.matches?.('body[data-trip-view="places"][data-places40] [data-v121-dock] [data-mobile-menu]') && document.body.classList.contains('mobile-menu-open'))event.preventDefault();
+  var weatherModal=document.getElementById('modal-weather-live');if(!(weatherModal&&weatherModal.classList.contains('open')))closeModal();closeMobileMenu(true)}});
 
 var mobileMenuOpener = null;
 function setMobileMenuButton(button, expanded) {
   button.setAttribute('aria-expanded',String(expanded));
-  button.setAttribute('aria-label',expanded?'סגירת תפריט':'פתיחת תפריט');
+  var action=expanded?'סגירת תפריט':'פתיחת תפריט';
+  button.setAttribute('aria-label',button.matches?.('body[data-trip-view="places"][data-places40] [data-v121-dock] [data-mobile-menu]')?'עוד, '+action:action);
   var icon=button.querySelector('i');
   if(icon)icon.className=document.body.dataset.screenId==='06'?'fa-solid fa-ellipsis':expanded?'fa-solid fa-xmark':'fa-solid fa-bars';
 }

@@ -298,16 +298,55 @@
       card.querySelector('[data-gps-deny]').addEventListener('click', abort);
       card.addEventListener('nearby:cancel-gps-consent', abort, {once:true});
       signal?.addEventListener('abort', abort, {once:true});
-      if (onceOnly) once.focus({preventScroll:true});
+      if (onceOnly) {
+        once.focus({preventScroll:true});
+        once.scrollIntoView({block:'center',behavior:'instant'});
+      }
     });
   }
 
-  function enableRtlText(MapLibre) { var status = MapLibre.getRTLTextPluginStatus && MapLibre.getRTLTextPluginStatus(); if (!MapLibre.setRTLTextPlugin) return Promise.reject(new Error('RTL_PLUGIN_UNSUPPORTED')); if (status === 'loaded') return Promise.resolve(MapLibre); var load = status === 'loading' ? Promise.resolve() : MapLibre.setRTLTextPlugin(rtlPluginUrl, false); return Promise.resolve(load).then(function () { return new Promise(function (resolve, reject) { var started = Date.now(); (function check() { var current = MapLibre.getRTLTextPluginStatus && MapLibre.getRTLTextPluginStatus(); if (current === 'loaded') { resolve(MapLibre); return; } if (current === 'error' || Date.now() - started > 10000) { reject(new Error('RTL_PLUGIN_FAILED:' + current)); return; } setTimeout(check, 80); })(); }); }); }
-  function loadMapLibrary() {
+  function enableRtlText(MapLibre,signal) {
+    const status=MapLibre.getRTLTextPluginStatus?.();
+    if(!MapLibre.setRTLTextPlugin)return Promise.reject(new Error('RTL_PLUGIN_UNSUPPORTED'));
+    if(status==='loaded')return Promise.resolve(MapLibre);
+    return new Promise(function(resolve,reject){
+      let timer,finished=false;
+      function finish(error){
+        if(finished)return;
+        finished=true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort',cancel);
+        if(error)reject(error);else resolve(MapLibre);
+      }
+      function cancel(){finish(new Error('MAP_CANCELED'));}
+      if(signal?.aborted){cancel();return;}
+      signal?.addEventListener('abort',cancel,{once:true});
+      // MapLibre owns the shared plugin. Stop this view's wait without unloading another view's renderer.
+      function check(){
+        if(finished)return;
+        try {
+          const current=MapLibre.getRTLTextPluginStatus?.();
+          if(current==='loaded'){finish();return;}
+          if(current==='error'||Date.now()-started>10000){finish(new Error('RTL_PLUGIN_FAILED:'+current));return;}
+          timer=setTimeout(check,80);
+        }catch(error){finish(error);}
+      }
+      let started;
+      try{
+        const load=status==='loading'?undefined:MapLibre.setRTLTextPlugin(rtlPluginUrl,false);
+        Promise.resolve(load).then(()=>{if(!finished){started=Date.now();check();}},finish);
+      }catch(error){finish(error);}
+    });
+  }
+  function loadMapLibrary(signal) {
     if (mapLibraryPromise) return mapLibraryPromise;
-    mapLibraryPromise = new Promise(function (resolve, reject) {
+    const pending = new Promise(function (resolve, reject) {
+      function authorizeRtl(){
+        if(signal?.aborted)throw new Error('MAP_CANCELED');
+        return enableRtlText(window.maplibregl,signal);
+      }
       if (window.maplibregl) {
-        Promise.resolve().then(function () { return enableRtlText(window.maplibregl); }).then(resolve, reject);
+        Promise.resolve().then(authorizeRtl).then(resolve, reject);
         return;
       }
       var css = document.createElement('link');
@@ -317,6 +356,7 @@
       script.src = 'https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js';
       function finish() {
         clearTimeout(timer);
+        signal?.removeEventListener('abort',fail);
         script.onload = script.onerror = null;
       }
       function fail() {
@@ -328,16 +368,18 @@
       var timer = setTimeout(fail, 12000);
       script.onload = function () {
         finish();
-        Promise.resolve().then(function () { return enableRtlText(window.maplibregl); }).then(resolve, reject);
+        Promise.resolve().then(authorizeRtl).then(resolve, reject);
       };
       script.onerror = fail;
+      signal?.addEventListener('abort',fail,{once:true});
       document.head.appendChild(css);
       document.head.appendChild(script);
     }).catch(function (error) {
-      mapLibraryPromise = null;
+      if(mapLibraryPromise===pending)mapLibraryPromise = null;
       throw error;
     });
-    return mapLibraryPromise;
+    mapLibraryPromise=pending;
+    return pending;
   }
   function keepHebrewOrEnglishLabels(map) { var localizedName = ['coalesce', ['get', 'name:he'], ['get', 'name'], ['get', 'name:ar'], ['get', 'name:nonlatin'], ['get', 'name:en'], ['get', 'name_en'], ['get', 'name:latin'], '']; map.getStyle().layers.forEach(function (layer) { if (layer.type === 'symbol' && layer.layout && layer.layout['text-field'] && !/^highway-shield|road_shield/.test(layer.id)) { try { map.setLayoutProperty(layer.id, 'text-field', localizedName); } catch (error) {} } }); }
 
@@ -939,29 +981,34 @@
   function destinationQuery(point, category, radius, term) {
     if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lon) ||
         Math.abs(point.lat)>90 || Math.abs(point.lon)>180 ||
-        !Number.isInteger(radius) || radius<50 || radius>5000) return null;
-    return queryFor(normalizeCategoryKeys([category]),radius,point.lat,point.lon,term,false);
+        !Number.isInteger(radius) || radius<5 || radius>5000) return null;
+    const selected=Array.isArray(category)?category:[category];
+    if(!selected.length || selected.length>categoryRegistry.length)return null;
+    const keys=selected.flatMap(key=>key==='shopping'
+      ? categoryRegistry.filter(item=>item.group==='shopping').map(item=>item.key) : [key]);
+    if(keys.some(key=>typeof key!=='string'||!Object.hasOwn(categoryByKey,key)))return null;
+    return queryFor(normalizeCategoryKeys(keys),radius,point.lat,point.lon,term,false);
   }
   function readDestinationCache(point, category, radius, term) {
-    return destinationResults(readResultCache(destinationQuery(point,category,radius,term)),point);
+    return destinationResults(readResultCache(destinationQuery(point,category,radius,term)),point,radius);
   }
   async function lookupDestination(point, category, radius, signal, current) {
     // Text entered in the Places UI stays local, even on cache miss and fallback.
     var key=destinationQuery(point,category,radius,'');
     if (!key || signal?.aborted || current()!==true) return [];
     var cached=readResultCache(key);
-    if (cached || navigator.onLine===false) return destinationResults(cached,point);
-    return destinationResults(await overpassPlaces(key,signal,true,current),point);
+    if (cached || navigator.onLine===false) return destinationResults(cached,point,radius);
+    return destinationResults(await overpassPlaces(key,signal,true,current),point,radius);
   }
-  function destinationResults(data, point) {
+  function destinationResults(data, point, radius) {
     if (!Array.isArray(data?.elements)) return [];
     var places=data.elements.map(item=>item && placeFromOsm(item,point)).filter(place=>place &&
       /^osm:(?:node|way|relation):[1-9]\d*$/.test(place.id) &&
-      Math.abs(place.lat)<=90 && Math.abs(place.lon)<=180);
+      Math.abs(place.lat)<=90 && Math.abs(place.lon)<=180 && place.distance<=radius);
     return canonicalPlaces(places).sort((a,b)=>a.distance-b.distance).slice(0,100).map(place=>{
       var commonsFile=/^File:\s*(\S.*)$/i.exec(place.commons);
       var image=commonsFile ? commonsImageUrl(commonsFile[1]) : '';
-      return Object.freeze({
+      const result={
         sourceId:place.id, providerIds:Object.freeze(place.providerIds), source:place.source,
         wikidata:/^Q[1-9]\d*$/.test(place.wikidata) ? place.wikidata : '',
         name:String(place.name), address:place.address, description:place.description,
@@ -969,9 +1016,25 @@
         sourceUrl:'https://www.openstreetmap.org/'+place.id.slice(4).replace(':','/'),
         officialUrl:place.website, image, imageSource:image ? 'Wikimedia Commons' : '',
         imageAttribution:image ? commonsFile[1] : ''
-      });
+      };
+      // The saved record uses broad categories. Keep subtypes only on the
+      // returned item for display filters, out of spreads and serialized data.
+      const subtype=place.category;
+      const kind=subtype==='park'||subtype==='garden'?'parks':
+        subtype==='cafe'?'cafes':subtype==='restaurant'?'restaurants':null;
+      if(kind)Object.defineProperty(result,'resultCategory',{value:kind});
+      return Object.freeze(result);
     });
   }
+  async function lookupSelectedArea(point, category, radius, signal, current) {
+    const query=destinationQuery(point,category,radius,'');
+    const admitted=()=>!signal.aborted && navigator.onLine!==false && current()===true;
+    if(!query || !admitted())return null;
+    // A point selected on the map is private, just like a one-time GPS fix.
+    const data=await overpassPlaces(query,signal,true,admitted,false);
+    return admitted()?{point,places:destinationResults(data,point,radius)}:null;
+  }
+
   async function lookupCurrentArea(panel, status, category, radius, signal, current) {
     function admitted() { return !signal.aborted && navigator.onLine !== false && current() === true; }
     if (!admitted()) return null;
@@ -982,28 +1045,31 @@
     var query=destinationQuery(point,category,radius,'');
     if (!query) throw new Error('INVALID_PLACES_POSITION');
     // Exact location queries never enter the shared destination result cache.
-    var places=destinationResults(await overpassPlaces(query,signal,true,admitted,false),point);
+    var places=destinationResults(await overpassPlaces(query,signal,true,admitted,false),point,radius);
     return admitted() ? {point,places} : null;
   }
 
-  async function mountResultMap(container, places, signal, current, choose, manual) {
+  async function mountResultMap(container, places, signal, current, choose, manual, publicCenter) {
     function admitted() {
       return !signal.aborted && navigator.onLine !== false && container.isConnected && current() === true;
     }
-    var first=manual?.point || places[0];
+    var first=publicCenter || manual?.point || places[0];
     if (!first || !admitted()) return false;
-    var MapLibre=await loadMapLibrary();
+    var MapLibre=await loadMapLibrary(publicCenter ? signal : undefined);
     if (!admitted()) return false;
     var canvas=manual?document.createElement('div'):container;
     if(manual){canvas.className='p40-manual-map-canvas';container.append(canvas);}
     var map=new MapLibre.Map({container:canvas,style:'https://tiles.openfreemap.org/styles/liberty',
-      center:[first.lon,first.lat],zoom:14,attributionControl:false});
+      center:[first.lon,first.lat],zoom:publicCenter?11:14,attributionControl:false});
     function removeMap(){
       signal.removeEventListener('abort',removeMap);
+      if(publicCenter)map.off('error',failed);
       map.remove();
       if(manual)canvas.remove();
     }
     signal.addEventListener('abort',removeMap,{once:true});
+    function failed(){ if(admitted())publicCenter.onFailure(); }
+    if(publicCenter)map.on('error',failed);
     map.addControl(new MapLibre.NavigationControl(),'top-left');
     map.addControl(new MapLibre.AttributionControl({compact:true}),'bottom-right');
     map.on('style.load',function(){if(admitted())keepHebrewOrEnglishLabels(map);});
@@ -1030,7 +1096,7 @@
       marker.type='button';
       marker.className='tm-poi-marker';
       marker.dataset.markerPlaceId=place.sourceId;
-      marker.setAttribute('aria-label','פרטי '+place.name);
+      marker.setAttribute('aria-label',String(index+1)+' · פרטי '+place.name);
       marker.textContent=String(index+1);
       marker.addEventListener('click',function(event){if(event.isTrusted && admitted())choose(place,marker);});
       new MapLibre.Marker({element:marker}).setLngLat([place.lon,place.lat]).addTo(map);
@@ -1053,6 +1119,7 @@
 
   window.TravelMateNearby = {
     reverseGeocode,
+    lookupSelectedArea:lookupSelectedArea,
     lookupCurrentArea:lookupCurrentArea,
     mountResultMap:mountResultMap,
     categories: categoryRegistry,

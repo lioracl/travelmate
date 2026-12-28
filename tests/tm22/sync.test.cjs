@@ -64,6 +64,35 @@ test('B03 delayed A acknowledgement after B sign-in cannot alter B or emit a fal
   assert.equal(c.server.writes.length,1);
   assert.equal(c.disk(),undefined);
 });
+test('scheduled save rechecks its mutation after a pending readback receives the ACK',async t=>{
+  const c=await runtime(t,ledger(),{observeSyncQueues:true});
+  const before=await c.cloud.getTrip('one','A');
+  const later=c.win.setTimeout;
+  let fire;
+  c.win.setTimeout=(fn,ms,...args)=>{
+    if(ms!==90000)return later(fn,ms,...args);
+    fire=()=>fn(...args);
+  };
+  const pending=await c.cloud.queueTripSave({...before,savedPlaces:[{id:'second',name:'Second'}]},90000);
+  c.win.setTimeout=later;
+  assert.ok(pending.syncMutationId);
+  const gate=delayOnce(c,'wp_a_save_trip');
+  const reading=c.cloud.getTrip('one','A');
+  await gate.started;
+  fire();
+  gate.resume();
+  await reading;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(c.win.readSyncQueueCounts().saves,0);
+  assert.deepEqual(c.server.calls.filter(a=>a.name==='wp_a_save_trip').map(a=>a.args.p_mutation_id),
+    [pending.syncMutationId]);
+  assert.equal(c.server.writes.length,1);
+  assert.equal(c.disk().cloudRevision,5);
+  assert.equal(c.disk().syncStatus,'synced');
+  assert.deepEqual(c.disk().savedPlaces,[{id:'second',name:'Second'}]);
+  assert.deepEqual(c.backup(),c.disk());
+  assert.equal(c.events.filter(e=>e.type==='travelmate:trip-synced').length,1);
+});
 test('B04 lost ACK after commit, restart, explicit reconnect uses one logical mutation',async t=>{
   const c=await runtime(t), from=await c.cloud.getTrip('one','A');
   c.state.intercept=async (op,result)=>op==='wp_a_save_trip'?{data:[]}:result;

@@ -44,7 +44,7 @@ function history(h,initial){
   Object.defineProperty(doc,'activeElement',{get:()=>focus});
   h.win.TravelMateVault40={context:()=>scope,same:(a,b)=>a===b};
   const api=vm.runInNewContext(source.slice(0,until)+'\n return {buildSavedHistory,savedTrip};})();',
-    {window:h.win,document:doc,console,URL,URLSearchParams,navigator:{onLine:false,clipboard:{writeText:async text=>{h.copies.push(text);}}},atob,clearTimeout(){},setTimeout:()=>0});
+    {window:h.win,document:doc,console,URL,URLSearchParams,navigator:{onLine:false,clipboard:h.clipboard={writeText:async text=>{h.copies.push(text);}}},atob,clearTimeout(){},setTimeout:()=>0});
   const view=api.buildSavedHistory(initial,'back',()=>{},()=>{},()=>true,controller.signal,scope);
   return {root:view.root,refresh:view.refreshNotes,read:()=>api.savedTrip(scope),stop:()=>controller.abort(),
     text:()=>view.root.all().map(n=>n.textContent).join(' '),focus:()=>focus};
@@ -504,3 +504,30 @@ test('14 | legacy plain transport text cannot block the approved, normalized sug
   assert.equal(result.answer,'ready');
   assert.equal(c.calls[0].context.transportContext,null);
 });
+
+for(const mode of ['double','edited','retired','denied','unavailable']){
+  test('62 | archive copy awaits the device and checks current answer: '+mode,async()=>{
+    const {h,entry,view,click}=await visibleHistory();
+    try{
+      const gate=pause();let calls=0;
+      if(mode==='denied'||mode==='unavailable'){
+        await click('copy');assert.match(view.text(),/התשובה הועתקה/);
+      }
+      h.clipboard.writeText=mode==='unavailable'?undefined:async()=>{
+        calls++;await gate.wait();if(mode==='denied')throw Error('denied');
+      };
+      await click('copy');
+      assert.doesNotMatch(view.text(),/התשובה הועתקה/);
+      if(mode!=='unavailable'){
+        assert.equal(calls,1);
+        if(mode==='double')await click('copy');
+        if(mode==='edited'){entry.aiNotes[0].answer='replacement';h.replace([entry],false);}
+        if(mode==='retired')h.retire();
+        gate.resume();await flush();assert.equal(calls,1);
+      }
+      assert.equal(view.text().includes('התשובה הועתקה'),mode==='double');
+      assert.equal(view.text().includes('לא ניתן להעתיק'),mode==='denied'||mode==='unavailable');
+      assert.equal(h.writes.length,0);
+    }finally{view.stop();}
+  });
+}

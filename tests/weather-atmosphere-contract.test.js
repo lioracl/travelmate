@@ -223,17 +223,39 @@ test('weather context exposes exact hourly evidence without new GPS', () => {
 test('forecast cache refreshes missing, empty or truncated hourly data; complete cache stays reusable', async () => {
   const start=js.indexOf('  async function fetchForecast('),end=js.indexOf('  function adviceFor(',start);
   assert.ok(start>=0&&end>start);
+  const hours=js.slice(js.indexOf('function hourlySnapshot('),js.indexOf('function contextSnapshot('));
   const complete={current:{temperature_2m:20},hourly:{time:['2026-12-20T09:00'],weather_code:[0],precipitation_probability:[10],temperature_2m:[20],wind_speed_10m:[5]}};
   async function run(cached,online=true){
     let calls=0,writes=0;
     const context={owns:()=>true,navigator:{onLine:online},localStorage:{getItem:()=>JSON.stringify({savedAt:Date.now(),data:cached}),setItem:()=>writes++},forecastCacheLifetime:60000,fetchJson:async()=>{calls++;return complete},wait:async()=>{}};
-    const forecast=vm.runInNewContext(js.slice(start,end)+'\nfetchForecast',context);
+    const forecast=vm.runInNewContext(hours+'\n'+js.slice(start,end)+'\nfetchForecast',context);
     const result=await forecast({latitude:32,longitude:34},false,1);
     return {calls,writes,source:result.source};
   }
   for(const hourly of [undefined,{time:[]},{...complete.hourly,temperature_2m:[]}]){
     assert.deepEqual(await run({current:complete.current,hourly}),{calls:1,writes:1,source:'provider'});
   }
+  const snapshot=vm.runInNewContext(hours+'\nhourlySnapshot');
+  const at=data=>snapshot(data,'2026-12-20','09:35');
+  const different={...complete.hourly,temperature_2m:[0],wind_speed_10m:[0],precipitation_probability:[0]};
+  assert.equal(at({hourly:different}).temperature,0);
+  assert.equal(at({hourly:different}).weatherCode,0);
+  for(const changed of [{time:['2026-02-29T09:00']},{time:['2026-12-20T25:00']},{time:['2026-12-20T09:01']},
+      {time:['2026-12-20T09:00','2026-12-20T09:00']},{temperature_2m:[null]},
+      {precipitation_probability:[101]},{precipitation_probability:[-1]},{wind_speed_10m:[-1]},
+      {weather_code:[999]},{weather_code:[false]},{weather_code:['']}]){
+    const bad={current:complete.current,hourly:{...complete.hourly,...changed}};
+    assert.deepEqual(await run(bad),{calls:1,writes:1,source:'provider'});
+    assert.deepEqual(await run(bad,false),{calls:0,writes:0,source:'cache'});
+    assert.equal(at(bad),null);
+  }
+  const two=Object.fromEntries(Object.entries(different).map(([k,[v]])=>[k,[v,v]]));
+  assert.equal(at({hourly:two}),null,'ambiguous local time');
+  assert.equal((await run({...complete,hourly:two})).calls,1);
+  two.time[1]='2026-12-20T10:00';two.temperature_2m[1]=null;
+  assert.equal(at({hourly:two}).weatherCode,0,'keep independent valid hour');
+  assert.equal(snapshot({hourly:two},'2026-12-20','10:10'),null);
+  assert.equal(snapshot({hourly:{...different,time:['2026-02-29T09:00']}},'2026-02-29','09:00'),null);
   assert.deepEqual(await run(complete),{calls:0,writes:0,source:'cache'});
   assert.deepEqual(await run({current:complete.current},false),{calls:0,writes:0,source:'cache'});
 });
@@ -290,4 +312,49 @@ test('Screen 06 motion lifecycle pauses restored particles and refreshes when th
     fixture.sync();
     assert.equal(widget.dataset.v06Motion, 'paused', pause);
   }
+});
+
+test('Screen 29 preserves the source indices of unique destination hours in partial offline forecasts',()=>{
+  const screen=fs.readFileSync(path.join(root,'assets','v121-screen-29.js'),'utf8');
+  const start=screen.indexOf('function forecastHours('),end=screen.indexOf('function matchingForecastHour(',start);
+  assert.ok(start>=0 && end>start);
+  const slots=vm.runInNewContext(screen.slice(start,end)+';forecastHours');
+  const day='2026-10-25', at=time=>day+'T'+time;
+  const read=rows=>JSON.parse(JSON.stringify(slots(rows,day)));
+  assert.deepEqual(read([null,at('08:00'),at('25:00'),{},at('09:35'),'2026-10-26T12:00']),[['08:00',1]]);
+  assert.deepEqual(read([at('09:00'),at('09:00'),at('12:00')]),[['12:00',2]]);
+  assert.deepEqual(read([at('02:00'),at('02:00'),at('02:00'),at('03:00')]),[['03:00',3]]);
+  assert.deepEqual(read([at('21:00'),at('08:00'),at('09:00')]),[['09:00',2],['21:00',0]]);
+  assert.deepEqual(read([at('12:00'),at('12:00')]),[]);
+  assert.deepEqual(read({}),[]);
+});
+
+test('Screen 52 discloses only usable forecast days of the admitted trip and current Weather lease',()=>{
+  const start=js.indexOf('function tripForecast('), end=js.indexOf('function publishContext()',start);
+  assert.ok(start>=0 && end>start);
+  const day='2026-10-25', next='2026-10-26', prev='2026-10-24';
+  const binding={actor:'A',lineage:'one',generation:1,expiresAt:Date.now()+60000};
+  const daily={time:[prev,day,next],temperature_2m_max:[10,0,20],temperature_2m_min:[1,-8,12]};
+  const state={location:{city:'Prague',country:'Czechia'},forecastSource:{},forecast:{daily}};
+  const context={window:{TravelMateCloud:{currentSessionLease:()=>binding}},state,clean:s=>s?.trim(),
+    sessionBinding:{...binding},weatherContextCurrent:()=>true,
+    forecastProvenance:()=>({stale:false,expiresAt:binding.expiresAt,label:'synthetic'})};
+  const days=vm.runInNewContext(js.slice(start,end)+';tripForecast',context);
+  const read=(from=day,to=next)=>days('A','Prague','Czechia',from,to);
+  assert.deepEqual(JSON.parse(JSON.stringify(read().days)),[{date:day,low:-8,high:0},{date:next,low:12,high:20}]);
+  assert.equal(read('2026-10-27','2026-10-28'),null);
+  assert.equal(read(next,day),null);
+  assert.equal(read('2026-02-30',next),null);
+  assert.equal(days('B','Prague','Czechia',day,next),null);
+  assert.equal(days('A','Rome','Italy',day,next),null);
+  daily.time.push(day);
+  assert.equal(read().days.length,1);
+  daily.temperature_2m_max[2]=null;
+  assert.equal(read(),null);
+  daily.temperature_2m_max[2]=20;
+  binding.lineage='other';
+  assert.equal(read(),null);
+  binding.lineage='one';
+  context.forecastProvenance=()=>({stale:true,expiresAt:binding.expiresAt});
+  assert.equal(read(),null);
 });

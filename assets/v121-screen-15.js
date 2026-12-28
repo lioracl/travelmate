@@ -165,6 +165,7 @@
     var swap=element('button');swap.append(icon('fa-arrow-right-arrow-left'));swap.type='button';swap.setAttribute('aria-label','החלפת מטבע מקור ויעד');
     fields.append(toField,swap,fromField);
     var rateNote = element('small'); converter.append(fields, rateNote);
+    const quickFx=services.quickFx;
     function miniConvert() {
       if(disposed)return;
       var m=snapshot();
@@ -175,6 +176,8 @@
       var invalid = miniAmount.validity.badInput || (amount !== null && (!Number.isFinite(amount) || amount < 0));
       if (invalid) miniAmount.setAttribute('aria-invalid', 'true');
       else miniAmount.removeAttribute('aria-invalid');
+      if(quickFx)quickFx.input=!invalid && amount!==null && from.value && to.value &&
+        m.mode!=='verifying' && m.mode!=='unavailable' ? {amount:raw,from:from.value,to:to.value} : null;
       var result = !invalid && amount !== null ? convert(amount, from.value, to.value, rate) : null;
       miniResult.textContent = invalid ? 'סכום לא תקין' : raw === '' ? '—' :
         result == null ? 'ממתין לשער' : money(result, to.value);
@@ -206,6 +209,8 @@
       var restoreFocus = awaitingAuthority && (main.contains(document.activeElement) || document.activeElement === more);
       main.hidden = more.disabled = awaitingAuthority;
       if (awaitingAuthority) {
+        if(quickFx)quickFx.input=null;
+        miniAmount.value='';miniResult.textContent='';rateNote.textContent='';
         [remaining, limit, spent, secondarySpent, ring, daily, days, todaySpent, leading, preTripSpent,
           allowance, forecast, variance, categories, expenses].forEach(function(node){node.replaceChildren();});
         progress.value = 0;
@@ -236,14 +241,18 @@
       ring.setAttribute('aria-label', hasRatio ? 'ניצול התקציב ' + Math.round(model.percent) + '%' : 'אחוז ניצול אינו זמין');
       updateSummary(model);
       var codes=Array.from(new Set([model.currency,model.localCurrency,model.secondaryCurrency,'EUR','ILS','USD'].filter(Boolean)));
+      const prior=quickFx?.input;
+      const restore=prior && codes.includes(prior.from) && codes.includes(prior.to);
+      if(prior && !restore)miniAmount.value='';
       [from,to].forEach(function(select,index){
         var before=select.value,signature=codes.join(':');
         if(select.dataset.codes===signature)return;
         select.replaceChildren();var empty=element('option','','בחירה');empty.value='';select.append(empty);
         codes.forEach(function(code){var opt=element('option','',currencyLabel(code));opt.value=code;select.append(opt);});
-        select.value=codes.includes(before)?before:index===0?model.currency || '':model.localCurrency || '';
+        select.value=restore ? (index===0?prior.from:prior.to) : codes.includes(before)?before:index===0?model.currency || '':model.localCurrency || '';
         select.dataset.codes=signature;
       });
+      if(restore && !miniAmount.value)miniAmount.value=prior.amount;
       miniConvert();
       categories.replaceChildren();
       (model.categories || []).forEach(function (category, index) {

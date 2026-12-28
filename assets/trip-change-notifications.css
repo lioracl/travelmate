@@ -69,6 +69,10 @@ body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {
   position:fixed;inset:0 0 78px;z-index:1500;max-height:none;width:min(100%,480px);margin-inline:auto;
   border:0;border-radius:0;direction:rtl;background:#eef6fc;color:#193c5b;
   animation:tm-notification-center-enter 160ms ease-out both;
+  overflow-y:auto;overscroll-behavior:contain
+}
+body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] > :is(.trip-notification-status,footer) {
+  flex-shrink:0
 }
 /* The native WebView can provide explicit system-bar insets. */
 html[data-native-shell] body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {
@@ -88,6 +92,7 @@ body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header
 body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] header :is(span,h2) {color:inherit;-webkit-text-fill-color:currentColor}
 body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] [data-trip-notification-list] {
   margin:0 14px;border-radius:14px;background:#fff;
+  grid-auto-rows:max-content;align-content:start;min-height:min(6rem,36dvh);
 }
 html[data-theme=dark] body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] {background:#132e48;color:#e4f2ff}
 html[data-theme=dark] body[data-screen-id="06"] .trip-notification-panel[data-wave-screen="49"] [data-trip-notification-list] {background:#1c3c57}

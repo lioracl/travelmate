@@ -598,3 +598,10 @@ html body #modal-weather-live .weather-live-day-scene[data-weather-atmosphere="p
     backdrop-filter:none
   }
 }
+
+/* Keep the static Overview rain layer at its original offset without a 3D transform. */
+@media (prefers-reduced-motion: reduce) {
+  [data-weather-top-widget] .weather-atmosphere[data-weather-atmosphere="rain"] .weather-atmosphere__precip {
+    transform:translateY(-8%);
+  }
+}

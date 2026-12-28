@@ -9,7 +9,7 @@
   function icon(name) { var n=el('i','fa-solid fa-'+name);n.setAttribute('aria-hidden','true');return n; }
   function current(unavailableMessage, preserveDraftOnReadFailure) {
     if (!active) return null;
-    var c=reader.snapshot();
+    var c=active.screen==='32' && reader.converterSnapshot ? reader.converterSnapshot(active.identity) : reader.snapshot();
     if (!c && preserveDraftOnReadFailure && (!active.related || active.related.current())) {
       var recovered=reader.snapshot();
       if (recovered?.expensesReady===true && reader.same(active.identity,recovered)) {
@@ -29,14 +29,109 @@
   }
   function suspended(model) { return model?.mode==='verifying' || model?.mode==='unavailable'; }
   function hidePrivateDraft(model) {
-    if (!suspended(model) || !active?.screen || active.screen==='15') return false;
+    var session=active;
+    if (!session?.screen || session.screen==='15') return false;
+    // Reconnect temporarily withdraws the display grant for the full owner
+    // read, including while another trip in that response is being checked.
+    var matching=reader.same(session.identity,model) && !session.related && !session.saving &&
+      (session.screen==='31' || session.screen==='33');
+    var refresh=matching && model?.mode==='unavailable' &&
+      global.TravelMateCloud?.pendingBudgetRefresh?.(model.tripId,model.userId,model.generation);
+    if (matching && (model?.mode==='verifying' || refresh)) {
+      if (!session.pausedEntry) {
+        var stage=session.stage, focused=document.activeElement;
+        session.pausedEntry={nodes:Array.from(stage.children),scroll:stage.scrollTop,
+          focus:stage.contains(focused) ? focused : null};
+        stage.replaceChildren();
+        announce('פרטי ההוצאה מוסתרים בזמן אימות התקציב.');
+      }
+      var pause=session.pausedEntry;
+      if (refresh && !pause.waiting) {
+        pause.waiting=true;
+        refresh.then(function(){
+          if (active!==session || session.pausedEntry!==pause) return;
+          pause.waiting=false;
+          update(reader.model(session.identity));
+        });
+      }
+      return true;
+    }
+    if (!suspended(model)) {
+      var saved=session.pausedEntry;
+      if (!saved) return false;
+      var route=reader.context(), target=session.editExpense || session.attachmentTarget;
+      if (route?.authority==='available' && reader.same(session.identity,route) &&
+          model.expensesReady && (!target || findExpense(route.trip,target.id))) {
+        session.pausedEntry=null;
+        if (saved.back) {
+          // The history owner already consumed this pop. Apply its one step
+          // only on the same authorized route, never remount the discarded UI.
+          if (document.body.dataset.tripView==='budget' && !global.history?.state?.travelMateOverlay)
+            onHistoryBack();
+          else retire(false);
+          return true;
+        }
+        session.stage.replaceChildren(...saved.nodes);
+        session.stage.scrollTop=saved.scroll;
+        if (saved.focus?.isConnected && document.activeElement===document.body) saved.focus.focus({preventScroll:true});
+        var changed=target && JSON.stringify(findExpense(route.trip,target.id)) !==
+          (session.editExpense ? JSON.stringify(session.editExpense) : target.record);
+        announce(changed ? 'ההוצאה השתנתה. הטיוטה נשארה פתוחה. בדקו את פרטי הקבלה לפני שמירה.' :
+          'האימות הושלם. אפשר להמשיך בעריכת הטיוטה.');
+        return false;
+      }
+    }
     var related=active.related;
     retire(false);
     if (related) related.back();
     else if (owner && !owner.retired) render(owner.slot,model);
     return true;
   }
+  var localExpenseMessage='ההוצאה נשמרה במכשיר. הסנכרון לענן ממתין לאישור.';
+  // Update only the still-visible result of this form. Events are wakeups,
+  // never authority to display a result or to acknowledge a different write.
+  function refreshExpenseNotice(session) {
+    var notice=session.expenseNotice;
+    if(!notice || session!==active) return;
+    if(session.status.textContent!==notice.text){
+      session.expenseNotice=null;
+      return;
+    }
+    var route=reader.context();
+    var trip=reader.same(session.identity,route) && route.trip;
+    var row=findExpense(trip,notice.id), message='';
+    if (!trip && route?.authority==='verifying' && reader.same(session.identity,route)) {
+      // Suppress live feedback during revalidation, including the ACK handoff.
+    } else if (!row || row.receiptContentDigest!==notice.digest) {
+      session.expenseNotice=null;
+    } else {
+      if (trip.syncMutationId && trip.syncMutationId!==notice.mutation) {
+        // The association following receipt upload has its own mutation.
+        if (!notice.pending || !notice.admitted || row.receiptPending || !row.receiptPath || !notice.digest) {
+          session.expenseNotice=null;
+          session.status.textContent='';
+          return;
+        }
+        notice.mutation=trip.syncMutationId;
+        notice.pending=false;
+      }
+      var ack=trip.syncSaveAck;
+      if(trip.syncConflict || trip.syncDispatch!=='offline' &&
+          ['failed','unknown','conflict'].includes(trip.syncStatus)) {
+        message='ההוצאה נשמרה במכשיר. אין אישור לסנכרון הטיול.';
+      } else if (trip.syncStatus==='synced' && !trip.syncMutationId) {
+        var confirmed=notice.mutation && ack?.mutationId===notice.mutation &&
+          ack.actorId===route.userId && ack.ownerId===route.ownerId && String(ack.tripId)===route.tripId &&
+          ack.revision===trip.cloudRevision && ack.timestamp===trip.cloudUpdatedAt;
+        notice.admitted=confirmed;
+        message=row.receiptPending ? 'ההוצאה נשמרה במכשיר. סנכרון הקבלה טרם הושלם.' :
+          confirmed ? 'ההוצאה נשמרה במכשיר. סנכרון הטיול אושר.' : 'ההוצאה נשמרה במכשיר.';
+      } else message=localExpenseMessage;
+    }
+    if (message!==notice.text) session.status.textContent=notice.text=message;
+  }
   function announce(text) {
+    if(active) active.expenseNotice=null;
     var n=active && active.status;
     if(n){n.textContent='';n.textContent=text;}
   }
@@ -97,7 +192,7 @@
     var letter=String(active.identity.tripTitle || '').trim().slice(0,1);profile.textContent=letter || '●';profile.setAttribute('aria-label','פרופיל החשבון');
     var bell=button('',function(){announce('התראות אינן זמינות מתוך תצוגת התקציב.');},'b40-round','bell');bell.setAttribute('aria-label','התראות');
     }
-    var back=button('',requestReturn,'b40-round b40-back','chevron-right','back');back.setAttribute('aria-label',receiptReturnsToExpense()?'חזרה לטיוטת ההוצאה':active.overviewConverter?'חזרה לסקירת הטיול':active.listReturn?'חזרה לרשימת ההוצאות':'חזרה לתקציב');
+    var back=button('',requestReturn,'b40-round b40-back','chevron-right','back');back.setAttribute('aria-label',receiptReturnsToExpense()?'חזרה לטיוטת ההוצאה':active.related?(active.related.kind==='transportActivity'?'חזרה לתחבורה':'חזרה ללינה'):active.overviewConverter?'חזרה לסקירת הטיול':active.listReturn?'חזרה לרשימת ההוצאות':'חזרה לתקציב');
     if (id === '31' || id === '33') { slot=el('div','b40-trip-tools');bar.append(slot,back); }
     else bar.append(bell,profile,back);
     var h=el('h1','',title);h.tabIndex=-1;
@@ -113,10 +208,11 @@
     active.screenController?.abort();active.screenController=new AbortController();
     if(active.view){active.view.dispose(false);active.view=null;}
     releaseFile();
-    active.refreshFx=null;
+    active.refreshFx=null;active.detailTarget=null;
     active.quickAddFocusFallback=null;
     active.stage.replaceChildren();active.stage.dataset.screenId=id;active.screen=id;active.root.dataset.waveScreen=id;
     setDialog(id==='31'||id==='32'||id==='33');
+    active.expenseNotice=null;
     active.status.textContent='';return true;
   }
   function passiveProjection(session, model) {
@@ -135,7 +231,10 @@
     if(!clearStage('15'))return;
     active.listView=null;active.listReturn=null;
     var session=active;
+    // Per-visit input only. Never retain a calculated amount, quote or history payload.
+    session.quickFx ||= {};
     active.view=budget.mount(active.stage,{
+      quickFx:session.quickFx,
       snapshot:function(){return active===session ? current() : null;},
       close:function(){global.TravelMateHistory?.returnToOverview();},
       add:function(n){show('31',n);},convert:function(n){show('32',n);},
@@ -187,6 +286,36 @@
     var service = factory.create({
       owned: true, shared: false, state: state, cloud: cloud,
       experienceContext: function () { return context; }, experienceIsCurrent: admitted,
+      replacingReceipt: function (expense) {
+        if (!session.draftReceipt || session.editExpense?.id !== expense.id ||
+            session.editExpense.receiptLocalKey !== expense.receiptLocalKey) return false;
+        session.deferredReceipt=true;
+        return true;
+      },
+      waitForReceiptProjection: function () {
+        // The owner ACK read is bounded by the cloud layer. Its completion
+        // only wakes the waiting upload; the caller must recheck admission.
+        function checking() {
+          var live=reader.context();
+          return active===session && !signal.aborted && !session.controller.signal.aborted &&
+            reader.same(identity,live) && live.authority==='verifying';
+        }
+        if (!checking()) return;
+        return new Promise(function (resolve) {
+          var dispose=reader.subscribe(function (model) {
+            if (!model || !checking()) finish();
+          });
+          function finish() {
+            dispose();
+            signal.removeEventListener('abort',finish);
+            session.controller.signal.removeEventListener('abort',finish);
+            resolve();
+          }
+          signal.addEventListener('abort',finish,{once:true});
+          session.controller.signal.addEventListener('abort',finish,{once:true});
+          if (!checking()) finish();
+        });
+      },
       tripId: function () { return identity.tripId; }, activeOwnerId: function () { return identity.ownerId; }
     });
     if (pendingOnly && !service.hasPendingReceiptWork()) return null;
@@ -199,24 +328,72 @@
       return !node.disabled;
     }).map(function (node) { return [node.dataset.b40Field, node.value]; }));
   }
-  function expenseValues(draft) {
+  function expenseDigits(currency) {
+    return /^[A-Z]{3}$/.test(currency) ?
+      new Intl.NumberFormat('en',{style:'currency',currency}).resolvedOptions().maximumFractionDigits : 2;
+  }
+  function originalExpenseAmount(value,currency,expense) {
+    return expense && currency===expense.currency && value===String(expense.amount);
+  }
+  function exactExpenseAmount(value,digits) {
+    // Compare decimal digits before numeric conversion can hide an extra fractional digit.
+    var match=/^(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(value);
+    if (!match) return false;
+    var fraction=match[2] || '', units=(match[1]+fraction).replace(/^0+/,'');
+    var shift=digits+Number(match[3] || 0)-fraction.length;
+    if (!units || units.length+shift>16 || units.length+shift<1) return false;
+    if (shift<0 && /[1-9]/.test(units.slice(shift))) return false;
+    var exact=shift<0 ? units.slice(0,shift) : units+'0'.repeat(shift);
+    return Number.isSafeInteger(Number(exact)) && Number(value).toFixed(digits).replace('.','').replace(/^0+/,'')===exact;
+  }
+  function expenseValues(draft,editing) {
     var amount = Number(draft.amount), date = new Date(draft.date + 'T00:00:00Z');
     if (!Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(draft.currency) || !draft.category ||
+        (!originalExpenseAmount(draft.amount,draft.currency,editing) && !exactExpenseAmount(draft.amount,expenseDigits(draft.currency))) ||
         !/^\d{4}-\d{2}-\d{2}$/.test(draft.date) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== draft.date)
       throw new Error('INVALID_EXPENSE');
     return { amount: amount, currency: draft.currency, category: draft.category, note: String(draft.note || '').trim().slice(0, 500), date: draft.date };
+  }
+  function receiptNotice(container) {
+    // This is an early explanation only. The service rechecks admission at the write.
+    try {
+      var actor = active.identity?.userId;
+      if (actor && document.head.querySelector('meta[name="travelmate-receipt-journal-v2"][content="qualified"]') &&
+          typeof global.navigator?.locks?.request === 'function' && typeof global.indexedDB?.open === 'function' &&
+          global.localStorage.getItem('travelmate-receipt-cleanup:' + encodeURIComponent(actor)) === null) return;
+    } catch (_) { /* Inaccessible storage cannot support a receipt write. */ }
+    var target = active.attachmentTarget;
+    var original = target ? findExpense(reader.context()?.trip,target.id) : active.editExpense;
+    var attached = original?.receiptLocalKey || original?.receiptPath || original?.receiptData;
+    var message = attached ?
+      'שמירת קבלות אינה זמינה בסביבה זו. אי אפשר לשנות כאן הוצאה עם קבלה קיימת.' : target ?
+      'שמירת קבלות אינה זמינה בסביבה זו. אפשר לבדוק קובץ בטיוטה בלבד. ההוצאה הקיימת לא תשתנה.' :
+      'שמירת קבלות אינה זמינה בסביבה זו. אפשר לבדוק קובץ בטיוטה, להסיר אותו ולשמור את ההוצאה בנפרד.';
+    var hint=el('p','b40-note',message);
+    hint.id='b40-receipt-availability';
+    container.append(hint);
   }
   function expenseEntry(model) {
     header('31',active.editExpense?'עריכת הוצאה':'הוצאה מהירה','ההוצאה שלך, במטבע ובקטגוריה המתאימים');
     var form=el('form','b40-card b40-form');active.stage.append(form);
     if (active.related) {
-      var source=el('p','b40-note','מקור הטיוטה · '+active.related.label);
+      var source=el('p','b40-note','מקור הטיוטה · '+(active.related.sourceLabel || active.related.label));
       source.dataset.b40DraftSource=active.related.itemId;
       source.dataset.b40DraftSourceKind=active.related.kind;
       form.append(source);
     }
     var pair=el('div','b40-pair'), amount=control('input','amount','סכום','number'), currency=control('select','currency','מטבע');
-    amount.input.min='0.01';amount.input.step='0.01';amount.input.inputMode='decimal';amount.input.placeholder='0.00';amount.input.required=true;
+    amount.input.inputMode='decimal';amount.input.required=true;
+    function updatePrecision() {
+      var code=currency.input.value, digits=expenseDigits(code);
+      var unit=(10**-digits).toFixed(digits);
+      // An untouched historical amount remains editable even if precision rules have changed.
+      var keep=originalExpenseAmount(amount.input.value,code,session.editExpense) &&
+        !exactExpenseAmount(amount.input.value,digits);
+      amount.input.min=keep?'0':unit;
+      amount.input.step=keep?'any':unit;
+      amount.input.placeholder=(0).toFixed(digits);
+    }
     var names=typeof Intl.DisplayNames==='function' ? new Intl.DisplayNames('he-IL',{type:'currency',fallback:'none'}) : null;
     option(currency.input,'','בחירת מטבע');
     codes(model).forEach(function(code){
@@ -230,23 +407,70 @@
     var datePair=el('div','b40-pair'), date=control('input','date','תאריך','date'), payment=control('select','payment','אמצעי תשלום');
     var now=new Date();date.input.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
     option(payment.input,'','לא זמין');payment.input.disabled=true;date.input.required=true;datePair.append(date.field,payment.field);form.append(datePair);
+    receiptNotice(form);
     form.append(button('צילום / צירוף קבלה',function(n){
+      if (active.saving || active.expenseAttempt) return;
+      if (active.related?.kind==='transportActivity') { transportReceipt(active); return; }
       active.entryDraft=draftValues(form);
       show('33',n);
     },'b40-secondary','camera','receipt'));
+    if (form.querySelector('#b40-receipt-availability'))
+      form.querySelector('[data-b40-key="receipt"]').setAttribute('aria-describedby','b40-receipt-availability');
     var save=el('button','b40-primary','שמירת הוצאה');save.type='submit';save.prepend(icon('check'));save.setAttribute('aria-describedby','b40-status b40-save-note');form.append(save);
     var session=active, signal=session.screenController.signal;
     if (session.related) form.append(button('ביטול טיוטה',requestReturn,'b40-secondary','xmark','cancel-draft'));
-    var noteText=el('p','b40-note',session.draftReceipt ? 'קבלה נבחרה ותישמר יחד עם ההוצאה.' : 'שמירה תעדכן את ההוצאה במכשיר. סנכרון לענן מתבצע בנפרד.');
+    var localNote='שמירה תעדכן את ההוצאה במכשיר. סנכרון לענן מתבצע בנפרד.';
+    function incompleteStage() {
+      var attempt=session.expenseAttempt;
+      return !session.editExpense && !attempt?.candidate && Boolean(attempt?.stagedReceipt || attempt?.localKey);
+    }
+    var stageNote='לא ניתן לאמת את מצב הקבלה. יש לחזור לתקציב ולבדוק את ההוצאות לפני שמירה נוספת.';
+    var noteText=el('p','b40-note',session.draftReceipt ? 'קבלה נבחרה להוצאה. יש להמתין לאישור השמירה.' : localNote);
+    var original = session.editExpense;
+    var hasOriginalReceipt = Boolean(original?.receiptPath || original?.receiptLocalKey || original?.receiptData);
+    if (session.draftReceipt) {
+      var selected = el('p','b40-note',hasOriginalReceipt ? 'קובץ להחלפה בטיוטה · ' : 'קובץ בטיוטה · ');
+      selected.append(el('bdi','',session.draftReceipt.name));
+      form.append(selected,button('הסרת הקבלה מהטיוטה בלבד',function(discard){
+        if (session.saving || session.expenseAttempt || !session.draftReceipt) return;
+        session.draftReceipt=null;
+        resumeDeferredReceipt(session);
+        selected.remove();
+        discard.remove();
+        noteText.textContent=localNote;
+        announce(hasOriginalReceipt ? 'הבחירה הוסרה מהטיוטה בלבד. הקבלה המקורית לא נמחקה.' : 'הקבלה הוסרה מהטיוטה בלבד. ההוצאה טרם נשמרה.');
+        form.querySelector('[data-b40-key="receipt"]')?.focus({preventScroll:true});
+      },'b40-link','xmark','discard-draft-receipt'));
+    }
     noteText.id='b40-save-note';active.stage.append(noteText);
+    var completed=false;
+    // On a double press Chromium can move focus from the disabled submit
+    // control to the surrounding main, outside the dialog.
+    save.addEventListener('pointerdown',function(event){
+      if (session.saving && save.disabled) event.preventDefault();
+    },{signal:signal});
     form.addEventListener('submit',async function(e){
       e.preventDefault();
-      if(active!==session || signal.aborted || session.saving || !current(undefined,true))return;
+      if(completed || incompleteStage() || active!==session || signal.aborted || session.saving || !current(undefined,true))return;
       if (!expenseServiceAvailable(session)) { unavailable(); return; }
+      // A queued trip mutation can dispatch and settle at any await below.
+      // Keep the draft in authorizable editing state until its proof returns.
+      if (!session.retryOnly && (session.draftReceipt || !hasOriginalReceipt)) {
+        var head=reader.context()?.trip;
+        // A pending receipt on any expense can reverify the entire budget.
+        var verifyingReceipts=session.editExpense?.receiptPending ||
+          (Array.isArray(head?.expenses) && head.expenses.some(row=>row?.receiptPending && row.receiptLocalKey));
+        if (verifyingReceipts && head?.syncMutationId && (head.syncDispatch==='queued' || head.syncDispatch==='attempted')) {
+          announce('הטיוטה נשארה פתוחה. לאחר אישור הסנכרון של הטיול אפשר לשמור שוב את ההוצאה.');
+          return;
+        }
+      }
       var values;
-      try { values=session.retryOnly ? session.expenseAttempt.input : expenseValues(draftValues(form)); } catch (error) { announce('יש להזין פרטי הוצאה תקינים.'); return; }
+      try { values=session.retryOnly ? session.expenseAttempt.input : expenseValues(draftValues(form),session.editExpense); } catch (error) { announce('יש להזין פרטי הוצאה תקינים.'); return; }
       session.saving=true;
       var saveRoute=location.href, saveCloud=global.TravelMateCloud;
+      var restoreSaveFocus=form.contains(document.activeElement);
+      announce('השמירה מתבצעת. יש להמתין לאישור.');
       var disabled=Array.from(form.querySelectorAll('input,select,button')).filter(function(node){return !node.disabled;});
       disabled.forEach(function(node){node.disabled=true;});
       form.setAttribute('aria-busy','true');
@@ -254,13 +478,23 @@
         var owned=await expenseService(session, signal);
         if (!session.expenseAttempt) session.expenseAttempt={id:session.editExpense?.id ?? crypto.randomUUID(),input:values};
         session.expenseAttempt.input=values;
-        await owned.service.saveExpense(owned.context, session.expenseAttempt, values, session.editExpense, session.draftReceipt);
+        var savedExpense=await owned.service.saveExpense(owned.context, session.expenseAttempt, values, session.editExpense, session.draftReceipt);
         if (!owned.admitted()) return;
         var resumeReceipt=Boolean(session.draftReceipt);
-        if (session.related) session.related.finish();
+        // A related draft may stay mounted until the browser completes Back.
+        completed=true;
+        if (session.related) session.related.finish(relatedResult(savedExpense?.id,saveCloud,session.identity));
         clearDraft();
         returnFromSubview();
-        announce('ההוצאה נשמרה במכשיר. הסנכרון לענן ממתין לאישור.');
+        if (active===session) {
+          announce(localExpenseMessage);
+          var savedRoute=reader.context();
+          if (savedExpense && reader.same(session.identity,savedRoute) && savedRoute.trip) {
+            session.expenseNotice={id:savedExpense.id,digest:savedExpense.receiptContentDigest,
+              pending:!!savedExpense.receiptPending,mutation:savedRoute.trip.syncMutationId,text:localExpenseMessage};
+            refreshExpenseNotice(session);
+          }
+        }
         if (resumeReceipt) {
           session.saving=false;
           void resumeReceiptSync(session);
@@ -276,13 +510,36 @@
         if (active===session && !signal.aborted && current(partialMessage)) {
           var uncertain=Boolean(session.expenseAttempt?.candidate) && error?.localWriteOutcome!=='NOT_WRITTEN';
           session.retryOnly=Boolean(session.expenseAttempt?.candidate);
-          if (!session.retryOnly) session.expenseAttempt=null;
-          announce(uncertain ? 'השמירה דורשת אימות. ניתן לנסות שוב את אותה פעולה.' : 'לא ניתן לשמור כעת. הטיוטה נשארה פתוחה.');
+          // An edited receipt may already have a recovery record. Keep its existing retry path.
+          if (session.editExpense && (session.expenseAttempt?.stagedReceipt || session.expenseAttempt?.localKey))
+            form.querySelector('[data-b40-key="discard-draft-receipt"]')?.remove();
+          if (!session.retryOnly && !incompleteStage()) session.expenseAttempt=null;
+          if (incompleteStage()) {
+            noteText.textContent=stageNote;
+            announce(stageNote);
+          } else if (!session.retryOnly && error?.message==='EXPENSE_SELECTION_CHANGED') {
+            changedExpense();
+          } else if (error?.message==='RECEIPT_WAIT_FOR_TRIP') {
+            announce('הטיוטה נשארה פתוחה. לאחר אישור הסנכרון של הטיול אפשר לשמור שוב את ההוצאה.');
+          } else if (!session.retryOnly && (session.draftReceipt || hasOriginalReceipt) &&
+              error?.message==='RECEIPT_JOURNAL_TRANSITION_PENDING') {
+            announce(hasOriginalReceipt
+              ? 'לא ניתן לשמור שינויים בהוצאה עם קבלה בסביבה זו. הטיוטה נשארה פתוחה והקבלה המקורית לא הוחלפה.'
+              : 'לא ניתן לשמור קבלה בסביבה זו. הטיוטה נשמרה בטופס בלבד. אפשר להסיר את הקבלה מהטיוטה ולשמור בנפרד את ההוצאה.');
+          } else {
+            if (session.retryOnly) noteText.textContent=uncertain
+              ? 'מצב השמירה עדיין לא ידוע. לחיצה נוספת תבדוק את אותה הוצאה ותנסה לשמור אותה אם טרם נשמרה.'
+              : 'הפרטים נעולים לניסיון נוסף של אותה הוצאה. אפשר ללחוץ שוב על שמירת הוצאה.';
+            announce(uncertain ? 'השמירה דורשת אימות. ניתן לנסות שוב את אותה פעולה.' : 'לא ניתן לשמור כעת. הטיוטה נשארה פתוחה.');
+          }
         }
       } finally {
         session.saving=false;
         form.removeAttribute('aria-busy');
-        if(active===session && !signal.aborted) disabled.forEach(function(node){node.disabled=Boolean(session.retryOnly && node!==save);});
+        if(!completed && active===session && !signal.aborted) {
+          disabled.forEach(function(node){node.disabled=Boolean(incompleteStage() || (session.retryOnly && node!==save));});
+          if (restoreSaveFocus && !save.disabled && document.activeElement===document.body) save.focus();
+        }
       }
     },{signal:signal});
     if (active.entryDraft) ['amount','currency','category','note','date'].forEach(function(k){
@@ -292,6 +549,13 @@
       if (n.tagName==='SELECT' && value && !Array.from(n.options).some(function(o){return o.value===value;})) option(n,value);
       n.value=value;
     });
+    updatePrecision();
+    if (incompleteStage()) {
+      noteText.textContent=stageNote;
+      form.querySelectorAll('input,select,button').forEach(function(node){node.disabled=true;});
+    }
+    currency.input.addEventListener('change',updatePrecision,{signal});
+    amount.input.addEventListener('input',updatePrecision,{signal});
   }
   function budgetSettings(model) {
     header('15-settings','עריכת תקציב','מסגרת התקציב של הטיול');
@@ -375,7 +639,7 @@
       }
     },{signal:signal});
   }
-  function converter(model) {
+  function converter(model, entered) {
     header('32','מחשבון המרת מטבע','המטבע המקומי והמטבע שלך — בהקשר הטיול');
     var box=card(), intro=el('div','b40-intro'), pairLabel=el('bdi','','המרת מטבע');
     var explanation=el('p'), helpText, sameHelp='כשבוחרים אותו מטבע אין צורך בשער המרה.';
@@ -390,6 +654,8 @@
     const sessionCodes=new Set();
     function optionsFor(latest) {
       for(const code of codes(latest))sessionCodes.add(code);
+      // Add validated choices only. calculate() still prices both legs from one table.
+      if(latest.converterAlternate)for(const code of codes({quote:latest.converterAlternate}))sessionCodes.add(code);
       return Array.from(sessionCodes);
     }
     box.append(from.field,direction.field);
@@ -417,8 +683,14 @@
       from.input.replaceChildren();
       option(from.input,'','בחירת מטבע מקור');
       choices.forEach(function (code) { option(from.input,code); });
-      from.input.value=initial ? latest.localCurrency || '' : (choices.includes(origin)?origin:'');
-      fillDirections(latest,initial?undefined:pair);
+      if(initial && entered && choices.includes(entered.from) && choices.includes(entered.to)){
+        amount.input.value=entered.amount;
+        from.input.value=entered.from;
+        fillDirections(latest,entered.from+':'+entered.to);
+      }else{
+        from.input.value=initial ? latest.localCurrency || '' : (choices.includes(origin)?origin:'');
+        fillDirections(latest,initial?undefined:pair);
+      }
     }
     var result=el('output','b40-result');result.setAttribute('aria-live','polite');result.append(el('small','','תוצאת ההמרה'),el('strong','','ממתין לסכום'));box.append(result);
     var unitRate=el('bdi','b40-unit-rate');unitRate.dir='ltr';result.append(unitRate);
@@ -431,6 +703,12 @@
       swap.disabled=selected.length!==2 || selected[0]===selected[1] || !sessionCodes.has(selected[1]);
       locationNote.hidden=Boolean(m.localCurrency);
       var rate=m.quote || m.fxEstimate;
+      // Price both legs from one current publication. Preserve the original
+      // source, date, estimates and same-currency behavior when no switch is needed.
+      if (m.quote && m.converterAlternate && selected.length===2 && selected[0]!==selected[1]) {
+        var covers=function(q){return selected.every(code=>code==='EUR' || Object.hasOwn(q.rates,code));};
+        if (!covers(m.quote) && covers(m.converterAlternate)) rate=m.converterAlternate;
+      }
       var invalid = amount.input.validity.badInput || (value !== null && (!Number.isFinite(value) || value < 0));
       if (invalid) amount.input.setAttribute('aria-invalid', 'true');
       else amount.input.removeAttribute('aria-invalid');
@@ -465,6 +743,11 @@
     box.append(swap,button('חישוב המרה',calculate,'b40-primary','right-left'));
     box.append(button('מצב ללא שער עדכני',function(){announce(helpText);},'b40-link','caret-left'));
     var signal=active.screenController.signal;
+    // A resumed tab can become visible without a focus, input or network event.
+    // Re-read both the owner lease and quote age before retaining the result.
+    global.addEventListener('visibilitychange',function(){
+      if (!document.hidden) calculate();
+    },{capture:true,signal:signal});
     amount.input.addEventListener('input',calculate,{signal:signal});
     from.input.addEventListener('change',function () {
       var latest=current();if(!latest)return;
@@ -488,10 +771,53 @@
     if(active.fileUrl){URL.revokeObjectURL(active.fileUrl);active.fileUrl=null;}
     active.file=null;
   }
+  function resumeDeferredReceipt(session) {
+    if (!session.deferredReceipt) return;
+    session.deferredReceipt=false;
+    queueMicrotask(function () {
+      if (active!==session || session.saving) return;
+      if (session.syncingReceipt) session.receiptAckWhileBusy=true;
+      else void resumeReceiptSync(session,true);
+    });
+  }
   function clearDraft() {
     if (!active) return;
+    resumeDeferredReceipt(active);
+    active.pausedEntry=null;
     active.entryDraft=null; active.draftReceipt=null; active.editExpense=null;
     active.expenseAttempt=null; active.retryOnly=false; active.attachmentTarget=null;
+  }
+  // Transport owns the parent overlay. Only the receipt picker is a detail;
+  // history stores the navigation marker, never the file or form values.
+  function transportReceipt(session) {
+    function display(open) {
+      if (active!==session || session.saving || !current()) return false;
+      if (open) {
+        var form=session.stage.querySelector('form.b40-form');
+        if (session.screen!=='31' || !form || session.expenseAttempt) return false;
+        session.entryDraft=draftValues(form);
+        show('33');
+        if (active!==session || session.screen!=='33') return false;
+        session.transportBack=function(confirm) {
+          if (session.receiptReturning || active!==session || !current()) return;
+          session.receiptReturning=confirm?'confirm':'cancel';
+          try { global.history.back(); }
+          catch (_) { session.receiptReturning=null; announce('לא ניתן לחזור כעת. נסו שוב.'); }
+        };
+        return true;
+      }
+      if (!session.transportBack || !receiptReturnsToExpense()) return false;
+      var confirmed=session.receiptReturning==='confirm';
+      if (confirmed) session.draftReceipt=session.file;
+      session.transportBack=null;
+      session.receiptReturning=null;
+      show('31');
+      if (active!==session) return false;
+      session.stage.querySelector(confirmed?'[data-b40-field="amount"]':'[data-b40-key="receipt"]')?.focus({preventScroll:true});
+      return true;
+    }
+    if (!global.TravelMateHistory?.pushOverlayDetail?.('transport-item',display) && active===session)
+      announce('פתיחת צירוף הקבלה נכשלה. הטיוטה נשארה בטופס.');
   }
   function receiptReturnsToExpense() {
     return active?.screen === '33' && Boolean(active.entryDraft) && active.attachmentTarget == null;
@@ -499,6 +825,7 @@
   function receipt() {
     header('33','קבלה להוצאה','צילום או קובץ · מכל סוג הוצאה');
     var box=card(), intro=el('div','b40-intro');intro.append(icon('file-lines'),el('h2','','מצרפים מסמך להוצאה'),el('p','','לינה, תחבורה, קניות או כל קטגוריה אחרת'));box.append(intro,el('hr'));
+    receiptNotice(box);
     var preview=el('div','b40-receipt-preview');
     var cameraHint=el('p','','אם המכשיר אינו תומך בצילום, ייפתח בורר קבצים.');
     function resetPreview() { preview.replaceChildren(icon('file-image'),el('h2','','מצרפים קבלה'),cameraHint); }
@@ -513,7 +840,7 @@
       if(capture)input.setAttribute('capture','environment');
       var session=active;
       input.addEventListener('change',function(){
-        if(active!==session || !current() || session.saving)return;
+        if(active!==session || !current() || session.saving || session.receiptReturning)return;
         var file=input.files && input.files[0];
         if(!file){chosen.textContent=active.file?'הבחירה הקודמת נשמרה.':'לא נבחר קובץ.';return;}
         if(!/^(image\/(jpeg|png|webp|gif|heic|heif)|application\/pdf)$/.test(file.type) || file.size<=0 || file.size>5*1024*1024){
@@ -534,6 +861,7 @@
     var note=control('input','receiptNote','הערה לקבלה','text');note.input.placeholder='לדוגמה: מספר עסקה או שם בית העסק';note.input.placeholder='לא זמין';note.input.disabled=true;box.append(note.field,button('שמירת הקבלה',async function(){
       if(!current() || !active.file){announce('יש לבחור קבלה תחילה.');return;}
       if (active.attachmentTarget!=null) { await expenseAction('attach',active.attachmentTarget.id,active.attachmentTarget); return; }
+      if (active.transportBack) { active.transportBack(true); return; }
       active.draftReceipt=active.file;show('31');active.stage.querySelector('[data-b40-field="amount"]')?.focus();
     },'b40-primary','check'));
     box.append(el('p','b40-note','הקבלה מצורפת לטיוטה ותישמר רק באישור שמירת ההוצאה. זיהוי תוכן אוטומטי אינו מופעל.'));
@@ -548,8 +876,9 @@
   }
   function returnFromSubview() {
     if (receiptReturnsToExpense()) {
+      if (active.transportBack) { active.transportBack(false); return; }
       show('31');
-      active?.stage.querySelector('[data-b40-key="receipt"]')?.focus({preventScroll:true});
+      active?.stage.querySelector('[data-b40-key="receipt"]')?.focus();
       return;
     }
     if(active?.overviewConverter){global.TravelMateHistory?.returnToOverview();return;}
@@ -628,7 +957,7 @@
         if (records.length!==1 || !raw) {
           box.append(el('p','b40-note','לא ניתן לזהות את ההוצאה באופן חד־משמעי. חזרו לרשימה ובדקו את הנתונים.'));
           if (records.length===1) return;
-        } else selected={id:raw.id,record:JSON.stringify(raw)};
+        } else active.detailTarget=selected={id:raw.id,record:JSON.stringify(raw)};
       }
       records.forEach(function(e){
         var row=el('article','b40-expense');row.append(el('h2','',e.note || e.category || 'הוצאה'),el('p','',[e.date,e.category].filter(Boolean).join(' · ')),el('bdi','',budget.money(e.amount,e.currency)));
@@ -692,9 +1021,26 @@
     } catch (error) {
       if(active===session && !signal.aborted && current())
         announce(error.message==='RECEIPT_OWNER_MISMATCH'?'לא ניתן לאמת גישה לקבלה בחשבון זה.':'לא ניתן להשלים את הפעולה כעת. יש לבדוק את מצב החשבון והסנכרון.');
-    } finally { session.saving=false; }
+    } finally {
+      session.saving=false;
+      // Owner refreshes can arrive while the receipt operation holds the busy flag.
+      // Re-read only a still-mounted read view, never an editor opened meanwhile.
+      if (active===session && session.stage.isConnected && !session.controller.signal.aborted &&
+          ['list','categories','detail'].includes(session.screen)) {
+        var model=current();
+        if (model && session===active) {
+          var ownDetail=!signal.aborted && session.detailTarget===target;
+          var changed=session.screen==='detail' && session.detailTarget &&
+            !stillSelected(session.detailTarget,findExpense(reader.context()?.trip,session.expenseId));
+          if (changed || passiveProjection(session,model)!==session.passiveProjection) {
+            show(session.screen,null,session.expenseId,true);
+            if (changed && ownDetail && active===session && session.screen==='detail') changedExpense();
+          }
+        }
+      }
+    }
   }
-  async function resumeReceiptSync(session, pendingOnly) {
+  async function resumeReceiptSync(session, pendingOnly, reconnect) {
     if (active!==session || session.saving || session.syncingReceipt || global.navigator?.onLine===false ||
         !expenseServiceAvailable(session)) return;
     var signal=session.controller.signal;
@@ -705,13 +1051,21 @@
     session.waitingForReceiptProjection=route.authority!=='available' || !route.trip;
     if (session.waitingForReceiptProjection) return;
     session.syncingReceipt=true;
+    session.checkingReconnect=!!reconnect;
     try {
       var owned=await expenseService(session,signal,pendingOnly);
       if (!owned) return;
       await owned.service.syncPendingReceipts();
       await owned.service.flushReceiptCleanup();
     } catch (error) { /* The persisted local receipt remains pending. */ }
-    finally { session.syncingReceipt=false; }
+    finally {
+      session.syncingReceipt=false;
+      session.checkingReconnect=false;
+      if (session.receiptAckWhileBusy || session.waitingForReceiptProjection) {
+        session.receiptAckWhileBusy=false;
+        void resumeReceiptSync(session,true);
+      }
+    }
   }
   function prepareOverviewConverter(opener){
     var model=reader?.snapshot();
@@ -723,14 +1077,52 @@
     setTimeout(function(){if(overviewConverterIntent===intent)overviewConverterIntent=null;},0);
     return true;
   }
+  // The Overview shortcut can arrive before the first owner projection. Keep
+  // the destination only while this untouched budget visit is waiting for it.
+  function waitForConverter(session,intent) {
+    if (session.screen!=='15' || session.related || session.resumeConverter ||
+        document.body.dataset.tripView!=='budget' || document.hidden || global.navigator?.onLine===false) return;
+    var route=location.href, cloud=global.TravelMateCloud, focus=document.activeElement;
+    var message='ממתינים לאימות התקציב לפני פתיחת הממיר. אפשר לחזור לסקירה.';
+    var signal=session.screenController.signal;
+    function cancel() {
+      session.resumeConverter=null;
+      if(session.status.textContent===message)session.status.textContent='';
+    }
+    session.resumeConverter=function() {
+      cancel();
+      if(active!==session || session.screen!=='15' || signal.aborted || document.hidden ||
+          document.body.dataset.tripView!=='budget' || location.href!==route || global.TravelMateCloud!==cloud ||
+          !session.stage.isConnected || session.stage.closest('[inert],[hidden]') ||
+          document.activeElement!==focus || !intent.opener.isConnected || intent.opener.hidden) return false;
+      openScreen('32',null,null,false,intent);
+      return active!==session || session.screen==='32';
+    };
+    ['pointerdown','click','keydown','wheel','visibilitychange'].forEach(function(name){
+      document.addEventListener(name,cancel,{capture:true,signal:signal,once:true});
+    });
+    global.addEventListener('blur',cancel,{signal:signal,once:true});
+    global.addEventListener('offline',cancel,{signal:signal,once:true});
+    signal.addEventListener('abort',cancel,{once:true});
+    announce(message);
+  }
   function show(id,trigger,expenseId,passiveRefresh) {
+    return openScreen(id,trigger,expenseId,passiveRefresh);
+  }
+  function openScreen(id,trigger,expenseId,passiveRefresh,resuming) {
     if(!active || !['31','32','33','list','detail','categories','settings'].includes(id))return;
-    var c=current();if(!c || suspended(c))return;
-    if(id==='32'&&!trigger&&overviewConverterIntent){
-      var intent=overviewConverterIntent;overviewConverterIntent=null;
+    var c=current();if(!c)return;
+    if(id==='32'&&!trigger&&(overviewConverterIntent||resuming)){
+      var intent=resuming||overviewConverterIntent;overviewConverterIntent=null;
       if(!intent.opener.isConnected||intent.opener.hidden||!reader.same(c,intent.model))return;
+      if(suspended(c)){
+        if(!resuming)waitForConverter(active,intent);
+        return;
+      }
       active.overviewConverter=true;
     }
+    if(suspended(c))return;
+    const entered=id==='32' && active.screen==='15' && trigger?.matches('[data-b15-action="convert"]') ? active.quickFx?.input : null;
     if(active.screen==='15')active.returnKey=id==='31'?'add':id==='32'?'convert':id==='detail'?'expense:'+expenseId:id;
     if(active.screen==='list' && trigger && ['31','32','detail'].includes(id))active.listReturn=trigger.dataset.b40Key;
     if(id==='31' && trigger && active.screen!=='detail')clearDraft();
@@ -746,7 +1138,7 @@
     var detail=id==='detail' ? reader.detailSnapshot(active.identity) : null;
     if (id==='detail' && (!detail || suspended(detail.model))) { show15();return; }
     var model=detail ? detail.model : c;
-    if(id==='31')expenseEntry(model);else if(id==='32')converter(model);else if(id==='33')receipt();else if(id==='list')expenseList(model);else if(id==='settings')budgetSettings(model);else listing(model,id,detail?.trip);
+    if(id==='31')expenseEntry(model);else if(id==='32')converter(model,entered);else if(id==='33')receipt();else if(id==='list')expenseList(model);else if(id==='settings')budgetSettings(model);else listing(model,id,detail?.trip);
     active.passiveProjection=passiveProjection(active,model);
     if (passiveRefresh) {
       if (previousFocus) {
@@ -784,12 +1176,24 @@
     if (hadSubview && !fromHistory) global.TravelMateHistory?.closeOverlay('budget-subview');
   }
   function onHistoryBack() {
-    if (!savingForm()) { returnTo15(true,true); return; }
-    var session=active, signal=session.screenController.signal;
-    session.historyOpen=false;
+    var session=active, entry=global.history?.state;
+    // A view navigation also dismisses overlays, but still owns its overlay
+    // entry. Only a real pop to the budget may back up one nested step.
+    var budgetPop=entry?.travelMateTrip && entry.travelMateView==='budget' && !entry.travelMateOverlay;
+    if (budgetPop && session?.pausedEntry) {
+      session.pausedEntry.back=true;
+      session.historyOpen=false;
+      return;
+    }
+    var nested=budgetPop && !session?.saving && (receiptReturnsToExpense() || session?.listReturn);
+    if (!savingForm() && !nested) { returnTo15(true,true); return; }
+    if (!session || !current()) return;
     requestReturn();
-    // History clears its overlay callbacks after dismissal. Keep this same draft
-    // only if the user is still on its route and the account remains admitted.
+    if (active!==session) return;
+    var signal=session.screenController.signal;
+    session.historyOpen=false;
+    // The history owner clears callbacks after dismissal. Re-arm only the
+    // surviving draft or list, with no private state in browser history.
     queueMicrotask(function(){
       if(active!==session || signal.aborted || session.historyOpen || !session.stage.isConnected ||
           document.body.dataset.tripView!=='budget' || !current()) return;
@@ -803,6 +1207,7 @@
     session.releaseHeader?.();
     releaseFile();
     clearDraft();
+    if(session.quickFx)session.quickFx.input=null;
     active = null;
     session.controller.abort();
     session.screenController?.abort();
@@ -1016,17 +1421,34 @@
           global.TravelMateCloud?.cacheChangeType(event.key)!=='trips') return;
       // An owner mirror write invalidates presentation only. Ignore its payload and reread the admitted model.
       var model=reader.model(session.identity);
-      if (!model || passiveProjection(session,model)===session.passiveProjection) return;
-      if (session.screen==='15') update(model);
-      else show(session.screen,null,session.expenseId,true);
+      if (!model || hidePrivateDraft(model)) return;
+      refreshExpenseNotice(session);
+      if (session.screen==='15') {
+        if (passiveProjection(session,model)!==session.passiveProjection) update(model);
+      } else refreshReading(session,model);
     },{signal:session.controller.signal});
     show15();
-    global.addEventListener('online',function(){void resumeReceiptSync(session);},{signal:session.controller.signal});
+    global.addEventListener('online',function(){void resumeReceiptSync(session,false,true);},{signal:session.controller.signal});
     global.addEventListener('travelmate:trip-synced',function(event){
       if (String(event.detail?.id)===String(session.identity.tripId) &&
-          String(event.detail?.ownerId)===String(session.identity.ownerId)) void resumeReceiptSync(session);
+          String(event.detail?.ownerId)===String(session.identity.ownerId)) {
+        if (session.syncingReceipt) session.receiptAckWhileBusy=true;
+        else void resumeReceiptSync(session);
+      }
     },{signal:session.controller.signal});
     void resumeReceiptSync(session,true);
+  }
+  function refreshReading(session,model) {
+    // A harmless refresh must not drop the focused download. The displayed
+    // row alone cannot identify the receipt; its private key may have changed.
+    if (passiveProjection(session,model)===session.passiveProjection) {
+      if (session.screen!=='detail') return;
+      var detail=reader.detailSnapshot(session.identity);
+      if (detail && !suspended(detail.model) &&
+          stillSelected(session.detailTarget,findExpense(detail.trip,session.expenseId)) &&
+          passiveProjection(session,detail.model)===session.passiveProjection) return;
+    }
+    show(session.screen,null,session.expenseId,true);
   }
   function update(model) {
     if (!owner || owner.retired) return;
@@ -1037,8 +1459,16 @@
       return;
     }
     if (!active) { render(owner.slot, model); return; }
-    if (hidePrivateDraft(model)) return;
-    if (active.waitingForReceiptProjection && model.expensesReady) void resumeReceiptSync(active,true);
+    // A reconnect may suspend an independent draft. Coalesce one pending
+    // check even when hiding the form or applying its deferred Back.
+    var session=active;
+    if (session.checkingReconnect && suspended(model)) session.waitingForReceiptProjection=true;
+    var hidden=hidePrivateDraft(model);
+    if (active===session && session.waitingForReceiptProjection && model.expensesReady)
+      void resumeReceiptSync(session,true);
+    if (hidden) return;
+    refreshExpenseNotice(session);
+    if (!suspended(model) && active.resumeConverter?.()) return;
     if(active.screen==='15'){
       var stage=active.stage, focused=document.activeElement;
       var hadQuickAddFocus=stage.contains(focused) && focused.matches('[data-b15-add]');
@@ -1054,7 +1484,7 @@
       }
     }
     else if(active.screen==='32')active.refreshFx?.();
-    else if(!active.saving && ['list','detail','categories'].includes(active.screen))show(active.screen,null,active.expenseId);
+    else if(!active.saving && ['list','detail','categories'].includes(active.screen))refreshReading(active,model);
   }
   function mount(slot) {
     if (owner?.slot === slot) return;
@@ -1113,6 +1543,21 @@
     if (slot) mount(slot);
   });
   function refresh() { if (reader) update(reader.snapshot()); }
+  // Related screens outlive this form. Re-authorize the exact expense on
+  // every refresh, including the transient projection gap after an ACK.
+  function relatedResult(id,cloud,ownerIdentity) {
+    var route=reader.context(), row=findExpense(route?.trip,id);
+    if (!row || !reader.same(ownerIdentity,route)) return function(){return 'retired';};
+    var key={id:id,record:JSON.stringify(row)};
+    var identity={userId:route.userId,ownerId:route.ownerId,tripId:route.tripId,
+      epoch:route.epoch,generation:route.generation};
+    return function(){
+      var now=reader.context();
+      if (cloud!==global.TravelMateCloud || !reader.same(identity,now)) return 'retired';
+      if (now.authority==='verifying') return 'verifying';
+      return stillSelected(key,findExpense(now.trip,id)) ? 'available' : 'retired';
+    };
+  }
   function openRelatedDraft(slot, related, acceptedKinds) {
     if (active || owner || !slot?.isConnected || !reader || !budget ||
         !acceptedKinds.includes(related?.kind) || !related.itemId || !related.label ||

@@ -28,6 +28,14 @@
     var value = String(item && (item.scheduleMode || item.timingMode || item.flexibility) || '').toLowerCase();
     return /^(fixed|booked|reservation)$/.test(value) ? 'fixed' : /^(flexible|free)$/.test(value) ? 'flexible' : /^(window|time-window|time_window)$/.test(value) ? 'window' : 'planned';
   }
+  // A flexible primary field must not hide a booking or time window in an older field.
+  // This veto applies only to moves, leaving the shared scheduling model unchanged.
+  function allowsTimeMove(record, timing) {
+    if (!record || record.done === true || timing === 'fixed' || timing === 'window') return false;
+    return ![record.scheduleMode, record.timingMode, record.flexibility].some(function (value) {
+      return /^(fixed|booked|reservation|window|time-window|time_window)$/.test(String(value ?? '').trim().toLowerCase());
+    });
+  }
   function records(trip, date, context) {
     var selectedDay = Date.parse(date + 'T00:00:00Z'), result = [];
     function collect(record, kind) {
@@ -169,7 +177,7 @@
         add('free:' + String(currentDay ? start : available.startTime), 40, 'נפתח חלון זמן פנוי', 'יש כ־' + Math.round(freeMinutes) + ' דקות פנויות לפי התוכנית. אפשר לחפש מקום בלי להפעיל מסנן זמן.', 'trip:planned-window', 'medium', { type: 'open-places', href: '#places' }, '');
     }
     var alternatives = [], alternativeSeen = {};
-    function movable(entry) { return entry && entry.kind === 'activity' && entry.record.id != null && String(entry.record.id).trim() !== '' && activity(trip, entry.record.id) === entry.record && entry.record.done !== true && entry.start >= current && !/^(fixed|window)$/.test(entry.scheduleMode); }
+    function movable(entry) { return entry && entry.kind === 'activity' && entry.record.id != null && String(entry.record.id).trim() !== '' && activity(trip, entry.record.id) === entry.record && entry.start >= current && allowsTimeMove(entry.record, entry.scheduleMode); }
     function cloneWithTime(entry, newTime) {
       return Object.assign({}, trip, { activities: (trip.activities || []).map(function (record) { return record === entry.record ? Object.assign({}, record, { time: newTime }) : record; }) });
     }
@@ -256,7 +264,7 @@
     options = options || {};
     if (!trip || !trip.id || (trip.ownerId && String(options.ownerId || '') !== String(trip.ownerId))) throw new Error('SMART_TRIP_ACCOUNT_OR_TRIP_CHANGED');
     var record = activity(trip, activityId);
-    if (!record || record.done === true || /^(fixed|window)$/.test(mode(record, options.context))) throw new Error('SMART_TRIP_ACTIVITY_NOT_MOVABLE');
+    if (!record || !allowsTimeMove(record, mode(record, options.context))) throw new Error('SMART_TRIP_ACTIVITY_NOT_MOVABLE');
     var start = minute(record.time), target = minute(newTime);
     if (start === null || target === null || clock(target) !== newTime || target === start) throw new Error('SMART_TRIP_INVALID_TIME');
     return Object.freeze({ state: 'preview', tripId: String(trip.id), ownerId: String(trip.ownerId || ''), activityId: String(activityId), oldTime: String(record.time), newTime: String(newTime), fingerprint: JSON.stringify(record), scheduleFingerprint: scheduleFingerprint(trip) });
@@ -269,7 +277,7 @@
     if (!confirmed || confirmed.state !== 'confirmed') throw new Error('SMART_TRIP_CONFIRM_REQUIRED');
     ensureTrip(trip, confirmed);
     var record = activity(trip, confirmed.activityId);
-    if (scheduleFingerprint(trip) !== confirmed.scheduleFingerprint || !record || JSON.stringify(record) !== confirmed.fingerprint || mode(record) === 'fixed') throw new Error('SMART_TRIP_STALE_PREVIEW');
+    if (scheduleFingerprint(trip) !== confirmed.scheduleFingerprint || !record || JSON.stringify(record) !== confirmed.fingerprint || !allowsTimeMove(record, mode(record))) throw new Error('SMART_TRIP_STALE_PREVIEW');
     var updated = Object.assign({}, record, { time: confirmed.newTime });
     var next = Object.assign({}, trip, { activities: trip.activities.map(function (item) { return item === record ? updated : item; }) });
     return Object.freeze({ state: 'applied', trip: next, undoToken: Object.freeze({ state: 'undoable', tripId: confirmed.tripId, ownerId: confirmed.ownerId, activityId: confirmed.activityId, oldTime: confirmed.oldTime, newTime: confirmed.newTime, fingerprint: JSON.stringify(updated), scheduleFingerprint: scheduleFingerprint(next) }) });
@@ -282,5 +290,5 @@
     var restored = Object.assign({}, record, { time: token.oldTime });
     return Object.freeze({ state: 'undone', trip: Object.assign({}, trip, { activities: trip.activities.map(function (item) { return item === record ? restored : item; }) }) });
   }
-  return Object.freeze({ analyze: analyze, previewMove: previewMove, confirmMove: confirmMove, applyMove: applyMove, undoMove: undoMove });
+  return Object.freeze({ analyze: analyze, allowsTimeMove: allowsTimeMove, previewMove: previewMove, confirmMove: confirmMove, applyMove: applyMove, undoMove: undoMove });
 });

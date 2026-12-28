@@ -773,10 +773,29 @@
   paint();schedule();
   return region;
  }
- function render(){
+ function accountEntry(snapshot){
+  const visit=state, api=owner(), actor=snapshot.user.id;
+  function current(){
+   if(state!==visit || owner()!==api)return false;
+   const live=api.snapshot();
+   return live.ready && live.user?.id===actor && live.generation===snapshot.generation;
+  }
+  const entry=row('החשבון שלי','שינוי סיסמה וניהול החשבון','lock',()=>{
+   if(entry.isConnected && current())void api.openAccount(null,current);
+  });
+  entry.dataset.cloudAccountOpen='';
+  entry.dataset.homeAccountEntry='';
+  entry.setAttribute('aria-label','החשבון שלי');
+  entry.setAttribute('aria-haspopup','dialog');
+  return entry;
+ }
+ function render(refresh){
   if(!owner())return;
   if(window.TravelMateProfile40?.isOpen()&&window.TravelMateProfile40.refresh())return;
   var d = data(state.screen==='01' || state.screen==='20');
+  // A trip list update on the same dashboard must not cancel a newer account dialog.
+  const keepAccount=refresh===true && state.screen==='19' && d.ready && d.user?.id &&
+    d.user.id===renderedListAccount && d.generation===listGeneration;
   var refocusSummary=state.screen==='61' && d.ready && d.generation===listGeneration &&
     d.user?.id===renderedListAccount && document.activeElement?.matches('[data-home-action="archive-summary"]') &&
     exactArchiveTrip(d,state.tripId,renderedListAccount);
@@ -801,7 +820,9 @@
   for(const child of Array.from(host.childNodes)) { if(child!==dateEditStatus && child!==tripListAnnouncer)child.remove(); }
   document.body.dataset.homeScreen=state.screen;host.dataset.screenId=state.screen;
   if (tripListAnnouncer && !['01','20'].includes(state.screen)) announceTripList('');
-  if(state.screen==='19'){host.append(heading('בית אישי — דשבורד','השראה למסע · לא טיול פעיל'));var stats=el('div','v121-home-stats');fillDashboardStats(stats,d);var box=el('section','v121-home-card');box.append(el('h2','','מה נרצה לעשות?'),row('להמשיך לטיולים שלי','רשימת טיולים, מצב וארכיון','suitcase',()=>go('01')),nearbyRow(),consultationRow());host.append(stats,box);if(!d.user&&inspirationSlides.length)host.append(publicInspiration());}
+  if(state.screen==='19'){host.append(heading('בית אישי — דשבורד','השראה למסע · לא טיול פעיל'));var stats=el('div','v121-home-stats');fillDashboardStats(stats,d);var box=el('section','v121-home-card');box.append(el('h2','','מה נרצה לעשות?'),row('להמשיך לטיולים שלי','רשימת טיולים, מצב וארכיון','suitcase',()=>go('01')),nearbyRow(),consultationRow());
+   if(d.ready && d.user?.id)box.append(accountEntry(d));
+   host.append(stats,box);if(!d.user&&inspirationSlides.length)host.append(publicInspiration());}
   else if(['01','20'].includes(state.screen)){host.append(heading(state.screen==='01'?'הטיולים שלי':'ארכיון טיולים','כל הטיולים שלך, במקום אחד'));var search=el('input','v121-home-search');search.type='search';search.placeholder='חיפוש טיולים, יעדים או מקומות…';search.value=query;search.setAttribute('aria-label','חיפוש טיולים');var results=el('section','v121-home-results');
    var listRender = generation;
    var scope = d.tripList || {phase:d.ready?'confirmed':'initial',showTrips:d.ready};
@@ -824,10 +845,15 @@
      unavailable: 'פרטי הטיולים אינם זמינים כרגע.',
      'signed-out': 'התחברו לחשבון כדי להציג טיולים.',
      local: cached ? '' : 'אין טיולים שמורים במסלול המקומי.',
+     conflict: 'התנגשות בין גרסאות. השינויים במכשיר נשמרו לבדיקה ולא הוחלפו.',
      unconfirmed: cached ? 'מוצגים הטיולים השמורים במכשיר.' : 'מידע עדכני על הטיולים אינו זמין כרגע.'
     };
     var status = messages[scope.phase];
-    if (status) results.append(el('p','v121-home-empty',status));
+    if (status) {
+     var notice = el('p','v121-home-empty',status);
+     if (scope.phase === 'conflict') notice.setAttribute('role','alert');
+     results.append(notice);
+    }
     if (scope.retry || scope.retryPending) {
      var retry = button('נסו שוב',function(){
       if (scope.retry && retry.isConnected && listRender === generation) void owner().retryTripList(
@@ -878,6 +904,45 @@
     Array.from(tabs.children).forEach(control=>control.setAttribute('aria-pressed',String(control===tab)));
     list();});if(id==='active'&&activeTotal!==null){var total=el('span','',' ('+activeTotal+')');total.dataset.homeActiveCount='';tab.setAttribute('aria-label',label);tab.append(total);}tab.setAttribute('aria-pressed',String(state.screen==='20'?id==='archive':id===filter));tabs.append(tab);});if(state.screen==='20'){var archive=el('section','v121-home-card v121-archive-card');archive.append(el('h2','','טיולים בארכיון'),el('p','v121-archive-info','טיולים שהועברו לארכיון, לקריאה ולזיכרונות. הפרטים נשארים שמורים.'),results);var info=archive.querySelector('.v121-archive-info');info.prepend(icon('circle-info'));var archiveBack=button('חזרה לטיולים שלי',()=>go('01'),'v121-archive-back');archiveBack.prepend(icon('arrow-right'));var archiveSearch=el('div','v121-home-searchbar');archiveSearch.append(search);host.append(tabs,archiveSearch,archive,archiveBack);}else{var searchbar=el('div','v121-home-searchbar');searchbar.append(search,button('+ טיול חדש',wizard,'v121-primary'));host.append(searchbar,tabs,results);}list();}
   else if(['21','22','61'].includes(state.screen)&&trip){host.append(heading(state.screen==='22'?'עריכת פרטי טיול':state.screen==='61'?'ארכיון — פרטי טיול':'פעולות הטיול',trip.name||trip.country,trip));if(state.screen==='61'){var stats=el('div','v121-home-stats');[[trip.days||'—','ימים'],[Array.isArray(trip.memories)?trip.memories.length:'—','זיכרונות'],[Array.isArray(trip.expenses)?trip.expenses.length:'—','הוצאות']].forEach(pair=>{var cell=el('div');cell.append(el('strong','',String(pair[0])),el('small','',pair[1]));stats.append(cell);});host.append(stats);}var box=el('section','v121-home-card');if(state.screen==='22'){var form=el('form');[['name','שם הטיול','text'],['city','יעד','text'],['start','תאריך יציאה','date'],['end','תאריך חזרה','date'],['description','תיאור','text']].forEach(([key,label,type])=>{var l=el('label','',label),input=el('input');input.name=key;input.type=type;input.value=editDraft&&editDraft.tripId===String(trip.id)?editDraft.values[key]||'':trip[key]||'';input.disabled=!d.ready;if(key!=='description')input.required=true;l.append(input);form.append(l);});var status=el('p');status.role='alert';var save=el('button','v121-primary','שמירת שינויים');save.type='submit';save.prepend(icon('floppy-disk'));var cancel=button('ביטול',()=>{editDraft=null;form.dataset.dirty='false';go('21',trip.id);},'v121-edit-cancel');cancel.prepend(icon('xmark'));form.append(status,save,cancel);var scope={userId:String(trip.ownerId||''),generation:d.generation,mutationId:trip.syncMutationId,values:{}};['name','city','start','end','description'].forEach(k=>scope.values[k]=String(trip[k]??''));if(editDraft&&editDraft.tripId===String(trip.id)){scope.values=editDraft.baseline;form.dataset.dirty='true';}form.dataset.baseline=JSON.stringify(scope.values);form.dataset.scopeUser=scope.userId;form.dataset.scopeGeneration=String(scope.generation);form.dataset.scopeTrip=String(trip.id);form.addEventListener('input',()=>{form.dataset.dirty='true';});var version=generation,saving=false;
+     var review=el('section','v121-range-review');
+     review.hidden=true;
+     review.tabIndex=-1;
+     review.dataset.homeRangeReview='';
+     function reviewDates(){
+      review.hidden=true;
+      review.replaceChildren();
+      review.removeAttribute('role');
+      if(version!==generation || !form.isConnected || !window.TravelMateCloud?.reviewOwnedHomeDates)return false;
+      var start=form.elements.start.value,end=form.elements.end.value;
+      if(!start || !end || start>end)return false;
+      var items;
+      try { items=window.TravelMateCloud.reviewOwnedHomeDates(trip.id,scope.userId,scope.generation,start,end); }
+      catch (_) { return false; }
+      if(!items.length)return false;
+      var labels={activities:'פעילות',expenses:'הוצאה',savedPlaces:'מקום שמור',memories:'זיכרון',transport:'נסיעה',
+       flights:'טיסה',hotels:'מלון',lodging:'לינה',accommodations:'לינה',bookings:'הזמנה',dayNotes:'הערה ליום',dayModes:'הגדרת יום'};
+      var list=el('ul');
+      items.forEach(item=>{
+       var li=el('li');
+       li.dataset.rangeKind=item.field;
+       li.dataset.rangeItem=item.id;
+       var label=labels[item.field]||'פריט בתוכנית';
+       li.append(el('span','',item.name ? label+' · '+item.name : label),el('bdi','',item.date));
+       list.append(li);
+      });
+      review.setAttribute('role','alert');
+      review.append(el('strong','','פריטים שיישארו מחוץ לטווח הטיול'),list,
+       el('span','','כדי לשמור, בחרו תאריכים שכוללים את הפריטים האלה או חזרו לטיול ועדכנו אותם. השינויים טרם נשמרו.'));
+      if(!review.isConnected)form.insertBefore(review,status);
+      review.hidden=false;
+      return true;
+     }
+     form.addEventListener('input',event=>{
+      if(event.target.name==='start'||event.target.name==='end'){
+       status.textContent='';
+       reviewDates();
+      }
+     });
      form.addEventListener('keydown',event=>{
       if (event.key==='Escape' && !event.isComposing && !saving && version===generation && form.isConnected) {
        event.preventDefault();
@@ -905,7 +970,19 @@
        if(!isCurrent())return;
        editDraft=null;form.dataset.dirty='false';go('21',trip.id);
       }catch(error){
-       if(isCurrent())status.textContent=error.message==='HOME_SYNC_PENDING'?'השמירה טרם אושרה. הטיוטה נשארה פתוחה.':'השמירה לא הושלמה: '+error.message;
+       if(isCurrent()){
+        var datesChanged=Object.hasOwn(fields,'start')||Object.hasOwn(fields,'end');
+        var stale=['TRIP_EDIT_CONFLICT','TRIP_FIELD_CONFLICT','REBASE_REQUIRED','ITINERARY_AUTHORITY_UNAVAILABLE'].includes(error.message);
+        if(error.message==='TRIP_CONFLICT'){
+         review.hidden=true;
+         review.replaceChildren();
+         status.textContent='קיימת התנגשות בין גרסאות הטיול. השינוי נשמר במכשיר בלבד. יש להשוות את הגרסאות לפני שמירה נוספת.';
+        }else if(datesChanged && (error.message==='TRIP_DATE_RANGE_REVIEW'||stale)){
+         if(reviewDates())review.focus();
+         else status.textContent='לא ניתן לאמת את טווח הטיול. יש לפתוח מחדש את העריכה ולבדוק את התאריכים לפני השמירה.';
+        }else if(error.message==='INVALID_TRIP_DATES')status.textContent='בחרו טווח תקין של יום אחד עד 60 ימים.';
+        else status.textContent=error.message==='HOME_SYNC_PENDING'?'השמירה טרם אושרה. הטיוטה נשארה פתוחה.':'השמירה לא הושלמה: '+error.message;
+       }
       }finally{
        saving=false;
        if(isCurrent()){
@@ -959,7 +1036,7 @@
   else {host.append(heading('הטיול אינו זמין','ההרשאה או בחירת הטיול השתנו'),button('חזרה לטיולים',()=>go('01'),'v121-primary'));}
   if(!['23','24'].includes(state.screen) || d.user){
    accountVisit=null;
-   owner().closeAccount();
+   if(!keepAccount)owner().closeAccount();
   }
   var note=el('p','v121-home-foot','TravelMate');host.append(note);var bottom=dock();if(bottom.dataset.mateLease!=='true')host.append(bottom);
   void restoreTripReturnFocus(d);
@@ -1022,6 +1099,7 @@
  function refreshHome() {
   var focused = document.activeElement;
   var hadHeadingFocus = focused === host.querySelector('h1');
+  const profileFocused=state.screen==='01' && host.contains(focused) && focused?.matches('.v121-home-header .v121-profile');
   const dashboardAction=state.screen==='19' && host.contains(focused) && focused?.dataset.homeAction;
   var edited = focused?.dataset.homeEditTrip;
   var listControl = state.screen === '01' ? '.v121-trip-card button[data-home-trip-owner]' :
@@ -1031,8 +1109,15 @@
   var searchFocused = host.contains(focused) && focused?.matches('.v121-home-search');
   var searchSelection = searchFocused ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
   var retryFocused = host.contains(focused) && focused?.hasAttribute('data-home-list-retry');
-  render();
+  render(true);
   if (document.activeElement !== document.body) return;
+  if(profileFocused && account && state.screen===screen && renderedListAccount===account &&
+     listGeneration===accountGeneration){
+   const profile=host.querySelector('.v121-home-header .v121-profile:not(:disabled)');
+   if(profile?.getClientRects().length && !profile.closest('[hidden],[inert],[aria-hidden="true"]'))
+    profile.focus({preventScroll:true});
+   return;
+  }
   if(dashboardAction && account && state.screen===screen && renderedListAccount===account &&
      listGeneration===accountGeneration){
    const buttons=Array.from(host.querySelectorAll('button')).filter(b=>
@@ -1082,10 +1167,22 @@
   if (state.screen==='61') void qualifyArchiveReturn(data());
  });
  window.addEventListener('travelmate:home-rendered',event=>{
-  if(event?.detail?.localDayChanged){refreshDashboard();return;}
+  if(event?.detail?.localDayChanged){
+   if(state.screen==='01'||state.screen==='20')refreshHome();
+   else refreshDashboard();
+   return;
+  }
   refreshHome();void focusNearbyReturn();
  });
  window.addEventListener('travelmate:home-auth',()=>{refreshHome();void focusNearbyReturn();});
+ window.addEventListener('travelmate:trip-finance-authority-changed',function(){
+  var review=host.querySelector('[data-home-range-review]');
+  if(review){
+   review.hidden=true;
+   review.replaceChildren();
+   review.removeAttribute('role');
+  }
+ });
  window.addEventListener('travelmate:home-date-edit-retired',event=>{
   if(!host.getClientRects().length || host.inert)return;
   event.preventDefault();
