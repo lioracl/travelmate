@@ -206,12 +206,12 @@ function installCase09({ a, b, leg }) {
     const productLine = line => matchesPinnedProductFrame(new Error().stack || '',line);
     window.setTimeout=function (...args) {
       const id=Reflect.apply(nativeSet,this,args);
-      if (user==='B' && args[1]===30000 && productLine(728)) deadlineCandidate=id;
+      if (user==='B' && args[1]===30000 && productLine(769)) deadlineCandidate=id;
       return id;
     };
     window.clearTimeout=function (...args) {
       const result=Reflect.apply(nativeClear,this,args);
-      if (boundDeadline!==undefined && args[0]===boundDeadline && productLine(751)) {
+      if (boundDeadline!==undefined && args[0]===boundDeadline && productLine(792)) {
         if (state.productFinally || !state.delivered || !state.sdkRecheck || !signedOut()) {
           fail('PRODUCT_FINALLY_ORDER');
         } else {

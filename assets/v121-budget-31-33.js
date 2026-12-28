@@ -34,7 +34,7 @@
     // Reconnect temporarily withdraws the display grant for the full owner
     // read, including while another trip in that response is being checked.
     var matching=reader.same(session.identity,model) && !session.related && !session.saving &&
-      (session.screen==='31' || session.screen==='33');
+      (session.screen==='31' || session.screen==='33' || session.screen==='settings');
     var refresh=matching && model?.mode==='unavailable' &&
       global.TravelMateCloud?.pendingBudgetRefresh?.(model.tripId,model.userId,model.generation);
     if (matching && (model?.mode==='verifying' || refresh)) {
@@ -43,7 +43,7 @@
         session.pausedEntry={nodes:Array.from(stage.children),scroll:stage.scrollTop,
           focus:stage.contains(focused) ? focused : null};
         stage.replaceChildren();
-        announce('פרטי ההוצאה מוסתרים בזמן אימות התקציב.');
+        announce(session.screen==='settings' ? 'הגדרות התקציב מוסתרות בזמן האימות.' : 'פרטי ההוצאה מוסתרים בזמן אימות התקציב.');
       }
       var pause=session.pausedEntry;
       if (refresh && !pause.waiting) {

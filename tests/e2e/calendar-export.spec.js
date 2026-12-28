@@ -234,6 +234,13 @@ test('bulk export uses same eligible minimal events and truthful confirmation',a
   await expect(screen).toBeVisible();
   await expect(screen).toContainText('אזור הזמן של הטיול אינו ידוע');
   await expect(screen).toContainText('הערות וקבצים מצורפים לא נכללים');
+  await expect(screen).toContainText('שיבוצי מקומות שטרם אומתו לא נכללים בייצוא');
+  await screen.locator('[data-calendar-verify]').click();
+  const calendar=page.getByLabel('לוח השנה של הטיול',{exact:true});
+  await calendar.getByRole('button',{name:'אימות מחדש של השיבוצים',exact:true}).click();
+  await expect(calendar.locator('.v121-visit-recovery')).toHaveCount(0);
+  await calendar.getByRole('button',{name:'ייצוא ליומן',exact:true}).click();
+  await expect(screen.locator('.v121-calendar-export-row')).toContainText(['מקום שמור']);
   const download=screen.getByRole('button',{name:'הורדת קובץ ICS',exact:true});
   await expect(download).toBeEnabled();
   const downloadPromise=page.waitForEvent('download');

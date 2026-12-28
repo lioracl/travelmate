@@ -111,9 +111,11 @@ for (const width of [360, 390, 430]) for (const theme of ['light', 'dark']) {
         },date);
         await expect.poll(()=>page.evaluate(()=>TravelMateBudgetRead.snapshot()?.fxQuoteStatus)).toBe('estimated');
         await save.click();
+        await expect(input).toHaveValue('10001');
         expect(await stored(page,ownerId)).toEqual(original);
         await context.setOffline(false);
         await expect.poll(()=>page.evaluate(()=>TravelMateBudgetRead.snapshot()?.fxQuoteStatus)).toBe('current');
+        await expect(input).toHaveValue('10001');
       }else{
         await mode.selectOption('unlimited');
       }

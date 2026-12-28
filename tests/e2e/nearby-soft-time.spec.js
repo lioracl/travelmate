@@ -2,7 +2,7 @@
 
 const {test,expect}=require('@playwright/test');
 const {seedOwnedTrip}=require('./tm98-ci-legacy-sdk.cjs');
-const pois=Array.from({length:8},(_,i)=>({type:'node',id:8000+i,lat:32+i*.001,lon:34,
+const pois=Array.from({length:8},(_,i)=>({type:'node',id:8000+i,lat:32+i*.00025,lon:34,
   tags:{name:'Controlled POI '+i,amenity:'cafe',opening_hours:i===0?'Tu 00:00-00:01':'24/7'}}));
 const owner='nearby-contract-A',id='qa-soft-time';
 const instant='2026-10-13T09:00:00Z';
